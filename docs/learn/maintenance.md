@@ -405,12 +405,12 @@ shutdown for several parts, or with staggered block times.
 
 !!! note "Exact or simulated?"
     For age and block replacement, `expected_cost_rate`, `mean_availability`
-    and the other long-run methods are exact. For block replacement they are
-    computed numerically, to about one part in a million: a repair can run
-    over a block time, and components replaced at the same times go down
-    together. The simulation (`availability` or `cost`) gives the spread over
-    a finite window. See [Costs](../guide/system-maintenance.md#preventive-maintenance) in
-    the user guide for every detail of the schedule.
+    and the other long-run methods need no simulation. For block replacement
+    they are computed numerically: a repair can run over a block time, and components
+    replaced at the same times go down together. The simulation (`availability`
+    or `cost`) gives the spread over a finite window. See
+    [Maintaining a system](../guide/system-maintenance.md#preventive-maintenance)
+    in the user guide for every detail of the schedule.
 
 ## Failures nobody sees
 
@@ -467,8 +467,8 @@ pair.mean_unavailability()    # -> 1.01e-4    about (λτ)²/3 = 1.02e-4
 
 Redundancy did far more than halve the PFDavg here: it cut it by a factor
 of 86, and halving the test interval would quarter it again. Tests with a
-duration, and repairs that take time, are simulated (see
-[Costs](../guide/system-maintenance.md#hidden-failures-and-inspection)).
+duration, and repairs that take time, are worked out too (see
+[Maintaining a system](../guide/system-maintenance.md#hidden-failures-and-inspection)).
 
 A real safety function needs three more terms, each of which the diagram
 takes. The two valves share a design and a service, so some failures strike
@@ -480,7 +480,7 @@ found by whichever test comes first. And a test that finds only a share `c`
 of the failures (a `"coverage"`) leaves the rest hidden until a full test
 (`"full_test"`), adding about $(1 - c)\lambda T/2$ for full tests every $T$.
 All three are exact: see
-[Costs](../guide/system-maintenance.md#common-cause-staggered-tests-and-test-coverage).
+[Maintaining a system](../guide/system-maintenance.md#common-cause-staggered-tests-and-test-coverage).
 
 **Choosing the test interval.** Each test costs $c_i$, and each hour the part
 lies failed costs $c_d$. The cost rate is then about
@@ -519,7 +519,9 @@ repair).
       the best interval; evaluate the policy in the system.
     - **Forgetting the model's inputs.** The best age depends strongly on the
       Weibull shape and the cost ratio, both estimates: check how the answer
-      moves when they change.
+      moves when they change. For a life fitted to data, `uncertainty="fit"`
+      gives the range of best ages the data allow (see [How sure is the
+      interval?](../guide/maintenance.md#how-sure-is-the-interval)).
     - **Reading a short simulation as the long run.** Simulated windows start
       with new parts; use a long window, or the exact rate, for long-run
       comparisons.
@@ -542,9 +544,10 @@ repair).
     - Block replacement is simpler to organise but replaces nearly new
       units; for a constant hazard it only adds cost.
     - In a system, planned outages matter: the best interval depends on the
-      structure and the cost of downtime. RePyability prices age replacement
-      exactly, and any policy by simulation, with planned outages counted as
-      downtime but not as failures.
+      structure and the cost of downtime. RePyability prices replacement by
+      age, in blocks or on condition exactly or numerically, and any policy
+      by simulation, with planned outages counted as downtime but not as
+      failures.
     - A hidden failure lies unseen until a proof test: half an interval on
       average, so a tested part's PFDavg is about $\lambda\tau/2$, and the
       test interval trades test costs against hidden downtime, near
@@ -662,5 +665,5 @@ should it be tested, and what does that cost per hour?
   system to designing one.
 - In the user guide, [Maintenance policies](../guide/maintenance.md) covers
   `NonRepairable` and `Repairable` in full, and
-  [Costs](../guide/system-maintenance.md#preventive-maintenance) the preventive schedule
-  of a `RepairableRBD`.
+  [Maintaining a system](../guide/system-maintenance.md#preventive-maintenance) the
+  preventive schedule of a `RepairableRBD`.

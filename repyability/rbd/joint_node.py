@@ -19,11 +19,12 @@ age is the prediction's, so the node is not conditioned again on a
 """
 
 import sys
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
 
+from ._life_routes import LifeRoutes
 from ._sampling import RowSampler
 
 #: Why a repairable diagram takes no joint node, for its messages.
@@ -68,7 +69,7 @@ def as_node(model):
     return model
 
 
-class JointNode:
+class JointNode(LifeRoutes):
     """One unit of a fitted joint model, given its readings, as a node.
 
     surpyval's joint models (``surpyval.WeibullJointPH``) model a marker
@@ -335,6 +336,12 @@ class JointNode:
         """
         return self._at("ff", x)
 
+    def _chances(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """``ff`` and ``sf`` together, from one ``Hf``: the work is the
+        unit's path given its readings, which each would follow again."""
+        cumulative = np.asarray(self._at("Hf", x), dtype=float)
+        return -np.expm1(-cumulative), np.exp(-cumulative)
+
     def Hf(self, x: ArrayLike) -> Any:
         """The cumulative hazard over the next ``x``, ``-log sf(x)``.
 
@@ -388,7 +395,7 @@ class JointNode:
 
     def mean(self) -> float:
         """The unit's mean residual life: the integral of ``sf`` from now,
-        to a relative 1e-10 on pieces split at its quantiles; ``inf`` where
+        on pieces split at its quantiles; ``inf`` where
         its survival stays above 0 for ever (a marker path that falls
         away can leave a chance of never failing).
 

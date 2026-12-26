@@ -215,6 +215,39 @@ def test_a_delay_matches_a_simulated_cycle(rate):
     assert late.added_failure_probability == pytest.approx(risk, abs=4e-3)
 
 
+def test_a_new_part_s_delay_counts_it_dead_on_arrival():
+    lam, dead, rate = 0.004, 0.2, 0.001
+    part = NonRepairable(
+        surv.Exponential.from_params([lam], f0=dead),
+        planned_cost=CP,
+        unplanned_cost=CU,
+    )
+    late = part.delay_effect(0.0, 10.0, 40.0, discount_rate=rate)
+    for until, chance, cost in (
+        (10.0, late.failure_probability_planned, late.cost_planned),
+        (40.0, late.failure_probability_done, late.cost_done),
+    ):
+        # The chance ``failures`` gives, and the cost of the same cycle.
+        assert chance == part.failures(until).probability
+        lasts = (1.0 - dead) * math.exp(-lam * until)
+        assert chance == pytest.approx(1.0 - lasts, rel=1e-12)
+        gone = 1.0 - math.exp(-(lam + rate) * until)
+        assert cost == pytest.approx(
+            CU * (dead + (1.0 - dead) * lam / (lam + rate) * gone)
+            + CP * lasts * math.exp(-rate * until),
+            rel=1e-9,
+        )
+    # Replaced at once, it has had no time to fail; and in service, it has
+    # already started.
+    at_once = part.delay_effect(0.0, 0.0, 40.0)
+    assert at_once.failure_probability_planned == 0.0
+    assert at_once.cost_planned == CP
+    in_service = part.delay_effect(5.0, 10.0, 40.0)
+    assert in_service.failure_probability_planned == pytest.approx(
+        1.0 - math.exp(-lam * 10.0), rel=1e-12
+    )
+
+
 def test_a_missed_visit_is_weighted_by_the_chance_of_missing_it():
     part = bearing()
     sure = part.cost_of_missed_visit(200.0, 10.0, 40.0)
@@ -281,6 +314,49 @@ def test_a_slipped_task_costs_what_the_age_replacement_costs_later():
     assert effect.added_cost_rate > 0.0
     between = sorted([effect.cost_rate_on_time, effect.cost_rate_at_limit])
     assert between[0] <= effect.mean_cost_rate_late <= between[1] + 1e-3
+
+
+@pytest.mark.parametrize("due, slack", [(100.0, 200.0), (300.0, 60.0)])
+def test_replacements_late_by_times_of_their_own(due, slack):
+    """Each replacement late by its own time, any up to the slack as
+    likely: the mean cost of a cycle over its mean length, both in closed
+    form for a Weibull life of shape 2, whose survival integrates to the
+    error function."""
+    root = math.sqrt(math.pi)
+
+    def lived(t):  # the integral of the survival to t
+        return SCALE * root / 2.0 * math.erf(t / SCALE)
+
+    def lived_to(t):  # and its own integral to t
+        x = t / SCALE
+        return (
+            SCALE**2 / 2.0 * (root * x * math.erf(x) + math.exp(-(x**2)) - 1.0)
+        )
+
+    kept = (lived(due + slack) - lived(due)) / slack
+    length = (lived_to(due + slack) - lived_to(due)) / slack
+    effect = bearing().slack_effect(due, slack)
+    assert effect.mean_cost_rate_late == pytest.approx(
+        (CP * kept + CU * (1.0 - kept)) / length, rel=1e-9
+    )
+
+
+@pytest.mark.parametrize("planned", [0.0, 2.0])
+def test_late_replacements_of_an_exponential_unit(planned):
+    """An exponential unit's cycle lasts its chance of failing over its
+    rate, however late the replacement."""
+    rate, due, slack = 1e-3, 5.0, 40.0
+    part = NonRepairable(
+        surv.Exponential.from_params([rate]),
+        planned_cost=planned,
+        unplanned_cost=9.0,
+    )
+    fails = 1.0 + math.exp(-rate * due) * math.expm1(-rate * slack) / (
+        rate * slack
+    )
+    assert part.slack_effect(due, slack).mean_cost_rate_late == pytest.approx(
+        rate * (planned * (1.0 - fails) + 9.0 * fails) / fails, rel=1e-9
+    )
 
 
 def test_no_slack_adds_nothing():
@@ -387,3 +463,51 @@ def test_the_forecast_inputs_are_checked():
         part.renewal_forecast(
             100.0, 50.0, resets=False, age=80.0, since_renewal=60.0
         )
+
+
+@pytest.mark.parametrize(
+    "age, rate", [(0.0, 0.0), (120.0, 1e-4), (40.0, 3e-3)]
+)
+def test_the_failures_discounted_are_the_one_node_diagram_s_cost(age, rate):
+    # One discounting of a part's failures (the options', skipping the
+    # next replacement's and a task's value for ever on dates): the
+    # one-node diagram's own expected_cost, to the last bit.
+    from repyability.maintenance._options import _failure_costs, _unit
+    from repyability.rbd.node_state import NodeState
+
+    part = NonRepairable(
+        surv.Weibull.from_params([365.0, 2.0]),
+        planned_cost=100.0,
+        unplanned_cost=400.0,
+    )
+    times = np.array([0.0, 10.0, 82.0, 300.0, 800.0])
+    cost = _unit(part).expected_cost(
+        times[1:], state={"unit": NodeState(age=age)}, discount_rate=rate
+    )
+    assert np.array_equal(
+        _failure_costs(part, age, times, rate), np.r_[0.0, cost.mean]
+    )
+
+
+@pytest.mark.parametrize("rate", [0.0, 3e-3])
+def test_a_stretch_s_failures_discounted_to_a_later_start(rate):
+    # The failures after a start, discounted to it, as a task's value for
+    # ever takes them: exp(r a) (F(a + t) - F(a)), against the expected
+    # failures summed cell by cell, each discounted from its middle.
+    from repyability.maintenance._options import _failure_costs
+
+    part = NonRepairable(
+        surv.Weibull.from_params([365.0, 2.0]),
+        planned_cost=100.0,
+        unplanned_cost=400.0,
+    )
+    age, start = 120.0, 150.0
+    times = np.array([10.0, 82.0, 300.0, 800.0])
+    whole = _failure_costs(part, age, np.r_[start, start + times], rate)
+    later = math.exp(rate * start) * (whole[1:] - whole[0])
+    x = np.linspace(start, start + times[-1], 200_001)
+    counts = np.asarray(part.failures(x, age=age).expected_failures, float)
+    middles = 0.5 * (x[1:] + x[:-1]) - start
+    summed = np.r_[0.0, np.cumsum(np.exp(-rate * middles) * np.diff(counts))]
+    by_hand = 400.0 * np.interp(start + times, x, summed)
+    assert later == pytest.approx(by_hand, rel=1e-7)

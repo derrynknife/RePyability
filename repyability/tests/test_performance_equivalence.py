@@ -60,7 +60,6 @@ from repyability.rbd import (
     _event_loop,
     _sampling,
     _streams,
-    non_repairable_rbd,
     standby_node,
 )
 from repyability.rbd.helper_classes import (
@@ -94,7 +93,11 @@ def assert_same_rng_state(a, b):
 
 def no_fast_path(monkeypatch):
     """Force every sampler back onto its original draw-at-a-time code."""
-    monkeypatch.setattr(non_repairable_rbd, "row_sampler", lambda model: None)
+    # (On the class: _row_sampler's drawn_by is row_sampler by default, which
+    # the module's name does not change.)
+    monkeypatch.setattr(
+        NonRepairableRBD, "_row_sampler", lambda self, drawn_by=None: None
+    )
     monkeypatch.setattr(standby_node, "inverse_sampler", lambda model: None)
     # A repairable diagram's streams sample through stream_sampler (#227).
     monkeypatch.setattr(_event_loop, "stream_sampler", lambda model: None)
@@ -359,25 +362,21 @@ def test_inverse_sampler_draws_defective_models_by_their_quantiles(model):
     assert_same_rng_state(rng_state(), after_single_draws)
 
 
-def test_a_fixed_probability_is_declined_or_drawn_as_lifetimes():
-    # surpyval 0.23's FixedEventProbability has no quantile function, so its
-    # draws are left to surpyval; its development branch gives it one, and
-    # the sampler then draws its lifetimes by it: 0 (it fails at once)
-    # exactly where surpyval's own draw from the same uniform is the event
-    # (an indicator of 1, its fit's outcome), and never otherwise.
+def test_a_fixed_probability_is_drawn_as_lifetimes():
+    # surpyval's FixedEventProbability has a quantile function, and the
+    # sampler draws its lifetimes by it: 0 (it fails at once) exactly
+    # where surpyval's own draw from the same uniform is the event (an
+    # indicator of 1, its fit's outcome), and never otherwise.
     model = FixedEventProbability.from_params(0.1)
     sampler = _sampling.inverse_sampler(model)
-    if sampler is None:
-        assert not hasattr(model.dist, "qf")
-        return
+    assert sampler is not None
     np.random.seed(3)
     outcomes = np.concatenate([model.random(1) for _ in range(200)])
     after_single_draws = rng_state()
     np.random.seed(3)
     lives = sampler(np.random.random_sample(200))
     assert_same_rng_state(rng_state(), after_single_draws)
-    if np.issubdtype(outcomes.dtype, np.integer):
-        outcomes = np.where(outcomes == 1, 0.0, np.inf)
+    outcomes = np.where(outcomes == 1, 0.0, np.inf)
     assert np.array_equal(lives, outcomes)
 
 

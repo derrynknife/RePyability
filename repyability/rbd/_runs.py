@@ -39,6 +39,7 @@ from repyability.rbd._exact import (
 from repyability.rbd._model_utils import (
     SAVE_ERRORS,
 )
+from repyability.rbd.dependencies import untied
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import (
     AvailabilityResult,
@@ -67,6 +68,7 @@ from repyability.rbd import (
     _shelves,
     _shutdowns,
     _spec,
+    _starts,
     _windows,
 )
 from repyability.rbd._common import (
@@ -134,7 +136,7 @@ def _hot_units(spec: dict, arrangement, life) -> "RepairableRBD":
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     units, k = arrangement.units, arrangement.k
-    keys = ("repairability",) + RepairableRBD.COST_KEYS
+    keys = ("repairability", "repair_delay") + RepairableRBD.COST_KEYS
     unit = {key: spec[key] for key in keys if key in spec}
     unit["reliability"] = life
     return RepairableRBD(
@@ -216,7 +218,8 @@ def _stopping_rule(
 _UNSTREAMED = (
     "Antithetic and common random numbers need every component's draws to "
     "be replayable (surpyval parametric distributions and the composite "
-    "models built from them)."
+    "models built from them). Give every component such a model, or draw "
+    "without them."
 )
 
 
@@ -586,7 +589,7 @@ def _chunk(
 
     from . import _event_loop
 
-    capacity = _chunk_capacity(diagram, broken, method, demand)
+    capacity = _chunk_capacity(diagram, working, broken, method, demand)
     tally = _event_loop._run(
         diagram,
         t_simulation,
@@ -621,7 +624,7 @@ def _chunk(
 
 
 def _chunk_capacity(
-    diagram, broken: set, method: str, demand: Optional[float]
+    diagram, working: set, broken: set, method: str, demand: Optional[float]
 ) -> Optional[_CapacityRecorder]:
     """Check a chunk's (or shard's) ``method`` and ``demand``, and give
     the recorder of the capacities it follows, if the system has
@@ -630,7 +633,7 @@ def _chunk_capacity(
         {c: c not in broken for c in diagram.components}, method
     )
     if diagram._has_capacity():
-        return _CapacityRecorder(diagram, demand)
+        return _CapacityRecorder(diagram, demand, working)
     if demand is not None:
         raise ValueError(
             "A demand is measured against capacities, and no node has "
@@ -662,7 +665,7 @@ def shards(
     montecarlo.check_count(N, antithetic, "mc_samples")
     working, broken = diagram._held_nodes(working_nodes, broken_nodes)
     states = _curves._simulation_states(diagram, state, working | broken)
-    capacity = _chunk_capacity(diagram, broken, method, demand)
+    capacity = _chunk_capacity(diagram, working, broken, method, demand)
     _ccf_groups._require_free_members(diagram, working, broken)
     _ccf_groups._require_groups_simulated(diagram, states)
     t_simulation = simulation_window(t_simulation)
@@ -825,7 +828,7 @@ def availability_from_chunks(
     broken = set(settings["broken_nodes"])
     capacity = None
     if diagram._has_capacity():
-        capacity = _CapacityRecorder(diagram, settings["demand"])
+        capacity = _CapacityRecorder(diagram, settings["demand"], working)
     initial_up = bool(
         diagram.is_system_working(
             {c: c not in broken for c in diagram.components},
@@ -1147,8 +1150,7 @@ def _twin(diagram) -> Tuple["RepairableRBD", List[str]]:
 
     args = diagram._init_args
     changes = []
-    if _crews._crews_limited(diagram):
-        changes.append("the limit on repair crews")
+    changes.extend(_crews._limits(diagram))
     if diagram._maintenance:
         changes.append("the maintenance groups")
     specs: Dict[Any, Any] = {}
@@ -1183,23 +1185,29 @@ def _twin(diagram) -> Tuple["RepairableRBD", List[str]]:
                 changes.append(change)
     if any(simpler[node] is not specs[node] for node in simpler):
         twin = _twin_from(diagram, {**specs, **simpler})
-    if twin.ccf_groups and r.refusal(
+    if twin._joint_groups and r.refusal(
         partial(_ccf_groups._require_groups_over_time, twin, {})
     ):
-        # Its groups' chains cannot follow them over time (#158): its
-        # members fail independently.
-        twin = _twin_from(diagram, {**specs, **simpler}, groups=False)
-        changes.append("the common-cause groups")
+        # Its groups' chains cannot follow them over time (#158), or those
+        # of the components its dependencies tie together: its components
+        # fail independently, their lives running as ever.
+        if twin.ccf_groups:
+            changes.append("the common-cause groups")
+        if twin._tied_groups:
+            changes.append("what its dependencies do to its components' lives")
+        twin = _twin_from(diagram, {**specs, **simpler}, joint=False)
     route = _curves._over_time(twin)
     if route.route == r.REFUSED:
         raise NotImplementedError(
             "This system has no exact twin to control its simulation "
-            f"by: {route.reason}"
+            "by, so leave control_variate out (it is then simulated "
+            f"plainly): {route.reason}"
         )
     if route.route == r.SIMULATED:
         raise NotImplementedError(
             "This system has no exact twin to control its simulation "
-            "by: its components' values over time are simulated "
+            "by, so leave control_variate out (it is then simulated "
+            "plainly): its components' values over time are simulated "
             f"({route.reason})"
         )
     return twin, changes
@@ -1227,10 +1235,11 @@ def _twin_report(diagram) -> str:
 
 
 def _twin_from(
-    diagram, components: dict, groups: bool = True
+    diagram, components: dict, joint: bool = True
 ) -> "RepairableRBD":
     """A system of this one's diagram with ``components`` (see
-    ``_twin``), and its common-cause groups unless not ``groups``."""
+    ``_twin``); unless ``joint``, with no common-cause groups, and with
+    dependencies that change no life."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     args = diagram._init_args
@@ -1242,8 +1251,11 @@ def _twin_from(
         output_node=args["output_node"],
         on_infeasible_rbd=args["on_infeasible_rbd"],
         downtime_cost_rate=args["downtime_cost_rate"],
-        ccf_groups=args.get("ccf_groups") if groups else None,
+        ccf_groups=args.get("ccf_groups") if joint else None,
         shutdowns=args.get("shutdowns"),
+        dependencies=(
+            diagram.dependencies if joint else untied(diagram.dependencies)
+        ),
     )
 
 
@@ -1372,11 +1384,8 @@ def _simulated(
     from . import _event_loop
 
     t_simulation = simulation_window(t_simulation)
-    working_nodes, broken_nodes = diagram._held_nodes(
-        working_nodes, broken_nodes
-    )
-    states = _curves._simulation_states(
-        diagram, state, working_nodes | broken_nodes
+    working_nodes, broken_nodes, states = _held_and_states(
+        diagram, working_nodes, broken_nodes, state
     )
     # The initial system state with every component up but those forced
     # broken, which can make the system start down; a simulation that
@@ -1435,7 +1444,7 @@ def _simulated(
     if (
         target == "availability" or shard_map is not None
     ) and diagram._has_capacity():
-        capacity = _CapacityRecorder(diagram, demand)
+        capacity = _CapacityRecorder(diagram, demand, working_nodes)
     elif demand is not None:
         raise ValueError(
             "A demand is measured against capacities, and no node has "
@@ -1659,7 +1668,7 @@ def _conditional_applies(
         # A route's shelves (see _shelves.shelved), which the modules'
         # diagram, built from the specs, would not draw on.
         return []
-    if diagram.ccf_groups and r.refusal(
+    if diagram._joint_groups and r.refusal(
         partial(
             _ccf_groups._require_groups_over_time,
             diagram,
@@ -1701,6 +1710,8 @@ def _modules_rbd(diagram, modules: list) -> "RepairableRBD":
         # (A call-out crew comes for the modules' jobs, the only ones the
         # crews have: its costs are among the modules' own.)
         call_out=args.get("call_out"),
+        crew_delay=args.get("crew_delay"),
+        crew_hours=args.get("crew_hours"),
         maintenance_groups=groups or None,
     )
 
@@ -1731,43 +1742,38 @@ def _capacity_given(
     )
 
 
-def _up_at_start(diagram, node, start) -> bool:
-    """Whether ``node`` is up just before 0 from its checked ``start``
-    (see ``_states``; None, new): a component unless it starts down, a
-    nested RBD as its system, from its components'."""
+def _up_at_start(diagram, node, start) -> float:
+    """The chance that ``node`` is up just before 0 from its checked
+    ``start`` (see ``_states``; None, new): a component's 1, or 0 where it
+    starts down, but for one that may fail to start (see ``_starts``); a
+    Markov component's, of being in a state that it works in; a nested
+    RBD's as its system, from its components'."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    if start is None:
-        return True
     component = diagram.components[node]
-    if isinstance(component, RepairableRBD):
-        status = {
-            inner: _up_at_start(component, inner, start.get(inner))
-            for inner in component.components
-        }
-        return bool(component.is_system_working(status, "p"))
-    return bool(start.alive)
+    if _crews._markov(diagram, node):
+        return float(component._starting(start) @ component._up)
+    if not isinstance(component, RepairableRBD):
+        return _starts.up_chance(start)
+    inside = start or {}
+    chances = {
+        inner: _up_at_start(component, inner, inside.get(inner))
+        for inner in component.components
+    }
+    return float(component.system_probability(chances)[0])
 
 
 def _crew_free(diagram) -> "RepairableRBD":
-    """This system without its limit on repair crews: where every node
-    the crews serve is held (a conditional run's modules), they tie
-    nothing together, and the rest is worked out as if they were
-    unlimited (a nested RBD keeps its own)."""
-    from repyability.rbd.repairable_rbd import RepairableRBD
-
-    if not _crews._crews_limited(diagram):
+    """This system as a conditional run works it out given its modules:
+    without its limit on repair crews, where that ties nodes together.
+    Every node the crews serve is a module then, and held, so they tie
+    nothing, and the rest is worked out as if they were unlimited (a
+    nested RBD keeps its own). The crews of one standby group alone it
+    keeps, whose own chain counts them. (Either way the run adds the
+    crews' salaries itself.)"""
+    if not diagram._crews_couple():
         return diagram
-    # (With as many crews as are needed, none is paid: a conditional run
-    # adds the crews' salaries itself.)
-    return RepairableRBD(
-        **{
-            **diagram._init_args,
-            "repair_crews": None,
-            "crew_cost_rate": 0.0,
-            "call_out": None,
-        }
-    )
+    return _crews._unlimited(diagram)
 
 
 def _conditional_given(
@@ -1796,18 +1802,21 @@ def _conditional_given(
     )
     # Just before 0, every other node is up, but one started down.
     started = _curves._states(diagram, others, working | broken | up | down)
-    status = {
-        node: node not in broken | down
-        and _up_at_start(diagram, node, started.get(node))
+    chances = {
+        node: (
+            0.0
+            if node in broken | down
+            else _up_at_start(diagram, node, started.get(node))
+        )
         for node in diagram.components
     }
     return _conditional.Given(
         x,
-        np.asarray(counts["uptime"], dtype=float),
+        x - np.asarray(counts["down"], dtype=float),
         np.asarray(counts["failures"], dtype=float),
         np.asarray(counts["planned"], dtype=float),
         np.asarray(available, dtype=float),
-        float(bool(diagram.is_system_working(status, method))),
+        float(diagram.system_probability(chances, method)[0]),
     )
 
 
@@ -2180,6 +2189,53 @@ def _controlled_run(
     return tally, (control, cost_control, delivered_control)
 
 
+def whole_engine(
+    diagram,
+    horizon: float,
+    N: int,
+    working_nodes,
+    broken_nodes,
+    state,
+) -> str:
+    """The engine ``engine="auto"`` runs ``N`` plain simulations of the
+    costs over ``horizon`` on, from ``state``: for an analysis made of
+    several runs (``cost_by_window``'s, to each window's end), which
+    chooses once, by all its simulations, so that every run is on the
+    same engine and runs short on their own are compiled when together
+    they repay it. The engines agree to the last bit, so the choice
+    changes no result."""
+    from . import _event_loop
+
+    _, _, states = _held_and_states(
+        diagram, working_nodes, broken_nodes, state
+    )
+    # (The entropy names the streams' keys, not what the choice reads.)
+    plan, _ = _event_loop._stream_plan(
+        diagram, simulation_window(horizon), 0, False, states
+    )
+    return _simulation_engine(diagram, "auto", plan, None, N, states=states)
+
+
+def _held_and_states(diagram, working_nodes, broken_nodes, state) -> tuple:
+    """The nodes held working and held broken (checked), and the states
+    a run's simulations start from (see ``_curves._simulation_states``):
+    what every run, and the choice of an engine for several of them
+    (``whole_engine``), starts with."""
+    working_nodes, broken_nodes = diagram._held_nodes(
+        working_nodes, broken_nodes
+    )
+    states = _curves._simulation_states(
+        diagram, state, working_nodes | broken_nodes
+    )
+    return working_nodes, broken_nodes, states
+
+
+def cost_samples(mc_samples: Optional[int]) -> int:
+    """The simulations of a ``cost`` run given ``mc_samples`` (10,000 by
+    default), unchecked."""
+    return 10_000 if mc_samples is None else mc_samples
+
+
 def _simulation_engine(
     diagram,
     engine: str,
@@ -2466,7 +2522,7 @@ def cost(
 ) -> CostResult:
     """See ``RepairableRBD.cost``."""
     _requirements._require_costs(diagram)
-    N = 10_000 if mc_samples is None else mc_samples
+    N = cost_samples(mc_samples)
     t_simulation = simulation_window(t_simulation)
     if not diagram.has_costs:
         # An acquisition cost alone: no running cost, exactly.

@@ -49,20 +49,17 @@ from scipy import special, stats
 from repyability.rbd import _mean_lifetime
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
-    distribution_name,
     is_fixed_probability,
+    life_parameters,
     never_fails,
 )
 from repyability.rbd.results import StressStrengthCurve, StressStrengthResult
-from repyability.rbd.uncertainty import draw_models
+from repyability.rbd.uncertainty import draw_models, gathered
 from repyability.utils import checks
 from repyability.utils.wrappers import numpy_seed
 
 #: The methods ``stress_strength`` takes.
 METHODS = ("auto", "numerical", "simulate")
-#: The values of a surpyval model's offset, limited-failure-population
-#: share and zero inflation that mean it has none.
-_PLAIN = {"gamma": 0.0, "lfp_p": 1.0, "f0": 0.0}
 #: The probabilities of the stress and the strength where the integral is
 #: split: its tails, and the bulk a tenth at a time.
 _PROBABILITIES = np.unique(
@@ -130,20 +127,6 @@ def _check_loads(n_loads: Any) -> int:
     return int(n_loads)
 
 
-def _values(model: Any) -> Optional[Tuple[str, Tuple[float, ...]]]:
-    """The distribution's name and parameters of a plain surpyval
-    ``model`` (no offset, limited failure population or zero inflation),
-    else None."""
-    name = distribution_name(model)
-    if name is None:
-        return None
-    extras = getattr(model, "extras", {})
-    if any(extras.get(k, v) != v for k, v in _PLAIN.items()):
-        return None
-    params = tuple(float(p) for p in np.atleast_1d(model.params))
-    return name, params
-
-
 def _closed_form(
     strength: Any, stress: Any, n_loads: int
 ) -> Optional[Tuple[float, float]]:
@@ -156,7 +139,7 @@ def _closed_form(
     lam_X`` for the exponentials), ``R_n = n B(n, 1 + r)``, which for one
     stress is ``1 / (1 + r)``.
     """
-    y, x = _values(strength), _values(stress)
+    y, x = life_parameters(strength), life_parameters(stress)
     if y is None or x is None or y[0] != x[0]:
         return None
     kind, (py, px) = y[0], (y[1], x[1])
@@ -278,7 +261,8 @@ def _simulate(
         x = np.asarray(
             stress.random(mc_samples * n_loads), dtype=float
         ).reshape(mc_samples, n_loads)
-    if not (np.all(np.isfinite(y)) and np.all(np.isfinite(x))):
+    # (A strength without end, a part that never fails, outlasts any stress.)
+    if np.isnan(y).any() or not np.isfinite(x).all():
         raise ValueError(
             "The strength or the stress drew a value that is not a number."
         )
@@ -455,8 +439,12 @@ def _bounds(
     with warnings.catch_warnings():
         # An offset held where it was fitted warns once, not per model.
         warnings.simplefilter("default")
-        weak = draw_models(strength, "fit", n_draws, rng, "strength")
-        load = draw_models(stress, "fit", n_draws, rng, "stress")
+        weak, load = gathered(
+            lambda: (
+                draw_models(strength, "fit", n_draws, rng, "strength"),
+                draw_models(stress, "fit", n_draws, rng, "stress"),
+            )
+        )
     values = np.array(
         [_reliability(y, x, n_loads, numerical)[0] for y, x in zip(weak, load)]
     )

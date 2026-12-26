@@ -521,14 +521,18 @@ UNCHANGED_PATH = Path(__file__).with_name("bayesian_bands_unchanged.json")
 # ``point_availability`` was taken again (Linux x86-64) after the renewal
 # grids gained early grids (#610): its values at 5 h moved by up to 1.2e-8,
 # to within 1.6e-9 of one grid of 2**19 steps to 32 h (from 1.2e-8), and
-# those at 20 h by 5e-11 at most.
+# those at 20 h by 5e-11 at most. And again after a grid came to be read in
+# one way between its points (#677): its values at 5 h moved by up to
+# 4.1e-10, every one closer to the exact value (the renewal equations
+# solved apart from the package, to 1e-13; within 1.6e-9 of it still), and
+# those at 20 h by 1.3e-13 at most.
 UNCHANGED_DIGESTS = {
     "sf": "e4c2edb103399415",
     "sf_both_sobol": "4dc9c35c36d153ec",
     "mean": "01ffc81a09647456",
     "bx_life_both": "710ead24ae5b9452",
     "mean_availability": "ca68d502f8edfc9b",
-    "point_availability": "38f3703e772c1d77",
+    "point_availability": "371f9c242b2022da",
 }
 
 # What another platform changes. A fitted node's draws pass through its
@@ -542,6 +546,12 @@ UNCHANGED_DIGESTS = {
 # variances, so a difference of close numbers) within 1.9e-11. The checks
 # allow about a hundred times that, far below what any change to the draws
 # (a stream, a scale, a parameter) moves.
+#
+# The pumps' index is the delta method's, taken again when its slopes were:
+# by hand (the two-parameter slopes and the fit's covariance) it is
+# 0.60043187064, which the slopes before were 7.7e-9 of it off. So was the
+# plant's: by hand 0.1056028959, where it was 0.0123, as the step of a
+# parameter fitted at almost 0 (the repairs' ``mu``, -6e-17) was too small.
 DRAW_RTOL = 1e-13
 INDEX_RTOL = 1e-9
 
@@ -651,7 +661,9 @@ def test_the_unchanged_record_is_the_one_taken_before_bayesian_blocks():
 def test_diagrams_with_no_bayesian_block_are_unchanged():
     """The guide's fitted examples give the draws recorded before Bayesian
     blocks were drawn: every draw, to the platform's last bits (see
-    ``DRAW_RTOL``)."""
+    ``DRAW_RTOL``). The indices by slopes are those since slopes settle: by
+    hand 0.6004318706392 for the pumps, and 0.105602895900 for the plant's
+    repairs, whose ``mu`` of -6e-17 had no slope before."""
     with open(UNCHANGED_PATH) as file:
         recorded = json.load(file)
     results = _unchanged_results()

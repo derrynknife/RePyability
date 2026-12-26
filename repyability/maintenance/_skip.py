@@ -52,6 +52,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from repyability.maintenance._options import _require_closed_form
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
@@ -118,14 +119,7 @@ def skip_next_replacement(
     part, every, *, resets, time_to_next=None, discount_rate=0.0
 ) -> SkipValue:
     """The work of ``NonRepairable.skip_next_replacement`` (see there)."""
-    part._require_costs()
-    if part.model_parameterization not in ("parametric", "degradation"):
-        raise NotImplementedError(
-            "skip_next_replacement needs a life with a survival function in "
-            "closed form (a surpyval parametric distribution, mixture or "
-            "degradation process); this part's is "
-            f"{part.model_parameterization}."
-        )
+    _require_closed_form(part, "skip_next_replacement")
     every = _time(every, "every")
     if not isinstance(resets, bool):
         raise TypeError(
@@ -235,21 +229,9 @@ def _fixed(part, every: float, rate: float, time_to_next: float) -> tuple:
     """The present-value costs of doing and of skipping the next planned
     replacement on a plan on fixed times, the next ``time_to_next`` after
     the failure, to the following one (see the module's notes)."""
-    from repyability.rbd.repairable_rbd import RepairableRBD
+    from ._options import _failure_costs
 
-    unit = RepairableRBD(
-        [("s", "unit"), ("unit", "t")],
-        {
-            "unit": {
-                "reliability": part.reliability,
-                "repairability": "instant",
-                "replace_cost": part.cu,
-            }
-        },
-    )
     windows = np.array([every, time_to_next, time_to_next + every])
-    interval, before, after = unit.expected_cost(
-        windows, discount_rate=rate
-    ).mean
+    interval, before, after = _failure_costs(part, 0.0, windows, rate)
     later = math.exp(-rate * time_to_next)
     return float(part.cp * later + later * interval + before), float(after)

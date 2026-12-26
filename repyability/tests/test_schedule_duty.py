@@ -83,7 +83,7 @@ def test_describe():
 @pytest.mark.parametrize(
     "make, words",
     [
-        (lambda: Shifts("Mon", "06:00", "06:00"), "same time"),
+        (lambda: Shifts("Mon-Sun", "06:00", "06:00"), "use Continuous"),
         (
             lambda: Shifts(
                 "Mon-Fri",

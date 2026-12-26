@@ -34,7 +34,7 @@ Which cost is charged when, for a component:
 | A planned replacement (a `"preventive"` task) | The task's `"cost"`, not `replace_cost`. |
 | An inspection of a `"condition"` policy | The task's `"inspection_cost"`. |
 | A test of an `"inspection"` spec (hidden failures) | That spec's `"cost"`; a failure it finds is then charged `repair_cost` and `replace_cost`. |
-| While it is down, for any reason | `downtime_cost` per unit time, and `downtime_cost_rate=` while the system is down too. |
+| While it is down, for any reason (the [delay before a repair starts](repairable.md#a-delay-before-the-repair-starts) included) | `downtime_cost` per unit time, and `downtime_cost_rate=` while the system is down too. |
 
 So a $4,000 planned replacement taking 8 hours is
 `"preventive": {"policy": "age", "interval": ..., "cost": 4000.0, "duration": 8.0}`
@@ -205,7 +205,9 @@ A contract crew that comes only when repairs queue is paid only then.
 `call_out={"when_waiting": k, "fee": f, "rate": c}` is one crew more: when
 a job falls due, finds every crew busy and is the `k`-th waiting, the
 call-out crew comes at once and starts the waiting job the next free crew
-would have taken. While it is engaged there is a crew more. It leaves at
+would have taken (or it starts after a `"delay"`: see [crews that take time
+to come](repairable.md#crews-that-take-time-to-come)). While it is engaged
+there is a crew more. It leaves at
 the first end of a job that leaves a crew with no waiting job to take
 (the crews are alike: the job it has then, if any, is finished by the crew
 that came free), and jobs that wait while it is engaged call no other.
@@ -265,7 +267,7 @@ costs.mean              # the expected cost of a window: exact here
 costs.cost_rate         # mean / t_simulation: tends to expected_cost_rate()
 costs.percentile(90)    # a planning budget: 9 windows in 10 cost less
 costs.std               # how much a window's cost varies
-costs.by_category       # mean split: repair, replace, preventive, inspection, component_downtime, system_downtime, setup
+costs.by_category       # mean split: repair, replace, preventive, inspection, component_downtime, system_downtime, setup, shutdown, crews, capital
 costs.by_component      # the part of mean each costed component accounts for
 ```
 
@@ -332,7 +334,7 @@ categories as the simulation:
 
 ```python
 window = plant.expected_cost(1000.0)
-window.mean           # -> 121155   cost() above estimates 121703 ± 1666
+window.mean           # -> 121155   the 500 simulations' own mean, above, is 120634 ± 1690
 window.by_category    # repair 45983.07, replace 28848.37, system_downtime 46323.67, the rest 0
 window.by_component   # {'A': 18183.47, 'B': 18183.47, 'C': 38464.5}
 window.cost_rate      # -> 121.16   per unit time, against 121.23 in the long run
@@ -619,6 +621,12 @@ round(sure.design.estimate, 1), round(sure.design.bound, 1)   # -> (80.6, 90.2)
 round(sure.frontier[0].estimate)   # -> 752   one pump's bad year, in hours
 ```
 
+The search first takes, step by step, the move that lowers the bad year
+most per extra dollar, and then tries every design that may be cheaper,
+where there are no more than 200: `sure.cheapest` says whether it did, so
+that none cheaper was missed. A copy is fed as its node is and feeds what it
+feeds: beside one of a 2-out-of-3 vote's it makes the vote 2-out-of-4.
+
 `frontier` lists the designs from the cheapest, each with its spend and
 its bad-year downtime, so you see what each extra dollar buys. The
 target is all system downtime by default; `downtime="unplanned"` counts
@@ -781,7 +789,8 @@ A component's salvage may depend on the age of its unit in service: give
 a function of the age (taking an array of ages). Its expected value is
 worked out from the age of the unit in service at the end, for a plain
 component from new (one with maintenance, tests, an upgrade or a state at
-0 takes a number, and says so); a unit down then is credited nothing.
+0 takes a number, and says so); a unit down then is credited nothing. The
+age of a component with a `"duty"` is in operating time.
 
 ```python
 by_age = worn_pump().expected_npv(
@@ -819,23 +828,24 @@ then (up and replaced, or still in a repair or a replacement, which
 ends with the new life). With tests (`"inspection"`), the unit in
 service at the upgrade is replaced in no time, a unit failed unseen
 too (a test due then is not done), and the new unit is tested on the
-same calendar. With tests or repairs that take a fixed time, or tests
-that miss failures, it is replaced as the simulation replaces it: a unit
-off line for its test once the test is over, and one in a test that
-found it failed, or in its repair, once that is over. These are worked
-out over a horizon; tests or repairs of varying length are simulated.
-The other tasks are not taken with an upgrade yet.
+same calendar. With tests or repairs that take time, or tests that miss
+failures, it is replaced as the simulation replaces it: a unit off line
+for its test once the test is over, and one in a test that found it
+failed, or in its repair, once that is over. A unit that has failed
+unseen is replaced at the upgrade's time, even if it is then in a test
+that misses its failure. These are worked out over a horizon, whatever
+the length of the tests and repairs; only a unit tested at shutdowns at
+given times is simulated. The other tasks are not taken with an upgrade
+yet.
 
 By default the unit in service at the upgrade is replaced then. With
 `"replace_in_service": False` it stays until its next failure or due
 replacement (its age, its block time, or a test that finds it failed),
 and the unit put in then has the new life: a part bought now and fitted
-when the old one comes out. On its own, under age or block replacement,
-or with tests and repairs in no time that find every failure, its
-values over a horizon are worked out (each unit with the life in
-service when it is put in); with other tests it is simulated
-(`availability`, `cost`, `npv_distribution`, `compare_npv`), its values
-over a horizon refusing, saying so.
+when the old one comes out. Its values over a horizon are worked out
+too, each unit with the life in service when it is put in: on its own,
+under age or block replacement, or with tests, whatever time they and
+the repairs take and whether or not they miss failures.
 
 ```python
 newer = surv.Weibull.from_params([12000.0, 2.0])
@@ -860,13 +870,13 @@ def upgraded_pump(**more):
 swapped = upgraded_pump()
 held = upgraded_pump(replace_in_service=False)
 swapped.mission_availability(70080.0)            # -> 0.99613
-swapped.expected_cost(70080.0).mean              # -> 204836.6
+swapped.expected_cost(70080.0).mean              # -> 204837
 swapped.compare_npv(held, 70080.0, discount_rate=math.log(1.08) / 8760.0,
                     mc_samples=2000, seed=1)
 # -> mean -1258.3 (standard error 114.2): fitting the new pump when the
 #    old one comes out is worth about 1,260 more over eight years
 held.mission_availability(70080.0)               # -> 0.99616
-held.expected_cost(70080.0).mean                 # -> 203504.0
+held.expected_cost(70080.0).mean                 # -> 203504
 ```
 
 ### A plan against what happened
@@ -946,23 +956,152 @@ as old as the time since its last restoration (or, down, has been down since
 its last change, for a repair or, flagged planned, for its maintenance); one
 replaced at an age, on a block calendar or on condition by maintenance that
 takes time is the same, and on a calendar is as far past its last scheduled
-time as the clock says. Where the log does not give the state (a nested
+time as the clock says. What falls at `now` itself is the rest's: a replacement
+due on the day of the review is still to be done, and an outage logged as
+starting then, `(now, None)`, has begun, its price in the rest. (A replacement
+done before its date leaves that date still to come: say when the next is due
+in `state=`, or use [`value_now`](#a-plans-value-kept-current).) A
+[Markov component](repairable.md#markov-components)'s log names the state it is
+in at the end, `Timeline(..., end_state="degraded")`, unless it has only one
+that it can be in. Where the log does not give the state (a nested
 diagram, a standby group, an imperfect repair's virtual age, a unit with
 hidden failures, a degradation level or stage, replacements that take no
 time, a calendar policy, a member of a common-cause group, a unit that may
-wait for one of too few repair crews) the method refuses, naming the
+wait for a repair crew) the method refuses, naming the
 component: give its state in `state=` (a [`NodeState`](condition-based.md#describing-the-current-state),
 or a nested diagram's dict of them). `states` and `derived_states` say what
 was used and what was read off the logs. A component missing from the logs
 is refused, never taken to have run without failing; one that never went
-down has `Timeline([], end=now)`.
+down has `Timeline([], end=now)`. A diagram with something on the plan's own
+clock (an upgrade, replacements at the times of a plan, a duty plan that
+changes) is refused too, as the rest from now would start that clock again:
+value the rest with `expected_npv(state=)` on a diagram that has what is
+still to come, counted from now.
+
+### A plan's value kept current
+
+`plan_vs_actual` sets the money beside the plan's, category by category. As
+failures and jobs come in one by one, the question is another: *what is the
+plan worth now, and what did each thing that happened do to it?*
+`value_now(history, now, horizon, ...)` answers it from a list of events, each
+a `PlanEvent`: when, what, and to which component.
+
+Here is a fan that wears out: replaced at 8,000 hours of age for 2,500, and
+for 9,000 when it fails first. It failed at 5,200 hours, on a weekend, which
+cost 11,300. Its meter, read at 9,000 hours, showed that it runs more than was
+thought. And its next replacement has been put off to 14,000 hours:
+
+```python
+from repyability import PlanEvent
+
+fan = RepairableRBD(
+    [("in", "fan"), ("fan", "out")],
+    {
+        "fan": {
+            "reliability": surv.Weibull.from_params([12000.0, 2.5]),
+            "repairability": "instant",
+            "replace_cost": 9000.0,
+            "preventive": {"interval": 8000.0, "cost": 2500.0},
+        }
+    },
+)
+history = [
+    PlanEvent(5200, "failed", "fan", paid=11300),
+    PlanEvent(9000, "aged", "fan", age=4400),
+    PlanEvent(12000, "rescheduled", "fan", due=14000),
+]
+value = fan.value_now(history, 12500, 40000)
+
+round(value.plan_npv), round(value.npv)      # -> (-23052, -29477)
+round(value.so_far), round(value.rest_npv)   # -> (-11300, -18177)
+[round(x.effect) for x in value.lines]       # -> [867, -8867, 437, -137, 1417, -458, 317]
+round(value.time_passed), round(value.by_component["fan"])   # -> (3038, -9462)
+```
+
+The value now is what has been spent and earned so far, plus what the rest is
+expected to be worth from how the components are now. `lines` goes from the
+plan's value to today's a step at a time, and the effects add up to the whole
+change exactly:
+
+| Hours | What happened | Effect | |
+|---|---|---|---|
+| 0 to 5,200 | nothing | +867 | the failures that the plan allowed for did not come |
+| 5,200 | it failed | -8,867 | 11,300 was paid, and a new fan is worth 2,433 more than the old one was |
+| to 9,000 | nothing | +437 | |
+| 9,000 | its age was read | -137 | it is 600 hours older than the clock says |
+| to 12,000 | nothing | +1,417 | |
+| 12,000 | its replacement was put off | -458 | 1,400 hours more at its oldest |
+| to 12,500 | nothing | +317 | |
+
+Time in which nothing fails is worth something, as every hour of the plan
+allowed for some of a failure. An event costs its price, and moves the outlook:
+each line has both (`cash` and `outlook`). With a `discount_rate`, each is a
+present value as of the plan's start.
+
+**What an event says.** The times are on the plan's clock, from 0.
+
+| `what` | What happened to the component |
+|---|---|
+| `"failed"` | It went down for a repair, at the plan's price or the one `paid`. Where repairs take no time in the plan, it is back at once. |
+| `"restored"` | It is back in service: its repair, or its planned replacement, is over. |
+| `"replaced"` | Its next planned replacement was done (or begun, where it takes time), early, late or when due. |
+| `"rescheduled"` | Its next planned replacement was moved, to `due`. |
+| `"skipped"` | Its next planned replacement was left out. The one after it is the calendar's next date or, replaced at an age, another interval later. |
+| `"aged"` | Its age was read, as `age`. |
+| `"paid"` | Money was paid (`paid`, below 0 for money received) for none of these. |
+
+A unit put into service is new, unless the event that puts it in says how old
+it is (`age=`). Nothing is stored: give the whole history each time, in any
+order, and an event reported late goes in its place by its time. So does one
+corrected.
+
+**What the history leaves open, the plan settles.** A planned replacement
+that is overdue is taken as done now, at the plan's price, and so doing it when
+it is due changes nothing. Work that has gone on for longer than the plan has it
+ever take is taken as over now. `assumed` names both. But a planned
+replacement that is not in the history when the unit next fails was not done:
+record each one.
+
+**What the next planned replacement is worth now.**
+`next_actions(history, now, horizon, defer_by=...)` values the choices for each
+component in service that has one ahead: as planned, at once, later by each of
+`defer_by`, or not at all:
+
+```python
+choices = fan.next_actions(history, 12500, 40000, defer_by=[1000, 2000])
+[(c.kind, c.due, round(c.saving)) for c in choices.actions["fan"]]
+# -> [('replace', 14000.0, 0), ('now', 12500.0, 504), ('defer', 15000.0, -520), ('defer', 16000.0, -627), ('skip', 22000.0, -2548)]
+choices.best["fan"].kind   # -> 'now'
+```
+
+A `saving` is what the choice adds to the plan's value against doing it as it
+now stands, with every other component as planned: exactly the effect
+`value_now` gives its event once it is recorded. (Each is at the plan's price:
+take off by hand what more it would cost to do it at that time.) For a part on
+its own, to the replacement after next, `compare_replacement_options`
+([Maintenance policies](maintenance.md#from-the-parts-state-options-delays-and-renewals-nonrepairable))
+answers the same question.
+
+Both are worked out as `expected_npv` is, with no simulation, one valuation for
+each event and for the time before it. They follow components whose state a
+history gives: a unit repaired as new, in a time or at once, with planned
+replacements at an age or on block dates, or none. They refuse, naming the
+component, what such a history does not tell (hidden failures, a standby group,
+a nested diagram, a Markov component, imperfect repair, replacement on
+condition, a common-cause group, a repair crew to wait for), and what
+`plan_vs_actual` refuses. Value the rest from the states now for those, with
+`expected_npv(state=)`: a
+[`NodeState`](condition-based.md#describing-the-current-state) says when a
+planned replacement that has been moved is due (`due_in`), and which of its
+states a Markov component is in.
 
 ### One call, as JSON
 
 An agent or a service asks an NPV question as one JSON document and gets
 one back: `value_plan` takes the diagram as `to_dict()` saves it, the
 analysis (`expected_npv`, `expected_npv_uncertainty`, `npv_distribution`,
-`compare_npv` with the `"other"` plan, or `plan_vs_actual`) and its
+`compare_npv` with the `"other"` plan, `plan_vs_actual`, `value_now` or
+`next_actions`) and its
 inputs by name, in plain data, and answers with the request it answers,
 the units, the route and the result's `to_dict()`, or the refusal and
 what to run instead. The request is the record: valuing it again gives
@@ -979,7 +1118,7 @@ answer = value_plan({
     "inputs": {"horizon": horizon, "discount_rate": rate,
                "value_rate": 40.0},
 })
-answer["route"]["route"]                         # -> 'exact'
+answer["route"]["route"]                         # -> 'numerical'
 value_plan(answer["request"]) == answer          # -> True
 ```
 
@@ -990,10 +1129,13 @@ are the `task` (`Task.to_dict()`), the `usage` (a forecast's `start`,
 service's `effect` and `task_value`'s keywords; the diagram is the
 unit's plan (`UnitPlan.to_dict()`), needed only with an effect. The
 effect is left out for none (the service an accepted cost, valued
-exactly), or `{"kind": "restoration", "q": 0.6}` (with its `"model"`,
+exactly), or `{"kind": "hazard_ratio", "ratio": 2.5, "overdue_after":
+2208.0}`, or `{"kind": "restoration", "q": 0.6}` (with its `"model"`,
 or `"to_age"`), or `{"kind": "condition", "life": ..., "fresh": [...],
 "stale": [...], "lasts": ...}`, the fitted life as a diagram saves a
-node's model.
+node's model. The answer's `route` says whether the value was worked out or
+simulated; giving `"mc_samples"` or `"seed"` asks for the simulation of a
+restoration.
 
 ### Buying redundancy
 
@@ -1104,8 +1246,8 @@ with `compare()`. With crews, whole trains, common-cause groups,
 maintenance groups and shutdowns are refused, and a node whose copies
 cost nothing to buy needs a `max_units`. (The number of crews is not
 chosen: compare the allocations for each. And with at least as many crews
-as components, where no job waits, the copies are taken to have crews
-too, as without `repair_crews`.)
+as components and all the copies `max_units` allows, no job waits, and the
+choice is that without `repair_crews`, for lives and repairs of any kind.)
 
 Otherwise the model and its limits: copies are active and repaired
 independently of each other (as many repair crews as failed copies), and

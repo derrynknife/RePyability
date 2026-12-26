@@ -4,9 +4,10 @@ rate over plausible models of its components, and each uncertain input's
 share of that spread (its uncertainty importance, vega).
 
 A component of a ``RepairableRBD`` has several models (its roles): its life
-(``"reliability"``), its repair (``"repairability"``), and the durations of
-its preventive maintenance and of its tests (``"preventive.duration"``,
-``"inspection.duration"``), named as ``parameter_sensitivity``'s levers are.
+(``"reliability"``), its repair (``"repairability"``), the delay before it
+(``"repair_delay"``), and the durations of its preventive maintenance and of
+its tests (``"preventive.duration"``, ``"inspection.duration"``), named as
+``parameter_sensitivity``'s levers are.
 Each may be uncertain, and is drawn as ``NonRepairableRBD.sf_uncertainty``
 draws a node's model (see ``uncertainty``): from a fit's parameter
 covariance or a Bayesian fit's posterior, distributions over its
@@ -20,7 +21,9 @@ of the pumps' lives, and each pump's repair one of its own.
 Each draw is the diagram rebuilt from its constructor's arguments with the
 drawn models, and its value worked out as for the diagram itself (exactly,
 or numerically): one evaluation a draw, cheap in the long run, the
-components' curves' cost over time.
+components' curves' cost over time. A phased mission's and a campaign's
+lives and repairs are drawn by the same functions, which read them as a
+diagram's components (``_mission_uncertainty.Models``).
 
 The uncertainty importance takes the delta method (``parameter_
 sensitivity``'s derivatives, against each input's parameter covariance) or
@@ -29,10 +32,11 @@ the Sobol indices from draws (Jansen's estimators), as
 """
 
 import difflib
-import warnings
 from collections.abc import Mapping
+from functools import partial
 from typing import (
     Any,
+    Callable,
     Dict,
     Hashable,
     List,
@@ -43,20 +47,24 @@ from typing import (
 
 import numpy as np
 
+from repyability.rbd._bayesian_life import PosteriorPredictive
 from repyability.rbd.results import (
     NPVUncertainty,
     UncertaintyImportance,
     UncertaintyResult,
 )
-from repyability.rbd.routes import Refused
+from repyability.rbd.routes import Refused, refusal
 from repyability.utils.checks import (
     one_of,
 )
-from repyability.utils.wrappers import outside_level
 
 from .uncertainty import (
+    DELTA_HOLDS,
+    DELTA_INSTEAD,
     FIT,
     GIVEN,
+    NPV_SHARES_HOLD,
+    NPV_SHARES_INSTEAD,
     band,
     carried,
     check_draws,
@@ -64,7 +72,11 @@ from .uncertainty import (
     draw_models,
     draw_with,
     fitted_object,
+    gathered,
+    half_named,
+    input_label,
     is_fit,
+    rebuilt_by_surpyval,
     require_levers,
     shares_fit,
     split_group_levers,
@@ -77,6 +89,7 @@ from .uncertainty import (
 ROLES = (
     "reliability",
     "repairability",
+    "repair_delay",
     "preventive.duration",
     "inspection.duration",
 )
@@ -94,7 +107,7 @@ QUANTITY_NAMES = {"cost_rate": "expected_cost_rate"}
 def model_of(spec: dict, role: str):
     """A component's model in ``role`` (see ``ROLES``), from its spec dict;
     None where it has none (a repair in no time, say)."""
-    if role in ("reliability", "repairability"):
+    if "." not in role:
         model = spec.get(role)
     else:
         options = spec.get(role.split(".")[0])
@@ -104,7 +117,7 @@ def model_of(spec: dict, role: str):
 
 def with_model(spec: dict, role: str, model) -> dict:
     """A component's spec dict with its model in ``role`` replaced."""
-    if role in ("reliability", "repairability"):
+    if "." not in role:
         return {**spec, role: model}
     key = role.split(".")[0]
     return {**spec, key: {**spec[key], "duration": model}}
@@ -135,7 +148,7 @@ def _given_process(rbd, node):
     from ._processes import _translated
 
     given = getattr(rbd, "_given_lives", {}).get(node)
-    if given is None or not hasattr(given, "with_params"):
+    if given is None:
         return None
     try:
         return given if _translated(given) is not None else None
@@ -164,14 +177,6 @@ def _drawn_model(rbd, node, role: str, spec):
     return _models(rbd, node, fit)[role]
 
 
-def _label(members: tuple) -> str:
-    return (
-        f"Node {members[0]!r}"
-        if len(members) == 1
-        else f"Nodes {list(members)!r}"
-    )
-
-
 def _roles(spec: Any, models: dict, label: str) -> Dict[str, Any]:
     """The uncertainty of each of a component's uncertain models: ``spec``
     is ``"fit"`` (every one of its models that is a fit with a parameter
@@ -184,14 +189,13 @@ def _roles(spec: Any, models: dict, label: str) -> Dict[str, Any]:
             if model is not None and is_fit(model)
         }
         if not out:
+            held = [r for r, model in models.items() if model is not None]
             raise ValueError(
-                f"{label}: none of its models (its life, repair, or "
-                "maintenance or test duration) is a surpyval fit with a "
-                "parameter covariance or a Bayesian fit, which 'fit' draws "
-                "from. Give "
-                "distributions over a model's parameters, or a list of "
-                "models, by role: {'reliability': ..., 'repairability': "
-                "...}."
+                f"{label}: none of its models ({', '.join(held)}) is a "
+                "surpyval fit with a parameter covariance or a Bayesian "
+                "fit, which 'fit' draws from. Give distributions over a "
+                "model's parameters, or a list of models, by role: "
+                "{'reliability': ...}, for example."
             )
         return out
     if isinstance(spec, Mapping) and spec and all(k in ROLES for k in spec):
@@ -241,11 +245,21 @@ def _require_parameters_or_roles(spec: Mapping, life, label: str) -> None:
         )
 
 
+def _alike(rbd) -> List[Any]:
+    """The common-cause groups whose members carry one model, so that
+    their uncertainty is drawn together: each but those of shocks at
+    rates of their own (``Shocks``), whose members keep a model each."""
+    from .ccf import Shocks
+
+    return [g for g in rbd.ccf_groups if not isinstance(g.model, Shocks)]
+
+
 def fitted(rbd) -> Dict[Hashable, Dict[str, str]]:
     """The uncertainty drawn when none is given: ``"fit"`` for every one
     of the components' models that is a surpyval fit with a parameter
     covariance, drawn once for all the nodes holding that fitted object in
-    that role, and for one common-cause group's members together:
+    that role, and for a common-cause group's members carrying one model
+    (``_alike``) together:
     ``{node or tuple of nodes: {role: "fit"}}``, by first node and role, a
     node under as many keys as it has populations."""
     order = {node: i for i, node in enumerate(rbd.components)}
@@ -266,7 +280,7 @@ def fitted(rbd) -> Dict[Hashable, Dict[str, str]]:
                 parent[node] = node
                 key = id(fitted_object(model))
                 parent[root(node)] = root(first.setdefault(key, node))
-        for group in rbd.ccf_groups:
+        for group in _alike(rbd):
             inside = [m for m in group.members if m in parent]
             for member in inside[1:]:
                 parent[root(member)] = root(inside[0])
@@ -324,22 +338,54 @@ def require_fitted(rbd) -> None:
         "covariance, or a Bayesian fit, which the uncertainty is drawn "
         f"from by default{nested}: "
         "give the uncertain nodes, uncertainty={node: 'fit'} or {node: "
-        "{'repairability': {parameter: distribution}}}, for example."
+        "{parameter: distribution}}, for example."
     )
 
 
-def half_named(label: str, others: list, what: str, together) -> None:
-    """Warn that an input is drawn without ``others``, which hold the same
-    fitted ``what`` and keep it as it is in every draw."""
-    names = ", ".join(repr(n) for n in others)
-    warnings.warn(
-        f"{label} is drawn without {names}, which hold the same {what} "
-        "object and keep it as fitted in every draw: if they are one "
-        "population, its uncertainty is understated. Give them together, "
-        f"{together!r}, to draw it once for all of them.",
-        UserWarning,
-        stacklevel=outside_level(),
-    )
+def route_notes(rbd) -> Tuple[str, str]:
+    """What ``analysis_routes`` says of the models ``rbd`` holds: added to
+    the route of a range over their uncertainty, and to that of the delta
+    method's shares."""
+
+    def named(models) -> str:
+        return ", ".join(map(repr, models))
+
+    def holding(kind, fit: bool) -> list:
+        return [
+            node
+            for node in rbd.components
+            if any(
+                model is not None and kind(model)
+                for model in _models(rbd, node, fit).values()
+            )
+        ]
+
+    # By default every fitted model is drawn: without one, the uncertain
+    # nodes must be given (a nested RBD's fits are not drawn here).
+    unfitted = refusal(lambda: require_fitted(rbd))
+    bayesian = holding(lambda m: isinstance(m, PosteriorPredictive), False)
+    rebuilt = holding(rebuilt_by_surpyval, True)
+    ranged, varied = "", ""
+    if bayesian:
+        ranged += (
+            f" The Bayesian fits (of {named(bayesian)}) are drawn from their "
+            "posteriors, a credible band, the nominal value their posterior "
+            "predictives'."
+        )
+        varied += (
+            " The delta method refuses a Bayesian fit, which has a "
+            "posterior, not one value of its parameters to move: "
+            "method='sobol' takes it."
+        )
+    if unfitted:
+        ranged += f" Given no uncertainty, it refuses: {unfitted}"
+    if rebuilt:
+        varied += (
+            " The delta method refuses the fits drawn through surpyval's "
+            f"with_params (of {named(rebuilt)}), whose parameters are not "
+            "levers of parameter_sensitivity: method='sobol' takes them."
+        )
+    return ranged, varied
 
 
 def sources(
@@ -409,7 +455,7 @@ def sources(
                     "RBD are not drawn here. Give its own uncertainty "
                     "methods its components' uncertainty."
                 )
-        label = _label(members)
+        label = input_label("node", members)
         models = _models(rbd, members[0])
         fit = isinstance(spec, str) and spec == FIT
         roles = _roles(
@@ -437,7 +483,7 @@ def sources(
                         f"so they must have the same {role} model."
                     )
         out.append(Source(key, tuple(members), roles))
-    for group in rbd.ccf_groups:
+    for group in _alike(rbd):
         for role in ROLES:
             holders = [
                 s.members
@@ -482,6 +528,50 @@ def sources(
     return out, groups
 
 
+def _drawn(
+    rbd,
+    inputs: List[Source],
+    groups: Dict[int, Tuple[Any, Any]],
+    count: int,
+    source,
+) -> Tuple[List[Dict[str, list]], list]:
+    """``draws``'s ``count`` models of each input's roles and of each
+    common-cause group's, their randomness from ``source``."""
+    drawn = []
+    for item in inputs:
+        node = item.members[0]
+        label = input_label("node", item.members)
+        drawn.append(
+            {
+                role: draw_models(
+                    _drawn_model(rbd, node, role, spec),
+                    spec,
+                    count,
+                    source,
+                    f"The {role} of {label[0].lower()}{label[1:]}",
+                )
+                for role, spec in item.specs.items()
+            }
+        )
+    # The common-cause models after the nodes', as in a NonRepairableRBD.
+    drawn_groups = [
+        (
+            draw_ccf_models(group, groups[i][1], count, source)
+            if i in groups
+            else None
+        )
+        for i, group in enumerate(rbd.ccf_groups)
+    ]
+    return drawn, drawn_groups
+
+
+def require_drawable(rbd, uncertainty) -> None:
+    """Raise where ``uncertainty`` is not one the repairable ``rbd``'s
+    uncertainty methods draw, as they would, with nothing drawn."""
+    inputs, groups = sources(rbd, uncertainty)
+    _drawn(rbd, inputs, groups, 0, np.random.default_rng(0))
+
+
 def draws(
     rbd,
     inputs: List[Source],
@@ -500,33 +590,7 @@ def draws(
     check_draws(n)
 
     def draw(count: int, source) -> Tuple[List[Dict[str, list]], list]:
-        drawn = []
-        for item in inputs:
-            node = item.members[0]
-            label = _label(item.members)
-            drawn.append(
-                {
-                    role: draw_models(
-                        _drawn_model(rbd, node, role, spec),
-                        spec,
-                        count,
-                        source,
-                        f"The {role} of {label[0].lower()}{label[1:]}",
-                    )
-                    for role, spec in item.specs.items()
-                }
-            )
-        # The common-cause models after the nodes', as in a
-        # NonRepairableRBD.
-        drawn_groups = [
-            (
-                draw_ccf_models(group, groups[i][1], count, source)
-                if i in groups
-                else None
-            )
-            for i, group in enumerate(rbd.ccf_groups)
-        ]
-        return drawn, drawn_groups
+        return _drawn(rbd, inputs, groups, count, source)
 
     def join(first, second):
         return (
@@ -557,13 +621,13 @@ def band_of(rbd, inputs: List[Source], groups: Dict[int, Any]) -> str:
     return band(kinds + [GIVEN] * len(groups))
 
 
-def build(rbd, inputs, drawn, drawn_groups, i: int):
-    """The diagram with the ``i``-th draw's models."""
+def changes(rbd, inputs, drawn, drawn_groups, i: int) -> Dict[str, Any]:
+    """What the ``i``-th draw changes: the spec of each node with a drawn
+    model (``"components"``), and the common-cause groups, if one's model
+    is drawn (``"ccf_groups"``)."""
     from ._processes import _translated
     from .ccf import CCFGroup
 
-    args = rbd._init_args
-    components = dict(args["components"])
     # A node under several inputs takes each one's roles (#214).
     respecified: Dict[Hashable, Any] = {}
     for item, by_role in zip(inputs, drawn):
@@ -583,14 +647,28 @@ def build(rbd, inputs, drawn, drawn_groups, i: int):
                         spec = {k: v for k, v in spec.items() if k != "repair"}
                 spec = with_model(spec, role, model)
             respecified[node] = spec
-    components.update(respecified)
-    changed: Dict[str, Any] = {"components": components}
+    changed: Dict[str, Any] = {"components": respecified}
     if any(models is not None for models in drawn_groups):
         changed["ccf_groups"] = [
             group if models is None else CCFGroup(group.members, models[i])
             for group, models in zip(rbd.ccf_groups, drawn_groups)
         ]
-    return type(rbd)(**{**args, **changed})
+    return changed
+
+
+def build(rbd, inputs, drawn, drawn_groups, i: int):
+    """The diagram with the ``i``-th draw's models, and the curves
+    ``rbd`` keeps of the components no input draws (see
+    ``RepairableRBD._keeping_curves``)."""
+    from . import _curves
+
+    args = rbd._init_args
+    changed = changes(rbd, inputs, drawn, drawn_groups, i)
+    changed["components"] = {**args["components"], **changed["components"]}
+    built = type(rbd)(**{**args, **changed})
+    # The curves of the components no input draws are the diagram's own.
+    built._curve_keep = _curves._kept_for(rbd, built)
+    return built
 
 
 def value(rbd, of: str, x, state) -> np.ndarray:
@@ -670,7 +748,51 @@ def _sensitivities(rbd, of: str, x, state, rel_step) -> dict:
 
 
 def delta(
-    rbd, of: str, x, state, inputs, groups, rel_step, derivatives=None
+    rbd,
+    of: str,
+    x,
+    state,
+    inputs,
+    groups,
+    rel_step=None,
+    derivatives=None,
+    held=None,
+    instead=None,
+    lever=None,
+) -> list:
+    """``_delta``, with the offset fits whose likelihood has no finite
+    maximum said in one warning (``uncertainty.gathered``)."""
+    from .uncertainty import gathered
+
+    return gathered(
+        lambda: _delta(
+            rbd,
+            of,
+            x,
+            state,
+            inputs,
+            groups,
+            rel_step,
+            derivatives,
+            held,
+            instead,
+            lever or "{role}.{name}".format,
+        )
+    )
+
+
+def _delta(
+    rbd,
+    of: str,
+    x,
+    state,
+    inputs,
+    groups,
+    rel_step,
+    derivatives,
+    held,
+    instead,
+    lever,
 ) -> list:
     """Each input's part of the quantity's variance by the delta method:
     ``g^T Sigma g`` over its uncertain roles, ``g`` the quantity's
@@ -678,114 +800,110 @@ def delta(
     summed over a population's nodes: they move together) and ``Sigma``
     their covariance (see ``uncertainty.varied_parameters``); or, given,
     ``derivatives`` of another quantity, as ``parameter_sensitivity``
-    gives them (by key, a mapping of lever names to derivatives)."""
+    gives them (by key, a mapping of lever names to derivatives). ``held``:
+    why an estimated offset is held, and what to do instead
+    (``uncertainty.varied_parameters``'s), and ``instead``, what draws a
+    model whose parameters are no levers (``uncertainty.require_levers``'s);
+    the delta method's own by default. ``lever(role=, name=)``: what the
+    lever of a role's parameter is called."""
     from ._model_utils import markov_spec, parametric_spec
 
     if derivatives is None:
         derivatives = _sensitivities(rbd, of, x, state, rel_step)
     size = int(np.size(x)) if x is not None else 1
+    group_of = {m: tuple(g.members) for g in rbd.ccf_groups for m in g.members}
 
-    def gradient(keys, names) -> np.ndarray:
-        out = np.zeros((len(names), size))
-        for k in keys:
-            levers = derivatives.get(k, {})
-            for j, name in enumerate(names):
-                if name not in levers:
-                    raise ValueError(
-                        f"No derivative of the {of} in {name!r} of {k!r}: "
-                        "its model's parameters are not levers of "
-                        "parameter_sensitivity."
-                    )
-                out[j] += np.asarray(levers[name], float).ravel()
+    def derivative(nodes, name) -> np.ndarray:
+        """The quantity's in the parameter ``name`` of all of ``nodes``,
+        which move together: their own levers', and those of the
+        common-cause groups they make up, whose members' lever is one,
+        under their tuple, where they hold it at one value."""
+        own = [n for n in nodes if name in derivatives.get(n, {})]
+        rest = {group_of.get(n, ()): n for n in nodes if n not in own}
+        for group, node in rest.items():
+            if not (
+                set(group) <= set(nodes) and name in derivatives.get(group, {})
+            ):
+                raise ValueError(
+                    f"No derivative of the {of} in {name!r} of {node!r}: "
+                    "its model's parameters are not levers of "
+                    "parameter_sensitivity, which the delta method moves: "
+                    f"{instead or DELTA_INSTEAD}"
+                )
+        out = np.zeros(size)
+        for key in [*rest, *own]:
+            out += np.asarray(derivatives.get(key)[name], float).ravel()
         return out
 
-    members = {m for g in rbd.ccf_groups for m in g.members}
     parts = []
     for item in inputs:
         models = _models(rbd, item.members[0])
-        label = _label(item.members)
+        label = input_label("node", item.members)
         part = np.zeros(size)
-        # A common-cause group's members' levers are under the group's
-        # tuple, moved together.
-        if set(item.members) & members:
-            keys = [
-                tuple(g.members)
-                for g in rbd.ccf_groups
-                if set(g.members) <= set(item.members)
-            ] + [m for m in item.members if m not in members]
-        else:
-            keys = list(item.members)
         for role, spec in item.specs.items():
             what = f"The {role} of {label[0].lower()}{label[1:]}"
             drawn = _drawn_model(rbd, item.members[0], role, spec)
-            require_levers(drawn, spec, what)
-            positions, _, covariance, _ = varied_parameters(drawn, spec, what)
+            require_levers(drawn, spec, what, instead or DELTA_INSTEAD)
+            positions, _, covariance, _ = varied_parameters(
+                drawn, spec, what, held or DELTA_HOLDS
+            )
             spec_of = parametric_spec(models[role]) or markov_spec(
                 models[role]
             )
             assert spec_of is not None  # a varied model is parametric
             names = spec_of.names
-            g = gradient(keys, [f"{role}.{names[p]}" for p in positions])
+            g = np.array(
+                [
+                    derivative(item.members, lever(role=role, name=names[p]))
+                    for p in positions
+                ]
+            )
             part = part + np.einsum("it,ij,jt->t", g, covariance, g)
         parts.append(part)
     for i in sorted(groups):
         group = rbd.ccf_groups[i]
         names, _, covariance, _ = varied_ccf_parameters(group, groups[i][1])
-        g = gradient([tuple(group.members)], [f"ccf_{n}" for n in names])
+        key = (tuple(group.members),)
+        g = np.array([derivative(key, f"ccf_{n}") for n in names])
         parts.append(np.einsum("it,ij,jt->t", g, covariance, g))
     return parts
 
 
 def sobol(
-    rbd, of, x, state, inputs, groups, n: int, seed, sampling: str
+    quantity: Callable[[List[Dict[Any, list]]], np.ndarray],
+    drawn: List[Dict[Any, list]],
+    n: int,
 ) -> Tuple[list, list, np.ndarray]:
     """Each input's first-order and total Sobol indices (Jansen's
-    estimators), and the quantity's variance, from two independent sets of
-    ``n`` draws and one more set for each input with it taken from the
-    second, as ``NonRepairableRBD._sobol_indices``."""
-    drawn, drawn_groups = draws(rbd, inputs, groups, n, seed, sampling, True)
+    estimators, 1999), and the quantity's variance, from two independent
+    sets of ``n`` draws and one more set for each input with it taken from
+    the second. ``drawn``: for each input, its models by what they are of,
+    the two sets one after the other. ``quantity``: its value for each of
+    one set's draws, a row each."""
 
-    def half(models, second: bool):
-        return (
-            None if models is None else (models[n:] if second else models[:n])
-        )
+    def half(second: bool) -> List[Dict[Any, list]]:
+        return [
+            {of: m[n:] if second else m[:n] for of, m in by.items()}
+            for by in drawn
+        ]
 
-    a = [{r: half(m, False) for r, m in by.items()} for by in drawn]
-    b = [{r: half(m, True) for r, m in by.items()} for by in drawn]
-    a_groups = [half(m, False) for m in drawn_groups]
-    b_groups = [half(m, True) for m in drawn_groups]
-
-    def quantity(models, models_groups) -> np.ndarray:
-        return samples(rbd, of, x, state, inputs, models, models_groups, n)
-
-    y_a, y_b = quantity(a, a_groups), quantity(b, b_groups)
+    a, b = half(False), half(True)
+    y_a, y_b = quantity(a), quantity(b)
     variance = np.var(np.concatenate([y_a, y_b]), axis=0, ddof=1)
+
+    def share(gap: np.ndarray) -> np.ndarray:
+        return 0.5 * np.mean(gap**2, axis=0) / variance
+
     first, total = [], []
-    which = [("nodes", k) for k in range(len(inputs))] + [
-        ("group", i) for i in sorted(groups)
-    ]
-    for kind, k in which:
-        mixed, mixed_groups = list(a), list(a_groups)
-        if kind == "nodes":
-            mixed[k] = b[k]
-        else:
-            mixed_groups[k] = b_groups[k]
-        y_ab = quantity(mixed, mixed_groups)
+    for k in range(len(drawn)):
+        y_ab = quantity([*a[:k], b[k], *a[k + 1 :]])  # noqa: E203
+        # The second set and the mixed one share only this input, the first
+        # and the mixed one all but it.
         with np.errstate(divide="ignore", invalid="ignore"):
             first.append(
-                np.where(
-                    variance > 0.0,
-                    1.0 - 0.5 * np.mean((y_b - y_ab) ** 2, axis=0) / variance,
-                    np.nan,
-                )
+                np.where(variance > 0.0, 1.0 - share(y_b - y_ab), np.nan)
             )
-            total.append(
-                np.where(
-                    variance > 0.0,
-                    0.5 * np.mean((y_a - y_ab) ** 2, axis=0) / variance,
-                    np.nan,
-                )
-            )
+            total.append(np.where(variance > 0.0, share(y_a - y_ab), np.nan))
     return first, total, variance
 
 
@@ -797,15 +915,19 @@ def _uncertainty(
     from repyability.rbd import _repairable_uncertainty as drawn
 
     drawn.check(rbd, of, x, state)
-    # The diagram's own value first: what it refuses, every draw would.
-    nominal = drawn.value(rbd, of, x, state)
-    inputs, groups = drawn.sources(rbd, uncertainty)
-    models, group_models = drawn.draws(
-        rbd, inputs, groups, n_draws, seed, sampling
-    )
-    samples = drawn.samples(
-        rbd, of, x, state, inputs, models, group_models, n_draws
-    )
+    # Over time, every draw's diagram shares the curves of the
+    # components no input draws.
+    with rbd._keeping_curves():
+        # The diagram's own value first: what it refuses, every draw
+        # would.
+        nominal = drawn.value(rbd, of, x, state)
+        inputs, groups = drawn.sources(rbd, uncertainty)
+        models, group_models = drawn.draws(
+            rbd, inputs, groups, n_draws, seed, sampling
+        )
+        samples = drawn.samples(
+            rbd, of, x, state, inputs, models, group_models, n_draws
+        )
     kind = drawn.band_of(rbd, inputs, groups)
     if x is None or np.ndim(x) == 0:
         return UncertaintyResult(
@@ -926,25 +1048,97 @@ def uncertainty_importance(
     # parameter_sensitivity's name for the cost rate is taken too (#232).
     of = drawn.QUANTITY_NAMES.get(of, of) if isinstance(of, str) else of
     drawn.check(rbd, of, x, state)
+    return importance(
+        rbd,
+        x,
+        uncertainty,
+        method,
+        parts=lambda inputs, groups: drawn.delta(
+            rbd, of, x, state, inputs, groups, rel_step
+        ),
+        quantity=lambda inputs, models, group_models: drawn.samples(
+            rbd, of, x, state, inputs, models, group_models, n_draws
+        ),
+        n_draws=n_draws,
+        seed=seed,
+        sampling=sampling,
+    )
+
+
+def importance(
+    rbd,
+    x,
+    uncertainty: Optional[Dict[Hashable, Any]],
+    method: str,
+    *,
+    parts: Callable[[List[Source], Dict[int, Any]], list],
+    quantity: Callable[[List[Source], list, list], np.ndarray],
+    n_draws: int,
+    seed,
+    sampling: str,
+) -> UncertaintyImportance:
+    """Each uncertain input's share of a quantity's variance, at ``x``
+    (None, a number or an array): by the delta method from each one's
+    part of it (``parts(inputs, groups)``, ``delta``'s), or by Sobol
+    indices from its value for each of ``n_draws`` draws
+    (``quantity(inputs, models, group_models)``, a row each)."""
     one_of("method", method, ("delta", "sobol"))
-    inputs, groups = drawn.sources(rbd, uncertainty)
-    keys = [item.key for item in inputs] + [
-        groups[i][0] for i in sorted(groups)
-    ]
+    inputs, groups = sources(rbd, uncertainty)
+    return shares(
+        x,
+        [item.key for item in inputs],
+        {i: key for i, (key, _) in groups.items()},
+        method,
+        parts=lambda: parts(inputs, groups),
+        drawn=lambda: draws(
+            rbd, inputs, groups, n_draws, seed, sampling, True
+        ),
+        quantity=partial(quantity, inputs),
+        n_draws=n_draws,
+    )
+
+
+def shares(
+    x,
+    keys: List[Hashable],
+    groups: Dict[int, Hashable],
+    method: str,
+    *,
+    parts: Callable[[], list],
+    drawn: Callable[[], Tuple[List[Dict[Any, list]], list]],
+    quantity: Callable[[list, list], np.ndarray],
+    n_draws: int,
+) -> UncertaintyImportance:
+    """``importance`` of inputs known by their ``keys``, and of the
+    common-cause ``groups`` whose models are uncertain by theirs (by their
+    index). ``drawn()``: two sets of ``n_draws`` draws, one after the other,
+    as ``draws`` gives them; and ``quantity(models, group_models)`` takes one
+    set so."""
+    keys = [*keys, *(groups[i] for i in sorted(groups))]
     if method == "delta":
-        parts = drawn.delta(rbd, of, x, state, inputs, groups, rel_step)
-        variance = np.sum(parts, axis=0)
+        found = parts()
+        variance = np.sum(found, axis=0)
         with np.errstate(divide="ignore", invalid="ignore"):
-            shares = [
+            each = [
                 np.where(variance > 0.0, part / variance, np.nan)
-                for part in parts
+                for part in found
             ]
-        first = total = dict(zip(keys, shares))
+        firsts, totals = each, each
     else:
-        firsts, totals, variance = drawn.sobol(
-            rbd, of, x, state, inputs, groups, n_draws, seed, sampling
+        models, group_models = drawn()
+        count = len(models)
+
+        def value(each: List[Dict[Any, list]]) -> np.ndarray:
+            of_groups: list = [None] * len(group_models)
+            for i, by in zip(sorted(groups), each[count:]):
+                of_groups[i] = by[i]
+            return quantity(each[:count], of_groups)
+
+        firsts, totals, variance = sobol(
+            value,
+            [*models, *({i: group_models[i]} for i in sorted(groups))],
+            n_draws,
         )
-        first, total = dict(zip(keys, firsts)), dict(zip(keys, totals))
     scalar = x is None or np.ndim(x) == 0
 
     def shaped(values):
@@ -956,26 +1150,26 @@ def uncertainty_importance(
     return UncertaintyImportance(
         method=method,
         variance=shaped(variance),
-        first_order={key: shaped(v) for key, v in first.items()},
-        total={key: shaped(v) for key, v in total.items()},
+        first_order={key: shaped(v) for key, v in zip(keys, firsts)},
+        total={key: shaped(v) for key, v in zip(keys, totals)},
     )
 
 
-class _LeverDerivatives:
+class LeverDerivatives:
     """The derivatives of ``quantity(diagram)`` in the levers of ``rbd``,
     as ``parameter_sensitivity`` gives its own (``get(key)``, a mapping of
-    lever names to derivatives), each worked out when it is asked for, by
-    the central difference ``parameter_sensitivity`` takes on its
-    lever (``_sensitivity._difference``)."""
+    lever names to derivatives), each worked out when it is asked for, as
+    ``parameter_sensitivity`` takes a slope (``_sensitivity._change``), from
+    ``rel_step``, its first step."""
 
-    def __init__(self, rbd, quantity, rel_step: float):
-        from . import _sensitivity
+    def __init__(self, rbd, quantity, rel_step: Optional[float] = None):
+        from . import _sensitivity, _slopes
 
         self._rbd = rbd
         self._quantity = quantity
-        self._rel_step = rel_step
+        self._first = _slopes.first_step(rel_step)
         self._levers: Dict[Any, Dict[str, Any]] = {}
-        for lever in _sensitivity._levers(rbd):
+        for lever in _sensitivity._levers_of(rbd):
             self._levers.setdefault(lever.key, {})[lever.name] = lever
         self._base = quantity(rbd)
 
@@ -985,7 +1179,7 @@ class _LeverDerivatives:
         return _OneKey(self, self._levers[key])
 
     def derivative(self, lever) -> np.ndarray:
-        from . import _sensitivity
+        from . import _sensitivity, _slopes
 
         def at(value):
             changed = _sensitivity._rebuilt(self._rbd, lever, value)
@@ -996,16 +1190,21 @@ class _LeverDerivatives:
             except (ValueError, NotImplementedError):
                 return None
 
-        return _sensitivity._difference(at, lever, self._rel_step, self._base)
+        slope = _sensitivity._change(at, lever, self._base, self._first)
+        _slopes.warn_undefined({lever.key: {lever.name: slope}})
+        return slope
 
 
 class _OneKey(Mapping):
     """One key's levers, their derivatives worked out when read."""
 
-    def __init__(self, owner: _LeverDerivatives, levers: dict):
+    def __init__(self, owner: LeverDerivatives, levers: dict):
         self._owner = owner
         self._levers = levers
         self._found: Dict[str, Any] = {}
+
+    def __contains__(self, name):
+        return name in self._levers
 
     def __getitem__(self, name):
         if name not in self._found:
@@ -1042,14 +1241,22 @@ def held_fixed(rbd, inputs: List[Source], groups) -> List[Dict[str, Any]]:
     return out
 
 
-#: The relative step of a model's parameter the NPV is differenced on for
-#: the delta method's shares: the NPV over a horizon is numerical, so a
-#: smaller step would difference its error (``parameter_sensitivity``'s
-#: step over time).
-NPV_STEP = 1e-2
-
-
 def expected_npv_uncertainty(
+    rbd, horizon, uncertainty: Optional[Dict[Hashable, Any]], **options
+) -> NPVUncertainty:
+    """See ``RepairableRBD.expected_npv_uncertainty``: ``options``, its
+    own and the arguments of ``expected_npv``. Every draw's diagram, and
+    each rebuilt with a lever moved for the shares, shares the curves of
+    the components it leaves as they are. The offset fits with no finite
+    maximum its draws and shares take are said in one warning
+    (``uncertainty.gathered``)."""
+    with rbd._keeping_curves():
+        return gathered(
+            lambda: _npv_uncertainty(rbd, horizon, uncertainty, **options)
+        )
+
+
+def _npv_uncertainty(
     rbd,
     horizon,
     uncertainty: Optional[Dict[Hashable, Any]],
@@ -1060,8 +1267,8 @@ def expected_npv_uncertainty(
     shares: bool,
     **valued,
 ) -> NPVUncertainty:
-    """See ``RepairableRBD.expected_npv_uncertainty``: ``valued``, the
-    arguments of ``expected_npv``."""
+    """``expected_npv_uncertainty``: ``valued``, the arguments of
+    ``expected_npv``."""
 
     def npv(diagram) -> np.ndarray:
         return np.array([diagram.expected_npv(horizon, **valued).npv])
@@ -1094,8 +1301,9 @@ def expected_npv_uncertainty(
             None,
             inputs,
             groups,
-            NPV_STEP,
-            derivatives=_LeverDerivatives(rbd, npv, NPV_STEP),
+            derivatives=LeverDerivatives(rbd, npv),
+            held=NPV_SHARES_HOLD,
+            instead=NPV_SHARES_INSTEAD,
         )
         variance = float(np.sum(parts))
         split = {

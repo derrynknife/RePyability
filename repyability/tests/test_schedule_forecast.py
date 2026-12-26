@@ -377,6 +377,28 @@ def test_uc40_opportunity_in_operating_hours(pump):
         )
 
 
+def test_uc40_a_shut_gone_by_as_the_forecast_starts_is_left_out():
+    # Shifts from Monday 16 November at noon: 10 h left of that day, 64 to
+    # Friday night, and 2 of the next Monday by 08:00; then 80 a week.
+    shifts = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"))
+    usage = shifts.forecast("2026-11-16 12:00", "2026-12-14")
+    mondays = Recurrence.weekly("Monday")
+    shut = Opportunity.from_recurrence(
+        "stop", mondays, "2026-11-16", "2026-12-07", usage=usage, at="08:00"
+    )
+    assert shut.dates == (76.0, 156.0, 236.0)
+    # One the forecast does not reach has no operating time yet.
+    with pytest.raises(ValueError, match="make the forecast longer"):
+        Opportunity.from_recurrence(
+            "stop",
+            mondays,
+            "2026-11-16",
+            "2026-12-14",
+            usage=usage,
+            at="08:00",
+        )
+
+
 # ---------------------------------------------- UC-41: shuts on a diagram
 
 
@@ -452,7 +474,7 @@ def test_uc41_a_diagram_takes_the_dated_shuts(constant_pump):
 
 
 class _TwoClocks:
-    """Stands in for surpyval's EquivalenceModel (0.28)."""
+    """Stands in for surpyval's EquivalenceModel."""
 
     def at_usage(self, rate):
         return ("life at", rate)
@@ -461,15 +483,109 @@ class _TwoClocks:
 def test_uc42_rate_for_a_life_on_two_clocks(pump):
     # one start a run, 16 h a run: 0.0625 starts an operating hour
     assert pump.life_at_usage(_TwoClocks()) == ("life at", 0.0625)
-    with pytest.raises(TypeError, match="0.28"):
+    with pytest.raises(TypeError, match="EquivalenceModel"):
         pump.life_at_usage(surv.Weibull.from_params([1.0, 2.0]))
 
 
 def test_uc42_with_surpyval_equivalence(pump):
-    if not hasattr(getattr(surv, "EquivalenceModel", None), "at_usage"):
-        pytest.skip("a life on two clocks needs surpyval 0.28 or later")
     model = surv.WeibullEquivalence.from_params([2000.0, 2.0, 10.0])
     life = pump.life_at_usage(model)
     # T = hours (1 + 10 x 0.0625) = 1.625 hours: Weibull scale 2000 / 1.625
     # = 1,230.8 h, shape 2; mean 1,230.8 x 0.88623 = 1,090.7 h
     assert life.mean() == pytest.approx(1090.7, abs=0.1)
+
+
+@pytest.mark.parametrize("dead", [0.0, 0.1])
+@pytest.mark.parametrize("takes", [None, 10.0])
+def test_a_part_that_is_not_run_does_not_fail(takes, dead):
+    # The plan starts long after the forecast: none fails, but one that is
+    # dead on arrival, and those put in after it as they are.
+    plan = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00", from_="2030-01-07"))
+    usage = plan.forecast("2027-01-01", "2027-04-01")
+    lasts = takes and surv.Exponential.from_params([1.0 / takes])
+    part = NonRepairable(
+        surv.Weibull.from_params([1000.0, 2.2], f0=dead), lasts
+    )
+    months = failures_by_period(part, usage)
+    # (With a replacement that takes time, no second one is put in.)
+    first = dead if takes else dead / (1.0 - dead)
+    np.testing.assert_allclose(months.expected_failures, [first, 0.0, 0.0])
+    np.testing.assert_allclose(months.probability, dead)
+
+
+# ------------------------------------ inspections counted in the histories
+
+W = surv.Weibull.from_params
+
+
+def inspected(task, beside, price=None, shut=False):
+    """A unit under a ``task`` on condition, mended in no time so that no
+    inspection is missed, ``beside`` another one."""
+    priced = {} if price is None else {"inspection_cost": price}
+    return RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {
+            "a": {
+                "reliability": W([300.0, 2.5]),
+                "repairability": "instant",
+                "preventive": {**task, **priced},
+            },
+            "b": {
+                "reliability": W([400.0, 1.5]),
+                "repairability": W([5.0, 2.0]),
+                **beside,
+            },
+        },
+        **(
+            {"shutdowns": {"line": {"period": 30.0, "duration": 1.0}}}
+            if shut
+            else {}
+        ),
+    )
+
+
+#: What the exact methods refuse, so that the events are counted in the
+#: simulations' histories, and what changes nothing of the unit beside it.
+SIMULATED = {"repair": {"model": "kijima1", "q": 0.5}}
+ON_CONDITION = {
+    "in no time": {"policy": "condition", "interval": 20.0, "threshold": 0.02},
+    "taking a day": {
+        "policy": "condition",
+        "interval": 20.0,
+        "threshold": 0.02,
+        "duration": 1.0,
+    },
+    "at a shutdown": {"shutdown": "line", "older_than": 130.0},
+}
+
+
+@pytest.mark.parametrize("price", [None, 7.0])
+@pytest.mark.parametrize("how", ON_CONDITION)
+def test_an_inspection_that_replaces_a_unit_is_an_inspection(how, price):
+    task, shut = ON_CONDITION[how], how == "at a shutdown"
+    every, runs = 30.0 if shut else 20.0, 2_000
+    year = UsageForecast.calendar("2027-01-01", "2028-01-01")
+    given = dict(unit="days", mc_samples=runs, seed=1)
+    if price is not None:
+        given.update(cost=True, discount=0.05)
+    found = events_by_period(
+        inspected(task, SIMULATED, price, shut), year, "quarter", **given
+    )
+    assert "histories" in " ".join(found.notes)
+    # Every date of them, whether it replaces the unit or leaves it.
+    dates = np.arange(every, 365.0, every)
+    ends = np.array([90.0, 181.0, 273.0, 365.0])
+    each = np.diff(np.searchsorted(dates, ends), prepend=0)
+    np.testing.assert_allclose(found.events.node_inspections["a"], each)
+    # The replacements are among them, and are as many as they were.
+    exact = events_by_period(
+        inspected(task, {}, price, shut), year, "quarter", unit="days"
+    ).events
+    np.testing.assert_allclose(exact.node_inspections["a"], each)
+    right = exact.node_preventive["a"]
+    off = found.events.node_preventive["a"] - right
+    assert right.sum() > 1.0
+    assert np.all(np.abs(off) <= 5.0 * np.sqrt(right / runs))
+    if price is not None:
+        now = price * 1.05 ** (-dates / 365.25)
+        assert found.npv == pytest.approx(now.sum(), rel=1e-9)

@@ -43,23 +43,27 @@ dependencies = [
     # (sf/ff/qf/random/mean, extras/with_params, regression sf/sf_tvc,
     # to_dict/from_dict). A surpyval release reaches every fresh install at
     # once, so run the tests against surpyval's development branch before it
-    # is released, to show a break first. CI also tests this minimum. 0.31
-    # is the release 0.21 is built against (0.32 adds a joint prediction's
-    # with_params, which "fit" on a JointNode uses where it is there); 0.30
-    # has qf_tvc (a life drawn along a covariate path, from an age); 0.29
-    # has the renewal fitters' from_params, the model classes in their
-    # subpackages,
-    # surpyval.univariate.joint among the public ones, conditional_gaps in
-    # surpyval.recurrent and precise for a mixture, a process's level given
-    # survival, rescale_time and parameter_bounds); 0.28 has a Bayesian
-    # fit's quantile with an offset or shares, its qf(0), and same_unit; 0.25
-    # has the joint models (surpyval.univariate.joint) a JointNode takes;
-    # 0.24 gives a mixture a precise tail (sf) and has conditional_gaps read
-    # a limited failure population's lfp_p, not a mixture's p; 0.23 named
+    # is released, to show a break first. CI also tests this minimum. 0.35
+    # has a joint model's prediction right where the marker acts strongly on
+    # the life, the density of a gamma process's life to its end, and the
+    # quantiles of a small hazard ratio; 0.34 has conditional_gaps take a
+    # model's hazard ratio; 0.33 has the case bootstrap an offset fit's draws
+    # are taken from; 0.32 adds a joint
+    # prediction's with_params, which "fit" on a JointNode uses; 0.30 has
+    # qf_tvc (a life drawn along a covariate path, from an age); 0.29 has the
+    # renewal fitters' from_params, the model classes in their
+    # subpackages, surpyval.univariate.joint among the public ones,
+    # conditional_gaps in surpyval.recurrent and precise for a mixture, a
+    # process's level given survival, rescale_time and parameter_bounds;
+    # 0.28 has a Bayesian fit's quantile with an offset or shares, its
+    # qf(0), same_unit and a life at a usage rate (at_usage); 0.25 has the
+    # joint models (surpyval.univariate.joint) a JointNode takes; 0.24
+    # gives a mixture a precise tail (sf) and has conditional_gaps read a
+    # limited failure population's lfp_p, not a mixture's p; 0.23 named
     # the proportion lfp_p, takes success_run's level as alpha_ci, and
     # pickles its fits (for n_jobs' worker processes), as RePyability
     # relies on.
-    "surpyval>=0.31",
+    "surpyval>=0.35",
     "tqdm>=4.64",
     # The date arithmetic of repyability.schedule (rrule, the iCalendar
     # standard's recurrence). Every install had it already, through
@@ -95,6 +99,8 @@ dev = [
     "pre-commit>=3.0",
     # The schema of value_plan's documents is checked against its answers.
     "jsonschema>=4.0",
+    # Right answers to many digits, for the accuracy check among others.
+    "mpmath>=1.3",
 ]
 docs = [
     # MkDocs 2.0 removes the plugin system with no migration path (per the

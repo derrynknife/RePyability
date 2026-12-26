@@ -204,6 +204,29 @@ def test_a_constant_rate_through_the_plan_against_the_closed_form():
     )
 
 
+def test_counts_through_the_plan_are_taken_at_the_operating_time_itself():
+    # An Erlang-2 life at rate lam in operating hours, repaired at once,
+    # fails M(h) = lam h / 2 - 1/4 + exp(-2 lam h) / 4 times in h of them.
+    # Its grid's points are in operating hours, and the times asked for
+    # fall between them: on a line there the count was 1e-7 off at 500 h.
+    lam = 1.0 / 200.0
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": surv.Gamma.from_params([2.0, lam]),
+                "repairability": "instant",
+                "duty": PLAN,
+            }
+        },
+    )
+    ends = np.array([500.0, 1500.0, 2500.0, 3700.0, 4000.0])
+    hours = rbd.components["a"].reliability.operating(ends)
+    exact = lam * hours / 2.0 - 0.25 + np.exp(-2.0 * lam * hours) / 4.0
+    got = np.cumsum(rbd.expected_events_by_window(ends).node_failures["a"])
+    np.testing.assert_allclose(got, exact, rtol=1e-7, atol=0.0)
+
+
 def test_a_plan_that_changes_beside_a_unit_on_the_calendar():
     # A series pair, both repaired at once: the system fails whenever
     # either does, so its failures are theirs added up.
@@ -595,12 +618,13 @@ def test_a_state_is_in_operating_time(more, state):
         assert math.isclose(got, want, rel_tol=1e-12)
 
 
-def test_a_stops_opportunity_is_an_age_in_operating_time():
+@pytest.mark.parametrize("interval", [350.0, math.inf])
+def test_a_stops_opportunity_is_an_age_in_operating_time(interval):
     more = {
         "group": "g",
         "preventive": {
             "policy": "age",
-            "interval": 350.0,
+            "interval": interval,
             "opportunity": 150.0,
             "basis": "operating",
             "cost": 0.5,
@@ -734,3 +758,30 @@ def test_a_standby_group_ages_on_the_plans_clock(standby, life, end, hours):
     want = float(model.ff(np.array([hours]))[0])
     got = run.system_failures / runs
     assert abs(got - want) < 4.0 * math.sqrt(want * (1.0 - want) / runs)
+
+
+@pytest.mark.parametrize("task", [None, 300.0])
+def test_its_availability_is_asked_for_alone(task):
+    """Without its events: a unit renewed in no time is always up, so the
+    system is up while its other component is, in closed form."""
+    unit = {"reliability": surv.Weibull.from_params([1000.0, 2.0])}
+    unit["repairability"] = "instant"
+    unit["duty"] = PLAN
+    if task is not None:
+        unit["preventive"] = {"interval": task, "basis": "operating"}
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            "a": unit,
+            "b": {
+                "reliability": surv.Exponential.from_params([0.01]),
+                "repairability": surv.Exponential.from_params([0.1]),
+            },
+        },
+    )
+    x = np.array([5.0, 50.0, 700.0])
+    np.testing.assert_allclose(
+        rbd.point_availability(x),
+        (0.1 + 0.01 * np.exp(-0.11 * x)) / 0.11,
+        rtol=1e-12,
+    )

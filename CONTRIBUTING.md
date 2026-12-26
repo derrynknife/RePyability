@@ -18,7 +18,7 @@ pip install -e .[dev]              # add ,fast for numba, ,docs for mkdocs
 pre-commit install                 # run the formatters and linters on commit
 ```
 
-RePyability needs Python 3.11 or later and surpyval 0.31 or later.
+RePyability needs Python 3.11 or later and surpyval 0.35 or later.
 
 ## Branches and the one automated test run
 
@@ -51,12 +51,42 @@ release pull request.
 - A test that asks for the compiled engine (`engine="numba"`) skips without
   numba (`pytest.importorskip("numba")`). With numba installed, also check
   such tests with it hidden, as CI's plain jobs have none.
+- A test that uses mpmath (in the `dev` extra) skips without it, as in CI's
+  job on the oldest dependencies, by `pytest.importorskip("mpmath")` inside
+  the test; the accuracy check needs it, and refuses to run without it
+  (`repyability/tests/accuracy/digits.py`).
 - The documentation's code is run too: every ```` ```python ```` block in
   `docs/` and the README runs in order, and a value quoted after `# ->` is
   checked against what the line returns (`test_docs_examples.py`).
 - A new public class goes into `MODEL_ATLAS.md`'s "What exists", placed on
   its axes (`test_model_atlas.py`); refresh its counts with
   `python -m repyability.tests.atlas`.
+
+## The accuracy standard
+
+[docs/accuracy.md](docs/accuracy.md) says how close every result is, for
+which problems, and how that is checked. It is the only measure of whether a
+number is wrong. `repyability/tests/accuracy/` holds its numbers
+(`standard.py`) and its problems. `python -m repyability.tests.accuracy` runs
+them, for as many seeds as you ask for, and `test_accuracy.py` runs them with
+one seed of each drawn one.
+
+- **A new result comes with its problems**: one with fixed numbers, whose
+  right answer is a closed form or a published example, and one drawn from
+  the range, whose right answer is worked out another way. No right answer
+  comes from RePyability's own code. `test_accuracy.py` names a public
+  result that has none.
+- **A result that misses the standard** is fixed, or it warns, or it
+  refuses. Its problem is added first, and stays. Do not change the
+  standard, a problem's range or its seeds to let a result pass.
+- **A review looks for misses of the standard, and for nothing closer.** It
+  runs the check over seeds of its own, and adds problems for what the check
+  does not reach yet. A finding names the problem and the seed, or gives the
+  numbers for a new problem. Anything else about accuracy (a closer
+  tolerance, a wider range) is a proposal to change the standard: put it to
+  the maintainer by itself, never among the faults.
+- **The standard changes** only between releases, on the maintainer's
+  decision, with a new version number and a line in the `CHANGELOG`.
 
 ## What must agree
 
@@ -124,8 +154,11 @@ nothing. To release:
 1. On a branch, bump `repyability/_version.py` and roll the `CHANGELOG.md`
    `[Unreleased]` section into a dated `## [X.Y] - YYYY-MM-DD` section. Its
    opening paragraphs become the summary at the top of the release notes.
-   Update the version in `docs/guide/saving.md`. Merge to `dev`, then open
-   the pull request from `dev` into `main`, which runs the full suite.
+   Update the version in `docs/guide/saving.md`. Check the accuracy standard
+   and write its table with
+   `python -m repyability.tests.accuracy --drawn 20 --jobs 4 --write`, which
+   writes nothing if any result misses. Merge to `dev`, then open the pull
+   request from `dev` into `main`, which runs the full suite.
 2. Once it has passed, merge it and run the `release` workflow on main
    with the version: Actions → release → Run workflow, or
    `gh workflow run release.yml --ref main -f version=X.Y`. Add

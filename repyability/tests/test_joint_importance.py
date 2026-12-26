@@ -451,3 +451,33 @@ def test_pairs_are_found_either_way_round():
     )
     assert backwards.joint_importance() == pytest.approx(dict(joint))
     assert set(backwards.joint_importance()) == set(joint)
+
+
+@pytest.mark.parametrize("x", [50.0, np.array([10.0, 50.0, 200.0])])
+def test_the_nodes_models_are_evaluated_once(monkeypatch, x):
+    # Every node's Birnbaum importance is asked with each node held
+    # working and held failed: from the nodes' reliabilities at the
+    # times worked out once (not once for each node held), the values
+    # each pair's definition gives.
+    rbd = NonRepairableRBD(
+        BRIDGE,
+        {
+            n: W([100.0 + 30.0 * k, 1.2 + 0.2 * k])
+            for k, n in enumerate("abcde")
+        },
+    )
+    asked = []
+    node_sf = NonRepairableRBD.node_sf
+
+    def counted(self, *args, **kwargs):
+        asked.append(args)
+        return node_sf(self, *args, **kwargs)
+
+    monkeypatch.setattr(NonRepairableRBD, "node_sf", counted)
+    joint = rbd.joint_importance(x)
+    assert len(asked) == 1
+    for (i, j), value in joint.items():
+        up = rbd.birnbaum_importance(x, working_nodes=[i])[j]
+        down = rbd.birnbaum_importance(x, broken_nodes=[i])[j]
+        assert np.array_equal(value, up - down)
+        assert np.shape(value) == np.shape(x)

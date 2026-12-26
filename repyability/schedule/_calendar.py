@@ -169,9 +169,9 @@ class CalendarContext:
     def rule_times(self, rule, at=None) -> np.ndarray:
         """A recurrence rule's dates within the calendar, each at the clock
         time ``at`` (midnight by default), on the diagram's clock: those
-        after its start (a task due at the start itself is due now, and
-        is not taken as done): a ``"preventive"`` spec's ``"replace_at"``
-        for a task on the rule.
+        that come after its start (a task due at the start itself is due
+        now, and is not taken as done) and by its end, at that time: a
+        ``"preventive"`` spec's ``"replace_at"`` for a task on the rule.
 
         Parameters
         ----------
@@ -195,9 +195,13 @@ class CalendarContext:
 
         usage = self.usage
         dates = _rule(rule).dates(usage.start.date(), usage.end.date())
-        times = self.model_time(_instants(dates, usage._clock, at))
-        end = self.model_time([usage.end])[0]
-        return times[(times > 0.0) & (times <= end)]
+        start, end = (
+            usage._clock.instant(moment, "moment")
+            for moment in (usage.start, usage.end)
+        )
+        moments = _instants(dates, usage._clock, at)
+        # On its first and last day the clock time may be outside it.
+        return self.model_time([m for m in moments if start < m <= end])
 
     # -- the diagram on it ----------------------------------------------------
 
@@ -246,6 +250,7 @@ class CalendarContext:
         >>> rbd.expected_cost(8760.0).by_category["preventive"]
         200.0
         """
+        from repyability.maintenance import UnitPlan
         from repyability.rbd.repairable_rbd import RepairableRBD
 
         if components is None:
@@ -271,9 +276,8 @@ class CalendarContext:
         components = {}
         changed = False
         for node, spec in given.items():
-            as_spec = getattr(spec, "spec", None)
-            if callable(as_spec) and not isinstance(spec, dict):
-                spec = as_spec()
+            if isinstance(spec, UnitPlan):
+                spec = spec.spec()
             if not isinstance(spec, dict):
                 if node in self.duty:
                     raise ValueError(

@@ -162,6 +162,119 @@ def test_a_memoryless_unit_against_its_chain():
     )
 
 
+def test_the_units_replaced_at_an_upgrade_are_back_together():
+    # A memoryless unit, repaired in no time and replaced at the age of A
+    # for D, upgraded at U, between A + D and 2 A. By hand: as it is
+    # upgraded it is in a replacement with the chance m, as soon begun at
+    # any time of the last D, and so back as soon at any of the next; if
+    # not (1 - m), it is replaced then and back at U + D exactly. Those
+    # replacements come again an age later, from the units still at work
+    # then, among them those put in after a failure at any time.
+    old, new, A, D, U = 1 / 3000.0, 1 / 5000.0, 1000.0, 40.0, 1500.0
+    rbd = one(
+        E([old]),
+        "instant",
+        preventive={"policy": "age", "interval": A, "duration": FIXED([D])},
+        upgrade=upgrade(U, E([new])),
+    )
+    lasts, m = np.exp(-old * A), old * D * np.exp(-old * A)
+
+    def began(s):
+        """How many, of those in a replacement at the upgrade, begin
+        another within ``s`` of U + A, by the chance of lasting to it."""
+        s = np.clip(s, 0.0, D)
+        return m / D * (s + new * s**2 / 2)
+
+    def down(t):
+        s = t - A
+        known = (s >= D) * (1.0 - m) + new * np.maximum(s - D, 0.0)
+        over = (s >= 2 * D) * (1.0 - m) + new * np.maximum(s - 2 * D, 0.0)
+        due = began(s) - began(s - D) + known - over
+        return (t < D) * (1.0 - m * t / D) + np.exp(-new * A) * due
+
+    t = np.array([0.0, 10.0, 39.9, 40.0, 500.0, 999.9, 1000.0, 1010.0])
+    t = np.append(t, [1039.9, 1039.99, 1040.0, 1040.1, 1060.0, 1079.9])
+    t = np.append(t, [1080.0, 1080.1, 1500.0, 1999.0])
+    np.testing.assert_allclose(
+        rbd.point_unavailability(U + t), down(t), rtol=1e-6, atol=1e-11
+    )
+    # The replacements begun, and the time down, by then: those at the end of
+    # the replacements from the upgrade come together, at U + A + D.
+    before = lasts * np.array([1 + old * (U - A), D * (1 + old * (U - A))])
+    before[1] -= lasts * old * D**2 / 2
+    x, w = np.polynomial.legendre.leggauss(8)
+    for end in (30.0, 1040.0, 1040.1, 1080.0, 1500.0):
+        edges = np.unique(np.minimum([0, D, A, A + D, A + 2 * D, end], end))
+        half = np.diff(edges) / 2
+        at = edges[:-1, None] + half[:, None] * (1 + x)
+        hours = before[1] + half @ down(at) @ w
+        known = (end > A + D) * (1 - m) + new * max(end - A - D, 0.0)
+        begun = 1 - m + np.exp(-new * A) * (began(end - A) + known)
+        events = rbd.expected_events(U + end)
+        assert events.node_preventive["a"] == pytest.approx(
+            before[0] + begun, rel=1e-6
+        )
+        assert events.node_downtime["a"] == pytest.approx(hours, rel=1e-6)
+        assert rbd.mission_unavailability(U + end) == pytest.approx(
+            hours / (U + end), rel=1e-6
+        )
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.1])
+@pytest.mark.parametrize("at", [2050.0, 2080.0, 2040.0])
+def test_a_unit_in_its_replacement_at_an_upgrade_is_not_replaced_again(
+    at, scale
+):
+    # Units that cannot fail yet, replaced from 1,000 to 1,040 and from 2,040
+    # to 2,080: upgraded in the second replacement, as it ends or as it is
+    # due, it is that one, and the next is an age after its end.
+    life = W([1000.0 * scale, 2.0], gamma=9000.0 * scale)
+    rbd = one(
+        life,
+        preventive={
+            "policy": "age",
+            "interval": 1000.0 * scale,
+            "duration": FIXED([40.0 * scale]),
+        },
+        upgrade=upgrade(at * scale, life),
+    )
+    t = np.array([2039, 2041, 2079, 2080, 2081, 3079, 3080, 3081, 3119, 3120])
+    down = [0, 1, 1, 0, 0, 0, 1, 1, 1, 0]
+    begun = [1, 2, 2, 2, 2, 2, 2, 3, 3, 3]
+    near = t + 1e-6 * np.isin(t, [2080, 3080, 3120])
+    np.testing.assert_array_equal(rbd.point_unavailability(near * scale), down)
+    np.testing.assert_allclose(
+        rbd.expected_events(t * scale).node_preventive["a"], begun, atol=1e-12
+    )
+
+
+def test_a_dead_unit_in_its_repair_at_an_upgrade_is_back_as_that_ends():
+    # Units that cannot fail yet, but for one in five dead on arrival, each
+    # replaced at the age of 1,000 in no time and repaired in 30: of the four
+    # in five put in at 0 live, and so replaced at 1,000, one in five is in
+    # its repair as it is upgraded at 1,010, and is back at 1,030. The others
+    # are replaced then, by units none of which are dead.
+    life = W([1000.0, 2.0], gamma=9000.0, f0=0.2)
+    rbd = one(
+        life,
+        FIXED([30.0]),
+        preventive={"policy": "age", "interval": 1000.0},
+        upgrade=upgrade(1010.0, W([1000.0, 2.0], gamma=9000.0)),
+    )
+    t = np.array([999.0, 1000.0, 1009.0, 1010.0, 1029.0, 1029.999, 1030.0])
+    np.testing.assert_allclose(
+        rbd.point_unavailability(t),
+        [0, 0.16, 0.16, 0.16, 0.16, 0.16, 0],
+        atol=1e-12,
+    )
+    t = np.array([1000.0, 1001.0, 1010.0, 1011.0, 2010.0, 2011.0, 2030.0])
+    np.testing.assert_allclose(
+        rbd.expected_events(np.append(t, 2031.0)).node_preventive["a"],
+        [0, 0.8, 0.8, 1.64, 1.64, 2.48, 2.48, 2.64],
+        atol=1e-12,
+    )
+
+
 def found_by_tests(t, lam_at, interval, at):
     """A memoryless unit with hidden failures, tested every ``interval``
     and renewed in no time when found failed, and replaced at ``at``:
@@ -327,6 +440,32 @@ def test_kept_in_service_its_own_life_is_the_component_over_a_horizon(
         )
 
 
+@pytest.mark.parametrize(
+    "takes",
+    ["instant", FIXED([3.0]), E([1 / 5.0])],
+    ids=["in no time", "a fixed time", "a time that varies"],
+)
+@pytest.mark.parametrize("state", KEPT_STATES, ids=["new", "old", "down"])
+def test_kept_in_service_a_life_the_same_as_its_own(takes, state):
+    # The same life as another model: the units put in from the upgrade on
+    # are followed from when each is, and are to come to the component's own.
+    more = {"preventive": {**AGE, "duration": takes}}
+    same = upgrade(life=W([300, 2.0]), replace_in_service=False)
+    kept, alone = one(upgrade=same, **more), one(**more)
+    t = np.concatenate([np.linspace(1.0, 1000.0, 1000), [600.1, 903.5]])
+    np.testing.assert_allclose(
+        kept.point_unavailability(t, state=state),
+        alone.point_unavailability(t, state=state),
+        rtol=1e-4,
+    )
+    mine = kept.expected_events(1000.0, state=state)
+    theirs = alone.expected_events(1000.0, state=state)
+    for name in ("node_failures", "node_preventive", "node_downtime"):
+        assert getattr(mine, name)["a"] == pytest.approx(
+            getattr(theirs, name)["a"], rel=1e-5
+        )
+
+
 def test_kept_in_service_its_own_life_with_a_varying_replacement_time():
     # A replacement of an exponential time: the replacements one after
     # another are followed exactly only while each unit surely starts on
@@ -445,6 +584,18 @@ def test_a_unit_kept_in_service_is_worked_out_over_a_horizon(more):
         assert report[name].route == routes.NUMERICAL
 
 
+@pytest.mark.parametrize(
+    "more",
+    [{}, {"preventive": AGE}, {"preventive": BLOCK}],
+    ids=["no task", "age replacement", "block replacement"],
+)
+def test_a_unit_kept_in_service_is_not_followed_from_its_long_run(more):
+    # (It was given its long run after the upgrade, from the start on.)
+    rbd = one(upgrade=upgrade(replace_in_service=False), **more)
+    with pytest.raises(NotImplementedError, match="give its age now"):
+        rbd.point_availability([100.0], state="stationary")
+
+
 def test_a_unit_kept_in_service_with_tests_that_take_time_is_worked_out():
     rbd = one(
         repair="instant",
@@ -532,6 +683,27 @@ def test_kept_in_service_its_own_life_is_the_component_with_its_task(
         )
 
 
+def test_kept_with_tests_whose_dates_are_not_round_numbers():
+    # Tested every 0.7 or every half of a unit of time, the same unit: units
+    # that go into service just as a test's interval ends are of the next.
+    def down(T, times):
+        unit = one(
+            W([8.0 * T, 3.0]),
+            repair=E([1.4 / T]),
+            inspection={"interval": T},
+            upgrade=upgrade(
+                3 * T, W([4.0 * T, 2.0]), replace_in_service=False
+            ),
+        )
+        return np.append(
+            unit.point_unavailability(times * T),
+            unit.expected_failures(times[-1] * T),
+        )
+
+    times = np.array([3.5, 4.0, 4.5, 5.0, 6.0, 12.0, 24.0, 24.5])
+    np.testing.assert_allclose(down(0.7, times), down(0.5, times), rtol=1e-9)
+
+
 def test_a_memoryless_unit_kept_with_its_tests_against_its_closed_form():
     # Tests every 50 in no time: up with probability exp(-lambda s), s
     # since the last test, lambda the life of the unit in service, which
@@ -569,6 +741,54 @@ def test_a_memoryless_unit_kept_with_its_tests_against_its_closed_form():
     t = np.array([10.0, 399.0, 419.0, 421.0, 449.9, 450.1, 499.0, 777.0])
     np.testing.assert_allclose(
         rbd.point_availability(t), closed(t), atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("at", [30.0, 50.0, 420.0])
+def test_kept_with_its_tests_from_the_long_run_test_by_test(at):
+    # In the long run at 0, just tested, the unit in service has been
+    # through j tests with a chance in proportion to R(j T). From there it
+    # is followed from each test to the next: the life in service, the tests
+    # it has been through, and the units found failed, renewed with the life
+    # in service then.
+    T, j = 50.0, np.arange(80)
+    old = np.exp(-((j * T / 300.0) ** 2))
+    rbd = one(
+        W([300, 2.0]),
+        "instant",
+        inspection=TESTS,
+        upgrade=upgrade(at, W([900, 2.0]), replace_in_service=False),
+    )
+    scale = np.array([[300.0], [900.0]])
+    units, test, found, up, failures = (
+        np.array([old, 0.0 * old]),
+        0,
+        0.0,
+        [],
+        [],
+    )
+    units /= old.sum()
+
+    def left(s):
+        """The units still up ``s`` after the last test."""
+        gone = ((j * T + s) / scale) ** 2 - (j * T / scale) ** 2
+        return units * np.exp(-gone)
+
+    t = np.array([0.0, 10.0, 49.0, 60.0, 419.0, 470.0, 777.0, 2020.0])
+    for x in t:
+        while (test + 1) * T < x:
+            test, ended = test + 1, left(T)
+            units = np.c_[np.zeros(2), ended[:, :-1]]
+            units[int(test * T >= at), 0] = 1.0 - ended.sum()
+            found += 1.0 - ended.sum()
+        up.append(left(x - test * T).sum())
+        failures.append(found + 1.0 - up[-1])
+    np.testing.assert_allclose(
+        rbd.point_availability(t, state="stationary"), up, rtol=1e-7
+    )
+    events = rbd.expected_events(t[1:], state="stationary")
+    np.testing.assert_allclose(
+        events.node_failures["a"], failures[1:], rtol=1e-7
     )
 
 
@@ -919,3 +1139,24 @@ def test_the_upgrade_takes_age_replacement_and_tests_together_with_none_else():
     assert math.isfinite(
         one(preventive=AGE, upgrade=upgrade()).mission_availability(500.0)
     )
+
+
+def test_a_tested_unit_kept_at_its_upgrade_does_not_depend_on_what_follows():
+    # The units put in after the later tests are followed with it, and there
+    # are none of them before: only rounding, which nothing may be measured by
+    # (it once made the unavailability 2% wrong, and its rate twice what it is,
+    # where values were asked for some tests later too).
+    G = surv.Gamma.from_params
+    rbd = one(
+        G([2.0, 0.00176]),
+        FIXED(67.0),
+        inspection={"interval": 958.0, "duration": FIXED(40.0), "offset": 597},
+        upgrade=upgrade(1583.0, G([2.0, 0.00116]), replace_in_service=False),
+    )
+    x = np.array([1000.0, 1500.0, 1650.0, 1700.0, 1800.0, 2000.0, 2300.0])
+    for value in (rbd.point_unavailability, rbd.failure_frequency):
+        alone = value(x)
+        for later in (3500.0, 4457.0, 9000.0):
+            np.testing.assert_allclose(
+                value(np.append(x, later))[:-1], alone, rtol=1e-9
+            )

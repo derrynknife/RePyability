@@ -15,7 +15,7 @@ import pytest
 import surpyval as surv
 
 import repyability.rbd._block_replacement as block_replacement
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
 from repyability.rbd import _long_run
 from repyability.rbd._block_replacement import block_cycle
 
@@ -99,6 +99,119 @@ def test_instant_repair_counts_the_renewals():
     )
 
 
+@pytest.mark.parametrize("policy", ["block", "condition"])
+@pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "spread"])
+@pytest.mark.parametrize("mean", [1e-2, 1e-6])
+def test_a_quick_repair_keeps_its_digits(policy, fixed, mean):
+    # Erlang(2) lives, replaced every T in no time and repaired in all but
+    # none, far less than a cell of the grid over T: the downtime is the
+    # renewal function's failures, of a mean repair each.
+    rate, T = 1e-4, 8760.0
+    spec = component(
+        surv.Gamma.from_params([2.0, rate]),
+        FIXED([mean]) if fixed else E([1.0 / mean]),
+        T,
+    )
+    spec["preventive"]["policy"] = policy
+    if policy == "condition":  # replaced at every inspection
+        spec["preventive"]["threshold"] = 1e-9
+    rbd = alone(spec)
+    down = erlang2_renewals(rate, T) * mean / T
+    assert rbd.mean_unavailability() == pytest.approx(down, rel=2e-5)
+    assert _long_run._node_unavailability(rbd, "c") == pytest.approx(
+        down, rel=2e-5
+    )
+    assert 1.0 - rbd.node_availability()["c"] == pytest.approx(
+        down, rel=2e-5, abs=1e-15
+    )
+
+
+@pytest.mark.parametrize(
+    "scale, repair, mean",
+    [
+        (3e8, W([3.0, 3.0]), 3.0 * math.gamma(4 / 3)),
+        (1e10, E([1 / 250.0]), 250.0),
+    ],
+    ids=["a short repair", "a repair over several intervals"],
+)
+def test_a_long_run_of_next_to_no_failures_keeps_its_digits(
+    scale, repair, mean
+):
+    # Replaced every 100 of a life of 3e8 or more, in no time: each failure
+    # costs a mean repair, and an interval has one with probability 1.1e-13
+    # or 1e-16.
+    rbd = alone(component(W([scale, 2.0]), repair, 100.0))
+    fails = -math.expm1(-((100.0 / scale) ** 2))
+    assert rbd.mean_unavailability() == pytest.approx(
+        fails * mean / 100.0, rel=1e-9, abs=0.0
+    )
+
+
+def test_replacements_of_any_length_go_on_past_the_next_ones_due():
+    # A unit that all but never fails, replaced every 20 in a
+    # Weibull(15, 1.2) time, which outlasts one interval with probability
+    # 0.24 and five with 6e-5. One due in another is not done, so the
+    # ``k``-th is with the probability ``begun[k]`` that none before it is
+    # still going on.
+    every, takes = 20.0, W([15.0, 1.2])
+    spec = component(W([1e12, 2.0]), FIXED([1.0]), every, takes)
+    lasts = takes.sf(every * np.arange(40))
+    begun = [0.0, 1.0]
+    for k in range(2, 40):
+        begun.append(1.0 - np.dot(begun[k - 1 : 0 : -1], lasts[1:k]))
+    k = np.array([1, 2, 3, 8, 20, 39])
+    s = np.array([3.0, 11.0, 19.5])
+    down = [
+        [
+            sum(
+                begun[i - j] * float(takes.sf(j * every + x)) for j in range(i)
+            )
+            for x in s
+        ]
+        for i in k
+    ]
+    at = (every * k[:, None] + s).ravel()
+    given = {"replace_at": every * np.arange(1, 40), "duration": takes}
+    for rbd in (alone(spec), alone({**spec, "preventive": given})):
+        np.testing.assert_allclose(
+            rbd.point_unavailability(at), np.ravel(down), rtol=1e-8
+        )
+    # In the long run, one in the sum of the chances of outlasting each
+    # number of intervals (the 100th is past any it lasts).
+    share = 1.0 / float(np.sum(takes.sf(every * np.arange(100))))
+    cycle = alone(spec).replacement_cycle("c")
+    assert cycle.before == pytest.approx(share, rel=1e-8)
+    assert cycle.after == pytest.approx(0.0, abs=1e-12)
+    mean = float(takes.mean())
+    assert alone(spec).mean_unavailability() == pytest.approx(
+        share * mean / every, rel=1e-8
+    )
+    # And so on condition, where it is inspected when it is up: nine times
+    # within ten intervals, that of the start itself being past.
+    spec["preventive"].update(policy="condition", threshold=0.0)
+    counts = alone(spec).expected_events(10 * every, state="stationary")
+    assert counts.node_inspections["c"] == pytest.approx(9 * share, rel=1e-8)
+    assert counts.node_preventive["c"] == pytest.approx(9 * share, rel=1e-8)
+
+
+def test_a_unit_back_from_its_repair_just_before_it_is_replaced():
+    # 4 hours into a repair of 10, with its next replacement in 8: back, as
+    # new, at 6, and replaced at 8, unless it has failed since. No repair
+    # begun after 6 is over by 16.
+    rbd = alone(component(W([300.0, 2.0]), FIXED([10.0]), 100.0))
+    state = {"c": NodeState(alive=False, down_for=4.0, since_scheduled=92.0)}
+
+    def fails(age):
+        return -np.expm1(-((np.asarray(age) / 300.0) ** 2))
+
+    times = np.array([8.5, 9.0, 12.0, 15.0])
+    np.testing.assert_allclose(
+        rbd.point_unavailability(times, state=state),
+        fails(2.0) + (1.0 - fails(2.0)) * fails(times - 8.0),
+        rtol=1e-8,
+    )
+
+
 def test_a_replacement_that_takes_time():
     # Instant repair, replacements of a fixed d: up T - d of every T, with
     # failures only while up.
@@ -137,6 +250,35 @@ def test_the_profiles_average_to_the_cycle():
     # Down for its replacement just after a block time, if it was up.
     assert cycle.after == 0.0
     assert 0.9 < cycle.before < 1.0
+
+
+@pytest.mark.parametrize("mean", [0.05, 0.5, 2.0])
+@pytest.mark.parametrize("shape", [0.7, 1.5, 2.5])
+def test_failures_while_those_replaced_are_still_out(shape, mean):
+    """Until a replacement is over, a unit that fails was in a repair at the
+    block time, and is back from it since: after a repair that has no memory,
+    at the rate ``exp(-u / mean) / mean``, ``u`` after the block time,
+    however short the repair is beside a cell of the interval."""
+    life = W([500.0, shape])
+    spec = component(life, E([1.0 / mean]), 300.0, FIXED([5.0]))
+    cycle = alone(spec).replacement_cycle("c")
+    ends = cycle.phase[:4]
+    x, weights = np.polynomial.legendre.leggauss(60)
+    v = 0.5 * (x + 1.0)
+    failed = [0.0]
+    for t in ends[1:]:
+        # (Closer and closer to either end of the time to ``t``.)
+        since = 0.5 * t * v**8
+        each = [
+            np.exp(-u / mean) / mean * life.ff(t - u)
+            for u in (since, t - since)
+        ]
+        failed.append(float(2.0 * t * v**7 * weights @ sum(each)))
+    right = (1.0 - cycle.before) * np.diff(failed) / np.diff(ends)
+    # (But for those of the units that fail again so soon.)
+    again = life.ff(ends[1:])
+    off = np.abs(cycle.failure_rate[:3] / right - 1.0)
+    assert np.all(off < 1e-4 + again)
 
 
 def test_one_component_matches_the_simulation():
@@ -198,6 +340,53 @@ def test_replacements_at_the_same_time_take_the_units_down_together(parallel):
     if parallel:
         # One unit failing while the other is up takes nothing down.
         assert failures == pytest.approx(0.0, abs=1e-12)
+
+
+#: How two units' replacements take, and the means of the shorter and the
+#: longer of the two by hand.
+TOGETHER = {
+    # A small part of a cell of the grid over an interval.
+    "fixed, short": (FIXED([0.3]), FIXED([0.3]), 0.3, 0.3),
+    "fixed": (FIXED([2.0]), FIXED([5.0]), 2.0, 5.0),
+    # Of independent exponential times of mean m: m / 2 and 3 m / 2.
+    "spread": (E([0.2]), E([0.2]), 2.5, 7.5),
+    "spread, short": (E([10.0]), E([10.0]), 0.05, 0.15),
+    "one of each": (
+        FIXED([4.0]),
+        E([0.2]),
+        -5.0 * math.expm1(-0.8),
+        4.0 + 5.0 * math.exp(-0.8),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", TOGETHER)
+@pytest.mark.parametrize("policy", ["block", "condition"])
+@pytest.mark.parametrize("interval", [1000.0, 8760.0])
+def test_units_replaced_together_are_back_when_each_is_done(
+    name, policy, interval
+):
+    # Units that all but never fail, replaced at the same times: in
+    # parallel the pair is down until the first is back, in series until
+    # both are, however short that is against the grid over an interval.
+    first, second, shorter, longer = TOGETHER[name]
+    specs = [
+        component(E([1e-15]), E([1.0]), interval, takes)
+        for takes in (first, second)
+    ]
+    for spec in specs:
+        spec["preventive"]["policy"] = policy
+        if policy == "condition":  # replaced at every inspection
+            spec["preventive"]["threshold"] = 1e-15
+    for parallel, down in ((True, shorter), (False, longer)):
+        rbd = pair(*specs, parallel)
+        unavailability = rbd.mean_unavailability()
+        assert unavailability == pytest.approx(down / interval, rel=1e-6)
+        effect = rbd.maintenance_effect()
+        assert effect.system_planned_downtime == pytest.approx(
+            down / interval, rel=1e-6
+        )
+        assert effect.system_unplanned_downtime == pytest.approx(0, abs=1e-12)
 
 
 def test_replacements_every_other_interval():
@@ -277,3 +466,23 @@ def test_a_nested_rbd_on_the_same_calendar():
     )
     with pytest.raises(NotImplementedError, match="block replacement"):
         outer.mean_availability()
+
+
+def test_repairs_under_way_at_a_date_end_all_through_a_step():
+    # A unit with no memory, mended in about 100 h and replaced in no time
+    # every 14,508 h: a step of the grid is 7 h, in which its repairs do not
+    # end at the grid's points alone. It is down as one never replaced is.
+    fails, mends, every = 0.00048, 0.00979, 14_508.0
+    unit = {
+        "reliability": surv.Exponential.from_params([fails]),
+        "repairability": surv.Exponential.from_params([mends]),
+        "preventive": {
+            "policy": "block",
+            "interval": every,
+            "duration": "instant",
+        },
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    t = every + np.array([20.0, 50.0, 100.0, 200.0, 400.0, 1000.0])
+    never = fails / (fails + mends) * -np.expm1(-(fails + mends) * t)
+    np.testing.assert_allclose(rbd.point_unavailability(t), never, rtol=5e-7)

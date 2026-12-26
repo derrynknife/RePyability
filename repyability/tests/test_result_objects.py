@@ -16,10 +16,14 @@ from repyability import (
     ConditionalRun,
     ControlVariate,
     FaultTree,
+    MarkovModel,
+    NonRepairable,
     NonRepairableRBD,
+    PlanEvent,
     RepairableRBD,
     SparesDemand,
     Timeline,
+    total_cost_by_window,
 )
 from repyability.rbd.results import _ResultMapping
 
@@ -94,12 +98,20 @@ def test_the_results_of_the_exact_methods_go_through_json(repairable):
             discount_rate=1e-3,
             value_rate=1.0,
         ),
+        repairable.value_now(
+            [PlanEvent(100.0, "failed", "a"), PlanEvent(110, "restored", "a")],
+            400.0,
+            1000.0,
+            discount_rate=1e-3,
+            value_rate=1.0,
+        ),
         repairable.maintenance_effect(),
         repairable.maintenance_effect(1000.0),
         repairable.maintenance_effect(
             1000.0, method="simulate", mc_samples=50
         ),
         repairable.expected_events_by_window(width=500.0, count=2),
+        repairable.availability_kinds(),
     ]
     for result in results:
         assert isinstance(result, _ResultMapping)
@@ -115,7 +127,12 @@ def test_a_safety_function_s_results_go_through_json():
     from repyability import SafetyChannel, SafetyFunction, sil_band
 
     channel = SafetyChannel(
-        2e-6, 3e-6, 5e-6, repair=8.0, proof_test_interval=8760.0
+        2e-6,
+        3e-6,
+        5e-6,
+        repair=8.0,
+        proof_test_interval=8760.0,
+        element_type="B",
     )
     function = SafetyFunction({"a": channel, "b": channel}, 1, beta=0.1)
     result = function.results("low_demand")
@@ -130,9 +147,45 @@ def test_a_safety_function_s_results_go_through_json():
     )
     formulas = as_json(function.simplified_formulas())
     assert len(formulas["down_times"]) == 2
+    claim = function.architectural_constraints("1H", "low_demand")
+    out = as_json(claim)
+    assert set(out) == fields_of(claim)
+    assert out["sil_reached"]["sil"] == 3 and out["sil_claimed"] == 2
+    assert out["sil_allowed"] == {"('a', 'b')": 2}
     assert set(function.analysis_routes().to_dict()) == set(
         function.analysis_routes()
     )
+
+
+def test_a_markov_model_s_results_go_through_json():
+    model = MarkovModel(
+        ["up", "down"],
+        {("up", "down"): 0.01, ("down", "up"): 0.5},
+        up=["up"],
+        cost_rates={"down": 100.0},
+        move_costs={("up", "down"): 20.0},
+    )
+    visits = model.expected_visits([0.0, 10.0])
+    out = as_json(visits)
+    assert set(out) >= fields_of(visits)
+    assert out["time"]["down"] == list(visits.time["down"])
+    assert out["moves"]["('up', 'down')"] == list(visits.moves["up", "down"])
+    cost = model.expected_cost(10.0)
+    assert set(as_json(cost)) >= fields_of(cost)
+    assert as_json(cost)["by_state"] == {"down": cost.by_state["down"]}
+    assert cost.cost_rate == cost.mean / 10.0
+
+
+def test_a_reliability_allocation_goes_through_json():
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": W([100, 2]), "b": W([90, 2])},
+    )
+    need = rbd.agree_allocation(0.9, {"a": 1, "b": 2}, 10.0)
+    out = as_json(need)
+    assert set(out) == fields_of(need)
+    assert out["reliability"] == need["reliability"] == need.reliability
+    assert set(out["mttf"]) == {"a", "b"}
 
 
 def test_the_single_unit_policies_go_through_json():
@@ -160,6 +213,75 @@ def test_the_single_unit_policies_go_through_json():
     )
     with pytest.raises(dataclasses.FrozenInstanceError):
         policy.interval = 1.0
+
+
+def test_how_sure_a_policy_s_interval_is_goes_through_json():
+    from surpyval.recurrent import CrowAMSAA
+
+    from repyability import (
+        FailureFinding,
+        MaintenancePolicy,
+        NonRepairable,
+        Repairable,
+        optimal_failure_finding_interval,
+    )
+
+    unit = Repairable(
+        CrowAMSAA.fit([245, 512, 703, 863, 1004, 1133, 1252, 1363])
+    )
+    unit.set_repair_and_overhaul_costs(cr=1.0, co=5.0)
+    policy = unit.optimal_overhaul_policy(
+        uncertainty="fit", n_draws=200, seed=1
+    )
+    # Some draws have no test interval: a trip off line 24 h for each.
+    trip = NonRepairable(
+        surv.Exponential.fit(
+            [400_000, 700_000, 300_000, 600_000], c=[0, 0, 0, 1]
+        )
+    )
+    with pytest.warns(UserWarning, match="have no interval"):
+        finding = optimal_failure_finding_interval(
+            trip,
+            target_unavailability=0.01,
+            test_duration=24.0,
+            uncertainty="fit",
+            n_draws=100,
+            seed=1,
+        )
+    assert isinstance(policy, MaintenancePolicy)
+    assert isinstance(finding, FailureFinding)
+    assert np.any(np.isinf(policy.uncertainty["interval"].samples))
+    assert finding.uncertainty["interval"].undefined > 0
+    for result in (policy, finding):
+        out = as_json(result)
+        assert set(out) == fields_of(result)
+        assert set(out["uncertainty"]) == set(result.uncertainty)
+        for name, spread in result.uncertainty.items():
+            said = out["uncertainty"][name]
+            assert set(said) == fields_of(spread)
+            np.testing.assert_array_equal(said["samples"], spread.samples)
+            assert said["nominal"] == result[name]
+            assert (said["n_draws"], said["band"]) == (
+                spread.n_draws,
+                "confidence",
+            )
+        assert len(repr(result)) < 1500
+
+
+def test_counts_and_totals_by_window_go_through_json():
+    part = NonRepairable(W([100, 2]), planned_cost=1.0, unplanned_cost=5.0)
+    counts = part.counts_by_window([50.0, 90.0], 40.0, resets=True, units=3)
+    spend = total_cost_by_window([part.cost_by_window([50.0, 90.0])] * 2)
+    for result in (counts, spend):
+        out = as_json(result)
+        assert set(out) == fields_of(result)
+        assert set(out["total"]) == fields_of(result.total)
+        assert len(out["windows"]) == 2
+        # A window prints short; its chances are in its arrays.
+        assert len(repr(result.total)) < 400
+        assert "array" not in repr(result.total)
+    assert as_json(counts)["total"]["units"] == 3
+    assert as_json(spend)["parts"] == 2
 
 
 def test_a_simulated_cost_goes_through_json(repairable):

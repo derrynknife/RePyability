@@ -11,6 +11,10 @@ assumption about how the shuts repeat.
   gaps, backward over the real shuts, each gap discounted at its own
   rate (its calendar time over its length in the part's clock).
 
+Either gives the age from which each shut replaces the part. What those
+ages cost, and what a given rule costs, is worked out from them at the
+shuts' own times (``_rule_cost``), not read off the grid.
+
 The decisions near the horizon depend on where it ends (nothing is worth
 keeping a part for after it). The route says from when: the policy is
 worked out again to a later horizon and the first decision that differs
@@ -26,11 +30,19 @@ from __future__ import annotations
 import math
 import warnings
 from datetime import timedelta
+from functools import partial
 from typing import Any, Dict, List, Tuple, cast
 
 import numpy as np
 
 from repyability.maintenance._calendar import ANYTIME
+from repyability.maintenance._rule_cost import (
+    AnyDay,
+    Rule,
+    RuleCost,
+    cost_to,
+    over_a_window,
+)
 from repyability.maintenance._shutdowns import (
     _day_text,
     _Decision,
@@ -45,6 +57,18 @@ from repyability.value._rates import equivalent as _equivalent
 LATER_YEARS = 5.0
 
 
+def site_step(layout: _Layout, mean: float) -> float:
+    """The step of a grid over a site's real dates, for a part of a ``mean``
+    life: one that every stop falls on over the span its repeating is judged
+    by, where that need not be far finer than the life asks for. (The same
+    wherever a horizon ends, so that two can be compared.)"""
+    from repyability.maintenance._replacement import _step_on
+
+    span = layout.span_model()
+    times = [t for kind in layout.kinds for t in kind.times(span).tolist()]
+    return _step_on([], times, mean)
+
+
 def _grid_setup(layout: _Layout, end: float):
     from repyability.maintenance import _replacement as R
     from repyability.maintenance._site_policy import _dated_calendar
@@ -52,7 +76,7 @@ def _grid_setup(layout: _Layout, end: float):
     part = layout.part
     sf = R._survival(part)
     mean = R._mean(part, sf)
-    step = mean / R.STEPS_PER_LIFE
+    step = site_step(layout, mean)
     calendar = _dated_calendar(layout, end)
     failure, anytime = calendar._prices(part)
     with warnings.catch_warnings():
@@ -71,60 +95,94 @@ def _betas(
     return np.exp(-_rate(discount) * np.diff(years))
 
 
-def backward(grid, ages, failure, n: int, beta, rule=None):
+def backward(grid, ages, failure, n: int, beta):
     """The backward sweep over the first ``n`` steps of ``grid`` with
     nothing counted after them (``_replacement._sweep`` from zero
     values), each step discounted by ``beta`` (a number, or one a step):
-    the values at the first step by age, each step's first replacing age
-    index and kind, the prices, and whether the replacing ages were
-    thresholds. ``rule`` fixes the decisions (the age from which each
-    kind replaces, by name). The horizon route's sweep, on a site's real
-    dates and in model time alike."""
+    the age each step replaces from and its kind, and the ages that
+    replace where they are no threshold's. The horizon route's sweep, on a
+    site's real dates and in model time alike."""
     from repyability.maintenance import _replacement as R
-    from repyability.maintenance._site_policy import _rule_kinds
 
-    if rule is None:
-        costs, kinds = grid.prices(0, n)
-        v, first, upper = R._sweep(
-            np.zeros(ages.size + 1), costs, ages.p, failure, beta
-        )
-    else:
-        costs, first = R._rule_prices(grid, rule, 0, n)
-        kinds = _rule_kinds(grid, rule, n)
-        v, first, upper = R._sweep(
-            np.zeros(ages.size + 1), costs, ages.p, failure, beta, fixed=first
-        )
-    return v, first, kinds, costs, upper
+    costs, kinds = grid.prices(0, n)
+    first, ranges, _ = R._sweep(
+        np.zeros(ages.size + 1), costs, ages, failure, beta
+    )
+    return first, kinds, ranges
 
 
-def _grid_solve(layout: _Layout, end: float, discount: float, rule=None):
-    """The backward sweep to model time ``end``: the values at the first
-    step by age, each step's first replacing age index and kind, the
-    prices, and the grid."""
-    grid, ages, failure, step = _grid_setup(layout, end)
+def _grid_solve(layout: _Layout, end: float, discount: float):
+    """The backward sweep to model time ``end``: the age each
+    step replaces from and its kind, the ages that replace where they are no
+    threshold's, and the grid."""
+    grid, ages, _, step = _grid_setup(layout, end)
     n = max(int(math.ceil(end / step - 1e-9)), 1)
     beta = _betas(layout, n, step, discount)
-    v, first, kinds, costs, _ = backward(grid, ages, failure, n, beta, rule)
-    return v, first, kinds, costs, grid, ages, failure, step
+    first, kinds, ranges = backward(grid, ages, layout.part.cu, n, beta)
+    return first, kinds, ranges, grid, ages
 
 
-def _value_at(values: np.ndarray, age: float, step: float) -> float:
-    return float(np.interp(age / step, np.arange(values.size), values))
+def site_rule(layout: _Layout, ages: Dict[str, float], end: float) -> Rule:
+    """A given rule (the age from which each kind of shut replaces, by
+    name, and ``ANY_DAY``) at the real shuts to ``end``."""
+    from repyability.maintenance._site_policy import ANY_DAY
+
+    rows = [
+        (t, ages.get(k.name, math.inf), math.inf, k.price, k.name, False)
+        for k in layout.kinds
+        for t in k.times(end)
+    ]
+    if layout.site.any_day is None:
+        return Rule.of(rows)
+    any_day = AnyDay(float(layout.site.any_day), ages.get(ANY_DAY, math.inf))
+    return Rule.of(rows, any_day)
 
 
-def _counts(first, kinds, ages, age, step, names, failure_name="failure"):
-    """Expected replacements by kind and failures over the steps, from a
-    part ``age`` old."""
-    from repyability.maintenance import _replacement as R
+def site_cost(
+    layout: _Layout, rule: Rule, end: float, discount: float, age: float = 0.0
+) -> RuleCost:
+    """What a rule at the real shuts costs to model time ``end`` from a
+    part ``age`` old, each replacement worth less by the calendar time to
+    it at the yearly ``discount``."""
+    if not discount:
+        found = cost_to(layout.part, rule, layout.part.cu, end, age=age)
+    else:
 
-    share = np.zeros(ages.size + 1)
-    share[min(int(round(age / step)), ages.size)] = 1.0
-    _, replaced, failures = R._propagate(share, first, ages.p)
-    out = {}
-    for k, name in enumerate(names):
-        out[name] = float(replaced[kinds == k].sum())
-    out[failure_name] = float(failures)
-    return out
+        def exponent(t):
+            return _rate(discount) * layout.years_at(t)
+
+        found = cost_to(
+            layout.part,
+            rule,
+            layout.part.cu,
+            end,
+            age=age,
+            exponent=exponent,
+        )
+        # A shut is on its own date, which the part's clock may have
+        # reached days before, standing still over a weekend.
+        kinds = {kind.name: kind for kind in layout.kinds}
+        used = np.flatnonzero((found.each > 0.0) & ~rule.between)
+        hours = np.array(
+            [
+                (
+                    kinds[rule.kinds[i]].moment_of(rule.times[i])
+                    - layout.origin
+                ).total_seconds()
+                / 3600.0
+                for i in used
+            ]
+        )
+        later = np.exp(-_rate(discount) * hours / (24.0 * 365.25))
+        later -= np.exp(-exponent(rule.times[used]))
+        found.cost += float(
+            np.sum(found.each[used] * rule.prices[used] * later)
+        )
+    names = [*layout.site.names, ANYTIME, "failure"]
+    if layout.site.any_day is None:
+        names.remove(ANYTIME)
+    found.rates = {_label(k): found.rates.get(k, 0.0) for k in names}
+    return found
 
 
 def _depends_from(
@@ -132,19 +190,19 @@ def _depends_from(
 ):
     """The model time from which the grid's decisions change when the
     horizon is moved later (None if none does)."""
+    from repyability.maintenance import _replacement as R
+
     later = _later_end(layout, end)
-    _, first2, kinds2, *_ = _grid_solve(layout, later, discount)
+    first2, kinds2, *_ = _grid_solve(layout, later, discount)
     n = min(first.size, first2.size)
-    differ = np.flatnonzero(
-        (first[:n] != first2[:n]) | (kinds[:n] != kinds2[:n])
-    )
+    differ = R._differ(first[:n], kinds[:n], first2[:n], kinds2[:n])
     return None if differ.size == 0 else float(differ[0] * step)
 
 
 def _later_end(layout: _Layout, end: float) -> float:
     from repyability.maintenance._shutdowns import _life_scale
 
-    pace = layout.pace() or 1.0
+    pace = layout.pace_on_dates()
     _, _, span = _life_scale(layout.part)
     return end + max(LATER_YEARS * pace, 3.0 * span)
 
@@ -205,8 +263,8 @@ def _thresholds_until(first, kinds, names, step, until, site_names, any_day):
 
 class _Shuts:
     """Backward quadrature over a finite run of shuts (times in the
-    part's clock, prices, kinds) from ``start`` to ``end``: the values,
-    each shut's threshold, and the counts forward."""
+    part's clock, prices, kinds) from ``start`` to ``end``: each shut's
+    threshold."""
 
     def __init__(
         self,
@@ -218,18 +276,18 @@ class _Shuts:
         end,
         failure,
         rhos=None,
-        rule_ages=None,
     ):
         from repyability.maintenance._integration import _Gap, run_ages
-        from repyability.maintenance._replacement import (
+        from repyability.maintenance._life import (
             FAR,
             _age_where,
             _mean,
             _survival,
+            dead_cost,
         )
 
         self.sf = _survival(part)
-        mean = _mean(part, self.sf)
+        self.mean = mean = _mean(part, self.sf)
         self.oldest = _age_where(self.sf, FAR, mean)
         self.grid = np.linspace(0.0, self.oldest, run_ages(mean, self.oldest))
         self.times = np.asarray(times, float)
@@ -240,8 +298,9 @@ class _Shuts:
         self.rhos = (
             np.zeros(self.gaps.size) if rhos is None else np.asarray(rhos)
         )
-        self.rule_ages = rule_ages
-        self.failure = failure
+        #: What each part put in costs first, for those dead on arrival.
+        self.dead = dead_cost(part, failure)
+        self.failure = failure + self.dead
         self._shapes: Dict[Tuple[float, float], object] = {}
         self._Gap = _Gap
 
@@ -249,73 +308,57 @@ class _Shuts:
         key = (round(width, 9), round(rho, 12))
         if key not in self._shapes:
             self._shapes[key] = self._Gap(
-                width, self.sf, self.grid, self.failure, rho
+                width, self.sf, self.mean, self.grid, self.failure, rho
             )
         return self._shapes[key]
 
-    def solve(self):
-        """Backward from ``end`` (nothing after it): the values at
-        ``start`` by age; each shut's threshold, and the cost to go of a
-        new part fitted at it (``new_values``)."""
-        from repyability.maintenance._integration import threshold
+    def solve(self, until: float = math.inf):
+        """Backward from ``end`` (nothing after it): the threshold of each
+        shut to ``until`` (one after it is decided at the ages of the grid
+        alone)."""
+        from repyability.maintenance._integration import (
+            replaced_from,
+            through,
+        )
 
         grid = self.grid
         after = np.zeros(grid.size)
         m = self.times.size
+        wanted = self.times <= until + 1e-9 * max(1.0, abs(until))
         self.thresholds = np.full(m, math.inf)
-        self.new_values = np.zeros(m)
+        self.stretches: list = [[(math.inf, math.inf)]] * m
         for k in range(self.gaps.size - 1, -1, -1):
             width = self.gaps[k]
             if width > 0.0:
-                shape = self._gap(width, float(self.rhos[k]))
-                g_nodes = shape.new_unit(after, grid)
-                w = shape.kept(g_nodes, after, grid)
+                gap = partial(self._gap, rho=float(self.rhos[k]))
+                first, w = through(gap, width, self.mean, after, grid)
             else:
-                shape, g_nodes, w = None, None, after
+                first, w = None, after
             if k == 0:
-                return w
+                return
             i = k - 1  # the shut at the start of this gap
-            price = self.prices[i]
-            if self.rule_ages is not None:
-                limit = float(self.rule_ages[i])
-                self.thresholds[i] = limit
-                act = grid >= limit * (1 - 1e-12)
-                after = np.where(act, price + w[0], w)
-            else:
-                if shape is not None:
-                    self.thresholds[i], _ = threshold(
-                        shape, g_nodes, after, w, price, grid
-                    )
-                else:
-                    act = price + w[0] < w
-                    self.thresholds[i] = (
-                        float(grid[np.argmax(act)]) if act.any() else math.inf
-                    )
-                after = np.minimum(w, price + w[0])
-            self.new_values[i] = float(w[0])
-        return after
+            price = self.prices[i] + self.dead
+            if not wanted[i]:
+                pass
+            elif first is not None:
+                self.stretches[i] = replaced_from(first, w, price, grid)
+            elif (price + w[0] < w).any():
+                youngest = float(grid[np.argmax(price + w[0] < w)])
+                self.stretches[i] = [(youngest, math.inf)]
+            self.thresholds[i] = self.stretches[i][0][0]
+            after = np.minimum(w, price + w[0])
 
-    def counts(self, age: float):
-        """Expected replacements at each shut and failures over the run,
-        from a part ``age`` old at ``start``."""
-        grid = self.grid
-        share = np.zeros(grid.size)
-        share[int(np.argmin(np.abs(grid - age)))] = 1.0
-        replaced = np.zeros(self.times.size)
-        failures = 0.0
-        for k in range(self.gaps.size):
-            if k > 0:
-                i = k - 1
-                act = grid >= self.thresholds[i] * (1 - 1e-12)
-                moved = float(share[act].sum())
-                share = np.where(act, 0.0, share)
-                share[0] += moved
-                replaced[i] = moved
-            if self.gaps[k] > 0.0:
-                shape = self._gap(self.gaps[k], 0.0)
-                share, failed = shape.forward(share)
-                failures += failed
-        return replaced, failures
+    def rule(self, end: float = math.inf) -> Rule:
+        """The thresholds as a rule, from ``start``, at the shuts to
+        ``end``."""
+        return Rule.of(
+            (t - self.edges[0], a, b, price, kind, False)
+            for t, stretches, price, kind in zip(
+                self.times, self.stretches, self.prices, self.kinds
+            )
+            for a, b in stretches
+            if t <= end
+        )
 
 
 # -------------------------------------------------------------- engines
@@ -390,36 +433,24 @@ def _segment_rates(layout: _Layout, edges: np.ndarray, discount: float):
     return rho
 
 
-def _quadrature_solve(layout: _Layout, end: float, discount: float, rule=None):
-    from repyability.maintenance._site_policy import ANY_DAY
-
+def _quadrature_solve(
+    layout: _Layout, end: float, discount: float, until: float = math.inf
+):
     rows = _real_shuts(layout, end)
     times = [r[0] for r in rows]
-    prices = [r[1] for r in rows]
-    kinds = [r[2] for r in rows]
     edges = np.concatenate([[0.0], times, [end]])
-    rhos = _segment_rates(layout, edges, discount)
-    limits = None
-    if rule is not None:
-        limits = np.array([rule.get(k, math.inf) for k in kinds])
-        if ANY_DAY in rule:
-            raise ValueError(
-                "failure_timing='exact' prices no replacement on any other "
-                "day."
-            )
     shuts = _Shuts(
         layout.part,
         times,
-        prices,
-        kinds,
+        [r[1] for r in rows],
+        [r[2] for r in rows],
         0.0,
         end,
         layout.part.cu,
-        rhos,
-        limits,
+        _segment_rates(layout, edges, discount),
     )
-    values = shuts.solve()
-    return shuts, values
+    shuts.solve(until)
+    return shuts
 
 
 # ---------------------------------------------------------------- routes
@@ -429,7 +460,6 @@ def horizon_policy(layout: _Layout, decision: _Decision, age: float, life):
     """The horizon route's policy (see the module's notes)."""
     from repyability.maintenance import _replacement as R
     from repyability.maintenance._site_policy import (
-        ANY_DAY,
         ReplacementRule,
         ShutdownPolicy,
         _InnerEngine,
@@ -449,21 +479,16 @@ def horizon_policy(layout: _Layout, decision: _Decision, age: float, life):
     names = list(site.names)
     if decision.failure_timing == "exact":
         _warn_slow(decision)
-        shuts, values = _quadrature_solve(layout, end, discount)
-        npc = float(np.interp(age, shuts.grid, values))
+        shuts = _quadrature_solve(layout, end, discount)
+        found = site_cost(layout, shuts.rule(), end, discount, age)
         later_end = _later_end(layout, end)
-        shuts2, _ = _quadrature_solve(layout, later_end, discount)
+        shuts2 = _quadrature_solve(layout, later_end, discount, end)
         m = shuts.times.size
         same = np.isclose(
             shuts.thresholds, shuts2.thresholds[:m], rtol=1e-6
         ) | (np.isinf(shuts.thresholds) & np.isinf(shuts2.thresholds[:m]))
         differ = np.flatnonzero(~same)
         depends = None if differ.size == 0 else float(shuts.times[differ[0]])
-        replaced, failures = shuts.counts(age)
-        counts = {n: 0.0 for n in names}
-        for k, n in zip(shuts.kinds, replaced):
-            counts[k] += float(n)
-        counts["failure"] = float(failures)
         until = depends if depends is not None else end
         thresholds: Dict[str, Tuple[float, float]] = {}
         for name in names:
@@ -481,16 +506,12 @@ def horizon_policy(layout: _Layout, decision: _Decision, age: float, life):
         by_period = None
         settings = {"nodes": 32, "ages": int(shuts.grid.size), "shuts": int(m)}
     else:
-        v, first, kinds, costs, grid, ages, failure, step = _grid_solve(
-            layout, end, discount
-        )
-        npc = _value_at(v, age, step)
+        first, kinds, ranges, grid, ages = _grid_solve(layout, end, discount)
+        step = grid.step
+        rule_found = R._decided_rule(grid, first, kinds, ranges, 0, end)
+        found = site_cost(layout, rule_found, end, discount, age)
         depends = _depends_from(layout, end, discount, first, kinds, step)
         until = depends if depends is not None else end
-        counted = _counts(first, kinds, ages, age, step, grid.names)
-        counts = {_label(k): x for k, x in counted.items()}
-        if site.any_day is None:
-            counts.pop(ANY_DAY, None)
         thresholds = _thresholds_until(
             first, kinds, grid.names, step, until, names, site.any_day
         )
@@ -516,7 +537,8 @@ def horizon_policy(layout: _Layout, decision: _Decision, age: float, life):
         )
         engine = _InnerEngine(policy, layout)
         settings = {"step": step, "steps": int(first.size)}
-    per_year = {k: x / years for k, x in counts.items()}
+    npc = found.cost
+    per_year = {k: x / years for k, x in found.rates.items()}
     when = _day_text(layout.clock.local_naive(end_moment).date())
     eac = _equivalent(npc, _rate(discount), years)
     text = (
@@ -543,7 +565,7 @@ def horizon_policy(layout: _Layout, decision: _Decision, age: float, life):
     else:
         text += (
             " Worked out on the real dates on a grid of steps sized from the "
-            "life, each failure's replacement counted half a step old."
+            "life, and priced at the shuts' own times."
         )
     rule = ReplacementRule(
         _rule_text(
@@ -588,36 +610,18 @@ def _cents(value: float) -> str:
 
 def horizon_rule_cost(layout: _Layout, decision: _Decision, rule, name):
     """A fixed rule's net present cost to the horizon, from a new part."""
-    from repyability.maintenance._site_policy import ANY_DAY, RuleCost
+    from repyability.maintenance._site_policy import RuleCost as Priced
 
     horizon: Any = decision.horizon
     end = float(layout.model_at([horizon])[0])
     discount = float(cast(float, decision.discount))
     years = (horizon - layout.origin).total_seconds() / 3600.0 / (24 * 365.25)
-    names = list(layout.site.names)
-    if decision.failure_timing == "exact":
-        shuts, values = _quadrature_solve(layout, end, discount, rule)
-        npc = float(values[0])
-        replaced, failures = shuts.counts(0.0)
-        counts = {n: 0.0 for n in names}
-        for k, x in zip(shuts.kinds, replaced):
-            counts[k] += float(x)
-        counts["failure"] = float(failures)
-    else:
-        grid_rule = {
-            (ANYTIME if k == ANY_DAY else k): v for k, v in rule.items()
-        }
-        grid_rule = {k: v for k, v in grid_rule.items() if math.isfinite(v)}
-        v, first, kinds, costs, grid, ages, failure, step = _grid_solve(
-            layout, end, discount, grid_rule
-        )
-        npc = float(v[0])
-        counted = _counts(first, kinds, ages, 0.0, step, grid.names)
-        counts = {_label(k): x for k, x in counted.items()}
-        if layout.site.any_day is None:
-            counts.pop(ANY_DAY, None)
+    # (Nothing counts from the horizon on, a shut there included.)
+    dated = site_rule(layout, rule, end * (1.0 - 1e-9))
+    found = site_cost(layout, dated, end, discount)
+    npc = found.cost
     eac = _equivalent(npc, _rate(discount), years)
-    return RuleCost(
+    return Priced(
         name=name,
         rule=dict(rule),
         cost=npc,
@@ -630,7 +634,7 @@ def horizon_rule_cost(layout: _Layout, decision: _Decision, rule, name):
         ),
         solver=decision.solver or "",
         failure_timing=decision.failure_timing,
-        replacements_by_kind={k: x / years for k, x in counts.items()},
+        replacements_by_kind={k: x / years for k, x in found.rates.items()},
         cost_rate=None,
         npv=npc,
         eac=eac,
@@ -642,9 +646,8 @@ def sampled_quadrature(
 ):
     """The long-run rate of a long cycle sampled by quadrature: windows
     from uniformly sampled times of the cycle, each solved backward over
-    its shuts with nothing after it, the rate differenced between the
-    cost to go of a new part at the first shut and at the first shut a
-    life on."""
+    its shuts and a settling length more, and the cost over it, a new part
+    run in before it."""
     from repyability.maintenance import _replacement as R
     from repyability.maintenance._integration import _OpportunityTable
     from repyability.maintenance._shutdowns import _life_scale
@@ -665,6 +668,7 @@ def sampled_quadrature(
     periods = [o.period for o in calendar.opportunities]
     settle = 2.0 * max(periods) + 3.0 * span
     width = max(max(periods), mean)
+    length = settle + width + settle
     cycle = float(decision.cycle)
     rng = np.random.default_rng(checks.seed(seed))
     names = [o.name for o in calendar.opportunities]
@@ -685,11 +689,10 @@ def sampled_quadrature(
         return out
 
     rates = np.empty(samples)
-    by_kind = {n: 0.0 for n in names}
-    failures = 0.0
+    by_kind = dict.fromkeys([*names, "failure"], 0.0)
     for s in range(samples):
         start = float(rng.uniform(0.0, cycle))
-        rows = shuts_between(start, start + width + settle)
+        rows = shuts_between(start, start + length)
         times = np.array([r[0] for r in rows])
         shuts = _Shuts(
             part,
@@ -697,24 +700,18 @@ def sampled_quadrature(
             [r[1] for r in rows],
             [r[2] for r in rows],
             start,
-            start + width + settle,
+            start + length,
             failure,
         )
         shuts.solve()
-        i1 = 0
-        i2 = int(np.searchsorted(times, times[0] + width))
-        rates[s] = (shuts.new_values[i1] - shuts.new_values[i2]) / (
-            times[i2] - times[i1]
+        found = over_a_window(
+            part, shuts.rule(), failure, settle, settle + width
         )
-        replaced, failed = shuts.counts(0.0)
-        inside = times < times[0] + width
-        for k, x, keep in zip(shuts.kinds, replaced, inside):
-            if keep:
-                by_kind[k] += float(x)
-        failures += float(failed) * width / (width + settle)
+        rates[s] = found.cost / width
+        for k, x in found.rates.items():
+            by_kind[k] += x
     total = samples * width
     rates_by_kind = {n: v / total for n, v in by_kind.items()}
-    rates_by_kind["failure"] = failures / total
     # The thresholds from now: a window from 0.
     rows = shuts_between(0.0, width + settle)
     shuts = _Shuts(
@@ -897,22 +894,20 @@ def ready_site_text(
 # ----------------------------------------------------- in model time
 
 
-def _model_solve(
-    part, calendar, anytime, failure, step, max_age, end, rate, rule=None
-):
-    """The backward sweep in model time to ``end``, from a new part at 0,
-    each step discounted by ``exp(-rate * step)`` (1 at 0): the given
-    dates as they are (no tail), periods as they fall."""
-    from repyability.maintenance import _replacement as R
+def _model_solve(ages, grid, failure, end, rate):
+    """The backward sweep in model time to ``end``, each step discounted
+    by ``exp(-rate * step)`` (1 at 0): the given dates as they are (no
+    tail), periods as they fall."""
+    n = max(int(math.ceil(end / grid.step - 1e-9)), 1)
+    beta = math.exp(-rate * grid.step)
+    return backward(grid, ages, failure, n, beta)
 
-    ages = R._Ages(part, step, max_age)
-    grid = R._Grid(calendar, anytime, step, tail=None)
-    n = max(int(math.ceil(end / step - 1e-9)), 1)
-    beta = math.exp(-rate * step)
-    v, first, kinds, costs, upper = backward(
-        grid, ages, failure, n, beta, rule
-    )
-    return v, first, kinds, costs, upper, grid, ages, n
+
+def _model_cost(part, rule, failure, end, rate) -> RuleCost:
+    """What a rule costs a new part at 0 and those after it to ``end``, at
+    the continuous ``rate``."""
+    exponent = None if rate <= 0.0 else (lambda t: rate * np.asarray(t))
+    return cost_to(part, rule, failure, end, exponent=exponent)
 
 
 def model_horizon_policy(
@@ -930,24 +925,18 @@ def model_horizon_policy(
     from repyability.maintenance import _replacement as R
     from repyability.maintenance._site_policy import _FixedTable
 
-    v, first, kinds, costs, upper, grid, ages, n = _model_solve(
-        part, calendar, anytime, failure, step, max_age, horizon, rate
-    )
-    length = n * step
-    npc = float(v[0])
-    later = length + R._settle(grid, ages) * step
-    _, first2, kinds2, *_ = _model_solve(
-        part, calendar, anytime, failure, step, max_age, later, rate
-    )
-    differ = np.flatnonzero((first != first2[:n]) | (kinds != kinds2[:n]))
-    until = float(differ[0] * step) if differ.size else length
-    new = np.zeros(ages.size + 1)
-    new[0] = 1.0
-    _, replaced, failures = R._propagate(new, first, ages.p)
-    rates, spent = R._summary(
-        grid.names, anytime, kinds, costs, replaced, failures, failure, length
-    )
-    R._warn_not_threshold(upper)
+    ages = R._Ages(part, step, max_age)
+    grid = R._Grid(calendar, anytime, step, tail=None)
+    first, kinds, ranges = _model_solve(ages, grid, failure, horizon, rate)
+    n = first.size
+    rule = R._decided_rule(grid, first, kinds, ranges, 0, horizon)
+    found = _model_cost(part, rule, failure, horizon, rate)
+    later = horizon + R._settle(grid, ages) * step
+    first2, kinds2, _ = _model_solve(ages, grid, failure, later, rate)
+    differ = R._differ(first, kinds, first2[:n], kinds2[:n])
+    until = float(differ[0] * step) if differ.size else horizon
+    rates, spent = R._by_kind(grid.names, anytime, found, horizon)
+    R._warn_not_threshold(ranges)
     policy = R.CalendarPolicy(
         cost_rate=float(sum(spent.values())),
         cost_rate_se=None,
@@ -958,28 +947,28 @@ def model_horizon_policy(
         step=step,
         period=None,
         determined_until=until,
-        threshold_only=upper,
+        threshold_only=not ranges,
         settings={
-            "horizon": length,
+            "horizon": horizon,
             "steps": int(n),
-            "table_until": length,
+            "table_until": horizon,
             "max_age": ages.size * step,
         },
         life=life,
         discount_rate=rate,
-        npv=npc,
-        eac=_equivalent(npc, rate, length),
+        npv=found.cost,
+        eac=_equivalent(found.cost, rate, horizon),
     )
-    table = _FixedTable(first, kinds, replaced)
+    table = _FixedTable(first, kinds, found.at(step, n))
     return policy._bind(table, grid.names, grid, ages.size * step)
 
 
 def model_horizon_rule_cost(
-    part, calendar, anytime, failure, step, max_age, rule, horizon, rate
+    part, calendar, anytime, failure, rule, horizon, rate
 ) -> float:
     """A fixed rule's net present cost (the plain total at ``rate`` 0) in
     model time to ``horizon``, from a new part at 0."""
-    v, *_ = _model_solve(
-        part, calendar, anytime, failure, step, max_age, horizon, rate, rule
-    )
-    return float(v[0])
+    from repyability.maintenance._replacement import given_rule
+
+    ages = given_rule(calendar, anytime, rule, 0.0, horizon)
+    return _model_cost(part, ages, failure, horizon, rate).cost

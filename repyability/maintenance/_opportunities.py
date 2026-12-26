@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from repyability.maintenance import _calendar, _shutdowns
 from repyability.maintenance._calendar import PART, Opportunity, _price
 from repyability.rbd.results import _ResultMapping
+from repyability.rbd.routes import Refused
 from repyability.utils import checks
 
 #: The kinds of row a price list has.
@@ -707,6 +708,16 @@ def _fit(o: Opportunity, job: Optional[float], clock: str) -> Optional[str]:
     if clock == "model":
         words += " (in the life's unit)"
     return words
+
+
+def require_failure_price(part) -> None:
+    """Refuse a part with no price for a failure, which every policy on
+    opportunities weighs."""
+    if not hasattr(part, "cu"):
+        raise Refused(
+            "A failure costs the part's own unplanned_cost, which this part "
+            "has none of: give it one (NonRepairable(..., unplanned_cost=))."
+        )
 
 
 def resolve(part, value, *, where=None, on_dates=False):

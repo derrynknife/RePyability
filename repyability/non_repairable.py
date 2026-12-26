@@ -1,7 +1,10 @@
 import copy
+import math
+from functools import partial
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
-from scipy.optimize import minimize, minimize_scalar
 from surpyval import ExactEventTime, NonParametric, Parametric
 
 from repyability.maintenance import MaintenancePolicy, SkipValue
@@ -11,27 +14,28 @@ from repyability.rbd._degradation import check_life, is_degradation
 from repyability.rbd._model_utils import (
     by_functions,
     distribution_name,
+    from_age,
     is_exponential,
     is_mixture,
     life_functions,
+    model_ff,
     model_mean,
     never_fails,
+    reached,
 )
 from repyability.rbd._usage import first_clock_life
 from repyability.rbd.helper_classes import PerfectReliability, perfect_class
 from repyability.rbd.joint_node import NOT_REPAIRABLE, is_joint
 from repyability.rbd.results import FailureForecast
+from repyability.rbd.routes import AnalysisRoutes, Refused
 from repyability.rbd.standby_node import StandbyModel
+from repyability.utils import checks
 from repyability.utils.checks import is_number, no_distribution, real_array
+from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.roots import last_within
 
 FAILURE = 1
 REPLACE = 0
-
-
-#: The lives whose survival is a smooth curve, integrated by quadrature and
-#: searched by a gradient method: a distribution, and a degradation process
-#: (its first-passage time).
-_SMOOTH = ("parametric", "degradation")
 
 
 def _why_not(model) -> str:
@@ -71,12 +75,13 @@ def _check_functions(model, what: str) -> None:
     raise ValueError(f"{what} is a {type(model).__name__}" + _why_not(model))
 
 
-def _scalar_sf(model):
-    """``model.sf`` as a function of one age returning a float (a
-    ``StandbyModel``'s ``sf`` returns an array even for a scalar)."""
+def _survival_of(model):
+    """``model.sf``, a float at one age and an array at many (a
+    ``StandbyModel``'s ``sf`` returns an array even for one)."""
 
     def sf(t):
-        return float(np.ravel(model.sf(np.atleast_1d(float(t))))[0])
+        R = np.asarray(model.sf(np.atleast_1d(t)), dtype=float)
+        return R.reshape(np.shape(t)) if np.ndim(t) else float(R.ravel()[0])
 
     return sf
 
@@ -113,6 +118,7 @@ def _cost_rates(cp, cu, ages, R):
     return rates
 
 
+@refuse_removed_names
 class NonRepairable:
     """A component renewed by replacement ("as good as new").
 
@@ -159,8 +165,7 @@ class NonRepairable:
           availability methods reject it, and its draws in
           ``next_event()`` cannot be seeded;
         - a [`StandbyModel`][repyability.StandbyModel], in any of its
-          forms (a closed form, a convolution or a simulation), through its
-          survival function ``sf``.
+          forms that has a survival function, through its ``sf``.
     time_to_replace : surpyval model or "instant", optional
         The distribution of the time taken to replace the unit after a
         failure, used by the availability and event methods. By default
@@ -320,7 +325,7 @@ class NonRepairable:
             # form or a numerical method), its sf gives it; one with neither
             # is only simulated, and its sf refuses.
             self.model_parameterization = "standby"
-            self.reliability_function = _scalar_sf(reliability)
+            self.reliability_function = _survival_of(reliability)
         elif is_scheduled(reliability):
             # A life under a covariate schedule on a RepairableRBD's clock
             # (a spec's "covariates"): only its simulations take it, and
@@ -427,31 +432,108 @@ class NonRepairable:
             parts.append(f"opportunity_cost={self.opportunity_cost:g}")
         return f"NonRepairable({', '.join(parts)})"
 
-    def failures(self, t, age: float = 0.0) -> FailureForecast:
+    def analysis_routes(self) -> AnalysisRoutes:
+        """How each analysis of this part is worked out, found without
+        running it: exactly, numerically, by simulation, or not at all.
+
+        It depends on the part's life, its time to replace and the costs
+        given, and is that of each method called as it is by default (one
+        with a ``method`` simulates when asked to). A refusal's reason is
+        the message the method raises.
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+
+        Examples
+        --------
+        A part with no costs given has failures to forecast, and nothing
+        to weigh a replacement by:
+
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairable
+        >>> life = surv.Weibull.from_params([1000, 2.5])
+        >>> routes = NonRepairable(life).analysis_routes()
+        >>> routes["failures"].route, routes["cost_rate"].route
+        ('numerical', 'refused')
+        >>> priced = NonRepairable(life, planned_cost=1, unplanned_cost=5)
+        >>> priced.analysis_routes()["optimal_replacement_policy"].route
+        'numerical'
+        """
+        from repyability.maintenance._part_routes import part_routes
+
+        return part_routes(self)
+
+    def failures(
+        self,
+        t=None,
+        age: float = 0.0,
+        *,
+        target_failure_probability=None,
+        target_expected_cost=None,
+    ) -> FailureForecast:
         """The failures over a window ``t`` from now, with the current unit
-        ``age`` old and working, each failure replaced by a new unit.
+        ``age`` old and working, each failure replaced by a new unit; or
+        the longest window that keeps them within a limit.
 
         The chance the current unit fails in the window is its life
-        conditioned on the age reached, ``1 - R(age + t) / R(age)``. The
+        conditioned on the age reached, ``(F(age + t) - F(age)) /
+        R(age)``, worked out from ``F`` where it is under a half (so a
+        small chance keeps its digits) and as ``1 - R(age + t) / R(age)``
+        above; from new (``age`` 0) it is ``F(t)`` for ``t`` more than 0,
+        units dead on arrival included, as the expected failures count
+        them. In a window of 0 both are 0, the counts' convention (``N(0) =
+        0``, ``N(0+) = f0 / (1 - f0)``), where the life's own ``F(0)`` is
+        ``f0`` (and a diagram's ``point_availability`` at 0 is ``1 - f0``
+        with a replacement that takes time). The
         expected number of failures counts its replacements' too: the
         renewal count of the part as a
         [`RepairableRBD`][repyability.RepairableRBD]'s component started
         from that age (its ``expected_events``, exact, with no
         simulation), each replacement taking its ``time_to_replace``.
 
+        With a limit in place of ``t``, the window is the longest (the
+        latest time to replace the unit) whose chance of a failure, or
+        expected cost of failures, is within it: a failure mode with a
+        tolerable risk rather than a cost to trade. Both rise with the
+        window, so it is the life's quantile given the age for the
+        chance, and the root of the expected cost, kept within the limit.
+
         Parameters
         ----------
-        t : float or array_like
+        t : float or array_like, optional
             The window's length (or lengths), at least 0, in the models'
-            time unit.
+            time unit. Not with a limit, which chooses it.
         age : float, optional
-            The current unit's age, at least 0, by default 0 (new).
+            The current unit's age, at least 0, by default 0 (new: then
+            a unit dead on arrival counts as failed in the window, as in
+            the expected failures).
+        target_failure_probability : float, optional
+            The most the chance of the current unit failing in the window
+            may be, more than 0 and less than 1.
+        target_expected_cost : float, optional
+            The most the expected cost of the failures in the window may
+            be (each at the ``unplanned_cost``, which it needs), more
+            than 0. With both limits, the window meets both.
 
         Returns
         -------
         FailureForecast
             The chance the current unit fails, the expected failures, and
-            their expected cost (with an ``unplanned_cost``).
+            their expected cost (with an ``unplanned_cost``); at a limit,
+            over the window found.
+
+        Raises
+        ------
+        ValueError
+            If ``t`` or ``age`` is out of range, neither ``t`` nor a limit
+            is given or both are, a limit is out of range, the unit
+            stays within every limit given over any window (it can run
+            on: the message says so; with two limits, one never reached
+            leaves the window to the other), or the expected cost is
+            above its limit however short the window.
 
         Examples
         --------
@@ -470,24 +552,50 @@ class NonRepairable:
         0.283
         >>> round(forecast.expected_cost, 2)
         113.2
+
+        A seal 3,000 hours old (a Weibull of scale 5,000 hours and shape
+        3, 50,000 a failure): the latest to replace it with at most a 2%
+        chance of a failure first, or an expected cost of 2,500:
+
+        >>> seal = NonRepairable(
+        ...     surv.Weibull.from_params([5000.0, 3.0]),
+        ...     unplanned_cost=50_000.0,
+        ... )
+        >>> latest = seal.failures(age=3000.0, target_failure_probability=0.02)
+        >>> round(latest.window, 2), round(latest.probability, 6)
+        (90.76, 0.02)
+        >>> cost = seal.failures(age=3000.0, target_expected_cost=2500.0)
+        >>> round(cost.window, 1)
+        220.8
         """
         from repyability.rbd.node_state import NodeState
-        from repyability.rbd.repairable_rbd import RepairableRBD
 
-        window = real_array(t, "t")
-        if not np.all(np.isfinite(window) & (window >= 0.0)):
-            raise ValueError(f"t must be at least 0, and finite; got {t!r}.")
         if not (is_number(age) and 0.0 <= float(age) < np.inf):
             raise ValueError(f"age must be a number, at least 0; got {age!r}.")
         age = float(age)
-        surviving = float(np.ravel(self.reliability_function(age))[0])
-        if not surviving > 0.0:
+        if not reached(self.reliability_function(age)):
             raise ValueError(
                 f"The life gives no chance of a unit working at age {age:g}."
             )
-        reached = np.asarray(self.reliability_function(age + window), float)
-        probability = 1.0 - reached.reshape(window.shape) / surviving
-        unit = RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": self})
+        limited = (
+            target_failure_probability is not None
+            or target_expected_cost is not None
+        )
+        if limited == (t is not None):
+            raise ValueError(
+                "Give the window t or a limit (target_failure_probability, "
+                "target_expected_cost), one of them: a limit chooses the "
+                "window."
+            )
+        if limited:
+            t = _latest_window(
+                self, age, target_failure_probability, target_expected_cost
+            )
+        window = real_array(t, "t")
+        if not np.all(np.isfinite(window) & (window >= 0.0)):
+            raise ValueError(f"t must be at least 0, and finite; got {t!r}.")
+        probability = _failing_chance(self, age, window)
+        unit = self._diagram()
         events = unit.expected_events(
             window if window.ndim else float(window),
             state={"unit": NodeState(age=age)},
@@ -506,6 +614,25 @@ class NonRepairable:
             None if cost is None else shaped(cost),
         )
 
+    def _diagram(self):
+        """The part alone, as the one component of a ``RepairableRBD``."""
+        from repyability.rbd.repairable_rbd import RepairableRBD
+
+        return RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": self})
+
+    def _followed(self, horizon: float, age: float = 0.0) -> tuple:
+        """The part alone as a diagram, and its curve, by name, followed
+        from its age to ``horizon``: what ``failures`` counts are read
+        from."""
+        from repyability.rbd import _curves
+        from repyability.rbd.node_state import NodeState
+
+        unit = self._diagram()
+        states = _curves._states(unit, {"unit": NodeState(age=age)}, set())
+        return unit, _curves._availability_curves(
+            unit, float(horizon), set(), counts=True, state=states
+        )
+
     def _failures_error(self, horizon: float, age: float = 0.0) -> float:
         """How far ``failures``' expected count may be from the true one
         anywhere in ``[0, horizon]``, from its age: the renewal count's
@@ -514,17 +641,9 @@ class NonRepairable:
         count's curvature, the largest second difference of the grid's
         counts over 8. 0 where the count has no such grid (the first
         unit's failures are its life's own CDF, exactly)."""
-        from repyability.rbd import _curves
-        from repyability.rbd.node_state import NodeState
-        from repyability.rbd.repairable_rbd import RepairableRBD
-
         if not horizon > 0.0:
             return 0.0
-        unit = RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": self})
-        states = _curves._states(unit, {"unit": NodeState(age=age)}, set())
-        curves = _curves._availability_curves(
-            unit, float(horizon), set(), counts=True, state=states
-        )
+        _, curves = self._followed(horizon, age)
         events = getattr(curves.get("unit"), "unit_events", None)
         later = getattr(events, "later", None)
         if events is None or later is None or len(later) < 3:
@@ -568,7 +687,7 @@ class NonRepairable:
 
     def _require_costs(self) -> None:
         if not (hasattr(self, "cp") and hasattr(self, "cu")):
-            raise ValueError(
+            raise Refused(
                 "costs not set: give planned_cost and unplanned_cost, or "
                 "call set_costs_planned_and_unplanned(cp, cu) first"
             )
@@ -581,12 +700,12 @@ class NonRepairable:
         or at age ``t``, whichever comes first. It is the denominator of
         ``cost_rate``.
 
-        For a parametric model the integral is computed by quadrature, and
-        for a ``StandbyModel`` by the trapezoidal rule on 4,001 ages (its
-        survival function may be a step function). For a non-parametric
-        model it is exact for the survival function described in the
-        class docstring (linear between the estimate's time points, from 1
-        at age 0, and held beyond the last one).
+        For a parametric model the integral is computed by quadrature
+        between the life's quantiles (a ``StandbyModel``'s its units'); to
+        an infinite age it is the mean life. For a non-parametric model it
+        is exact for the survival function described in the class docstring
+        (linear between the estimate's time points, from 1 at age 0, and
+        held beyond the last one).
 
         Parameters
         ----------
@@ -609,36 +728,28 @@ class NonRepairable:
         >>> round(unit.avg_replacement_time(100), 2)
         63.21
         """
-        from scipy.integrate import quad, trapezoid
+        from scipy.integrate import trapezoid
 
-        if self.model_parameterization in _SMOOTH:
-            # surpyval evaluates an offset model below its offset through a
-            # fractional power of a negative number before masking it, which
-            # warns although the survival (1) is right.
-            # (Through a float: some models' sf gives an array for a scalar
-            # age, which quad cannot take.)
-            with np.errstate(invalid="ignore"):
-                out = quad(_scalar_sf(self.reliability), 0, t)[0]
-        elif self.model_parameterization == "standby":
-            # A numerical survival function is interpolated on its grid,
-            # with kinks quadrature handles poorly: integrate on a fine grid
-            # instead.
-            ages = np.linspace(0.0, float(t), 4001)
-            R = np.ravel(np.asarray(self.reliability.sf(ages), dtype=float))
-            out = float(trapezoid(np.clip(R, 0.0, 1.0), ages))
-        elif self.model_parameterization == "covariate schedule":
+        from repyability.rbd._mean_lifetime import mean_up_to
+
+        if self.model_parameterization == "covariate schedule":
             raise self.reliability._no_reliability()
-        else:
+        t = float(t)
+        if t <= 0.0:
+            return 0.0
+        if self.model_parameterization == "non-parametric":
             # The survival function is linear between its knots, so the
             # trapezoidal rule over the knots below t, and t, is exact.
-            t = float(t)
-            if t <= 0.0:
-                return 0.0
             inner = self._knots[(self._knots > 0.0) & (self._knots < t)]
             ages = np.concatenate([[0.0], inner, [t]])
-            out = float(trapezoid(self.reliability_function(ages), ages))
-
-        return out
+            return float(trapezoid(self.reliability_function(ages), ages))
+        if math.isinf(t):
+            return model_mean(self.reliability)
+        # surpyval evaluates an offset model below its offset through a
+        # fractional power of a negative number before masking it, which
+        # warns although the survival (1) is right.
+        with np.errstate(invalid="ignore"):
+            return mean_up_to(self.reliability, t)
 
     def _with_life(self, reliability) -> "NonRepairable":
         """This unit with another life, a surpyval distribution, and
@@ -653,10 +764,8 @@ class NonRepairable:
         return out
 
     def _cost_rate(self, t):
-        # surpyval >= 0.11 returns 1-element arrays from sf/mean/qf, and t can
-        # arrive as a 1-element array from scipy.optimize.minimize. Coerce to a
-        # plain float so the quadrature bound in avg_replacement_time() is a
-        # scalar (scipy.integrate.quad rejects array bounds).
+        # (surpyval returns 1-element arrays from sf, mean and qf, so t can
+        # arrive as one.)
         self._require_costs()
         t = float(np.asarray(t).item())
         planned_costs = self.reliability_function(t) * self.cp
@@ -698,10 +807,7 @@ class NonRepairable:
         >>> round(unit.mean_unavailability(), 4)
         0.0196
         """
-        if isinstance(self.reliability, NonParametric):
-            raise ValueError(
-                "Mean Availability requires a parametric reliability model"
-            )
+        self._require_parametric("Mean Availability")
         return self._long_run_unavailability()
 
     def mean_availability(self) -> float:
@@ -759,11 +865,19 @@ class NonRepairable:
         >>> cured.failure_frequency()
         0.0
         """
-        if isinstance(self.reliability, NonParametric):
-            raise ValueError(
-                "Mean Availability requires a parametric reliability model"
-            )
+        self._require_parametric("Mean Availability")
         return self._long_run()[0]
+
+    def _require_parametric(self, what: str) -> None:
+        """Refuse a non-parametric estimate for a long-run value: it says
+        nothing past its data."""
+        if isinstance(self.reliability, NonParametric):
+            raise Refused(
+                f"{what} requires a parametric reliability model: an "
+                "estimate says nothing past its data. Fit a distribution to "
+                "the same data in surpyval (surpyval.Weibull.fit, say) and "
+                "give that."
+            )
 
     def _long_run(self) -> tuple:
         """The long-run availability and failure frequency (see
@@ -824,14 +938,8 @@ class NonRepairable:
         >>> round(unit.failure_frequency(), 5)
         0.0098
         """
-        if isinstance(self.reliability, NonParametric):
-            raise ValueError(
-                "Failure frequency requires a parametric reliability model"
-            )
+        self._require_parametric("Failure frequency")
         return self._long_run()[1]
-
-    def _cost_rate_with_log_x(self, x):
-        return self._cost_rate(np.exp(x))
 
     def find_optimal_replacement(self, *, discount_rate=0.0):
         """The replacement age that minimises the long-run cost rate, or,
@@ -847,26 +955,24 @@ class NonRepairable:
           the model has an offset ``gamma`` or zero-inflation ``f0``). So
           does a limited failure population (``p < 1``), whatever its
           shape: running to failure then costs nothing in the long run
-          (see below). Otherwise
-          ``scipy.optimize.minimize`` (BFGS) searches over ``log(t)``,
-          starting from the mean life, and its result is kept in the
-          ``optimisation_results`` attribute. With an offset ``gamma`` no
+          (see below). Otherwise the cost rate is scanned on a grid of
+          500 ages a decade (the trapezoidal rule), from an age by which
+          next to no unit has failed to one by which all but surely all
+          have, and the cheapest refined by a bounded search on the cost
+          rate itself (scipy's ``minimize_scalar``, whose result, ``x`` the
+          age, is kept in the ``optimisation_results`` attribute). So a
+          cost with more than one dip, or one that lies flat beyond its
+          least, gives the least of them all. With an offset ``gamma`` no
           unit can fail before that age, so the cost rate falls as
           ``cp / t`` up to it and replacing at ``gamma`` itself is also
           considered. If the best age found is no cheaper than running to
           failure (see below), ``inf`` is returned.
-        - A degradation process: searched as a parametric model is, from
-          the mean of its first-passage time.
+        - A degradation process, or a ``StandbyModel``: searched as a
+          parametric model is.
         - Non-parametric model: the cost rate is evaluated exactly at
           10,001 evenly spaced ages from 0 to the estimate's last time
           point, and at its time points, and the cheapest age is
           returned (the estimate says nothing about later ages).
-        - ``StandbyModel``: its survival function may be a step function
-          (a simulated arrangement), so the cost rate is evaluated on a
-          grid of 2,001 ages up to where survival falls to 1e-6, and the
-          cheapest grid age is refined with a bounded search between its
-          neighbours. If survival never falls that far, ``inf`` is
-          returned.
 
         Preventive replacement must beat running to failure, whose long-run
         cost rate is ``cu / MTTF`` -- or 0 when some units never fail (a
@@ -891,16 +997,14 @@ class NonRepairable:
         which is the cost rate above at ``r = 0``. Discounting puts off
         the planned replacement's cost, so for a part that wears out the
         best age is usually older than undiscounted. The cost is scanned
-        on a grid of ages (the trapezoidal rule) up to where the part has
-        all but surely failed or a cost is discounted to ``exp(-40)``, and
-        the cheapest age refined by a bounded search on the cost by
-        quadrature (a non-parametric estimate: its own grid, as above).
-        An exponential life, or a Weibull of shape ``<= 1``, still returns
-        ``inf`` at once; a limited failure population is searched, as
-        running to failure is no longer free when the failures to come
-        are discounted. ``inf`` is returned where no age beats running to
-        failure, whose EAC is ``cu * (1 - r M) / M`` with ``M`` the
-        integral to infinity.
+        as the cost rate is, up to where the part has all but surely
+        failed or a cost is discounted to ``exp(-40)``, and the cheapest
+        age refined on the cost itself. An exponential life, or a Weibull
+        of shape ``<= 1``, still returns ``inf`` at once; a limited failure
+        population is searched, as running to failure is no longer free
+        when the failures to come are discounted. ``inf`` is returned where
+        no age beats running to failure, whose EAC is
+        ``cu * (1 - r M) / M`` with ``M`` the integral to infinity.
 
         Parameters
         ----------
@@ -951,64 +1055,20 @@ class NonRepairable:
         493.4
         """
         from repyability.maintenance._options import (
+            cheapest_age,
+        )
+        from repyability.maintenance._options import (
             discount_rate as _discount_rate,
         )
 
         rate = _discount_rate(discount_rate)
         if rate > 0.0:
             return self._discounted_optimum(rate)[0]
-        if self.model_parameterization == "parametric":
-            if never_fails(self.reliability) > 0.0:
-                # Some units never fail: in the long run one of them is in
-                # place for good, so running to failure costs nothing per
-                # unit time and any replacement age costs more.
-                return np.inf
-            if is_exponential(self.reliability) and not (
-                getattr(self.reliability, "offset", False)
-                or getattr(self.reliability, "zi", False)
-                or getattr(self.reliability, "lfp", False)
-            ):
-                # Memoryless lifetime: an old unit is statistically as good
-                # as a new one, so preventive replacement never pays.
-                return np.inf
-            if distribution_name(self.reliability) == "Weibull":
-                if self.reliability.offset:
-                    pass
-                elif self.reliability.zi:
-                    pass
-                elif self.reliability.lfp:
-                    pass
-                elif self.reliability.params[1] <= 1:
-                    return np.inf
+        if self._best_run_to_failure():
+            return np.inf
         # The cases above need no costs; every search below does.
         self._require_costs()
-        if self.model_parameterization in _SMOOTH:
-            # When using a parametric distribution the optimisation is
-            # straight forward. Simply find the point in the support where
-            # the cost rate is minimised. Uses quadrature to integrate!
-            mean = model_mean(self.reliability)
-            old_err_state = np.seterr(all="ignore")
-            res = minimize(self._cost_rate_with_log_x, np.log(mean), tol=1e-10)
-            self.optimisation_results = res
-            optimal = float(np.exp(res.x[0]))
-            rate = self._cost_rate(optimal) if np.isfinite(optimal) else np.inf
-            # No unit fails before an offset, so up to it the cost rate is
-            # cp / t, lowest at the offset itself; the search can stop short
-            # of that kink.
-            offset = float(getattr(self.reliability, "gamma", 0) or 0)
-            if getattr(self.reliability, "offset", False) and offset > 0:
-                at_offset = self._cost_rate(offset)
-                if at_offset < rate:
-                    optimal, rate = offset, at_offset
-            np.seterr(**old_err_state)
-            # Replacing must beat running to failure; without wear-out the
-            # cost rate only falls towards that rate, and the search stops
-            # wherever the curve has flattened.
-            if not rate < self._run_to_failure_rate() * (1 - 1e-6):
-                return np.inf
-        elif self.model_parameterization == "standby":
-            optimal = self._optimal_standby_replacement()
-        else:
+        if self.model_parameterization == "non-parametric":
             # Scan the estimate's range on a grid that includes its knots,
             # on which the cumulative trapezoidal rule is exact.
             ages = np.union1d(
@@ -1017,8 +1077,26 @@ class NonRepairable:
             rates = _cost_rates(
                 self.cp, self.cu, ages, self.reliability_function(ages)
             )
-            optimal = float(ages[int(np.nanargmin(rates))])
-        return optimal
+            return float(ages[int(np.nanargmin(rates))])
+        to_failure = self._run_to_failure_rate()
+        if not to_failure > 0.0:
+            # Some units never fail, or the tail is so heavy that the life
+            # has no mean: running to failure costs nothing.
+            return np.inf
+        return cheapest_age(
+            self, 0.0, self.cp, self.cu, self._cost_rate, to_failure
+        )[0]
+
+    def _best_run_to_failure(self) -> bool:
+        """Whether, undiscounted, no search is needed to know that planned
+        replacement never pays: an old unit is at least as good as a new
+        one; or some units never fail, and in the long run one of them is
+        in place for good, so running to failure costs nothing per unit
+        time."""
+        return self._memoryless() or (
+            self.model_parameterization == "parametric"
+            and never_fails(self.reliability) > 0.0
+        )
 
     def _memoryless(self) -> bool:
         """Whether the life is one preventive replacement never improves,
@@ -1064,45 +1142,13 @@ class NonRepairable:
             return 0.0
         return self.cu / model_mean(self.reliability)
 
-    def _optimal_standby_replacement(self) -> float:
-        """The cheapest replacement age for a standby arrangement.
-
-        Its survival function may be a Kaplan-Meier step function, on which
-        a gradient search stalls, so the cost rate is scanned on a grid of
-        ages up to where the arrangement has all but surely failed, and the
-        cheapest grid age refined with a bounded search between its
-        neighbours.
-        """
-        # Bracket the age by which survival has fallen to 1e-6.
-        upper = 1.0
-        for _ in range(200):
-            if self.reliability_function(upper) <= 1e-6:
-                break
-            upper *= 2.0
-        else:
-            # It may never fail (e.g. a limited failure population): the
-            # cost rate keeps falling as the age grows, so never replace.
-            return np.inf
-        while upper > 1e-12 and self.reliability_function(upper / 2) <= 1e-6:
-            upper /= 2.0
-        ages = np.linspace(0.0, upper, 2001)
-        R = np.clip(
-            np.ravel(np.asarray(self.reliability.sf(ages), dtype=float)),
-            0.0,
-            1.0,
-        )
-        rates = _cost_rates(self.cp, self.cu, ages, R)
-        i = int(np.nanargmin(rates))
-        lo, hi = ages[max(i - 1, 1)], ages[min(i + 1, len(ages) - 1)]
-        if hi <= lo:
-            return float(ages[i])
-        refined = minimize_scalar(
-            self._cost_rate, bounds=(lo, hi), method="bounded"
-        )
-        return float(refined.x)
-
     def optimal_replacement_policy(
-        self, *, discount_rate=0.0
+        self,
+        *,
+        discount_rate=0.0,
+        uncertainty=None,
+        n_draws=1000,
+        seed=None,
     ) -> MaintenancePolicy:
         """The optimal age-replacement policy as a typed result.
 
@@ -1120,25 +1166,52 @@ class NonRepairable:
         ``cost_rate`` is still the undiscounted long-run cost rate of the
         age chosen (of running to failure, where ``interval`` is ``inf``).
 
+        The age is only as sure as the life it is worked out from. With
+        ``uncertainty="fit"`` the policy comes with its spread
+        (``policy.uncertainty``) over lives that the data behind the fit
+        allow, each asked the same question by the same search.
+
         Parameters
         ----------
         discount_rate : float, optional
             The continuous discount rate per unit of the lifetime model's
             time, by default 0 (undiscounted). For a yearly rate of 7%
             with a life in hours, ``math.log(1.07) / 8760``.
+        uncertainty : str, dict or list, optional
+            What is known of how sure the life is, as the RBDs'
+            ``*_uncertainty`` methods take it: ``"fit"`` draws its
+            parameters together from what its fit knows (their
+            covariance; for a fit with an offset, its refits to resampled
+            data; for a Bayesian fit, its posterior); ``{parameter name:
+            distribution}`` draws those named, each on its own; and a
+            list of models is drawn from. The costs are held as given, and
+            ``time_to_replace``, which no age-replacement cost depends
+            on, is not drawn. By default None: the policy alone.
+        n_draws : int, optional
+            With ``uncertainty``, the number of draws, by default 1000.
+            Each is a search of its own: so many take from a few seconds
+            to ten or more, and a fit with an offset, refitted for each,
+            a minute or two.
+        seed : int, optional
+            With ``uncertainty``, seeds the draws: the same seed gives the
+            same spread.
 
         Returns
         -------
         MaintenancePolicy
             ``interval`` is the cost-optimal replacement age and
             ``cost_rate`` the long-run cost per unit time under it; with a
-            discount rate, ``discount_rate``, ``npv`` and ``eac`` too.
+            discount rate, ``discount_rate``, ``npv`` and ``eac`` too; and
+            with ``uncertainty``, the spread of each as ``uncertainty``.
 
         Raises
         ------
         ValueError
             If the costs have not been set (see
-            ``set_costs_planned_and_unplanned()``).
+            ``set_costs_planned_and_unplanned()``). If the ``uncertainty``
+            cannot be drawn: ``"fit"``, of a life with no parameter
+            covariance (one built with ``from_params``, a non-parametric
+            estimate).
 
         Examples
         --------
@@ -1167,6 +1240,20 @@ class NonRepairable:
         >>> policy = unit.optimal_replacement_policy(discount_rate=rate)
         >>> round(policy.interval, 1), round(policy.eac * 8760, 2)
         (493.4, 30.27)
+
+        How sure the best age is, with 20 failures behind the life:
+
+        >>> ages = [261, 377, 458, 525, 585, 640, 692, 742, 791, 839, 888,
+        ...         938, 990, 1044, 1102, 1166, 1239, 1325, 1439, 1626]
+        >>> pump = NonRepairable(
+        ...     surv.Weibull.fit(ages), planned_cost=1, unplanned_cost=5
+        ... )
+        >>> policy = pump.optimal_replacement_policy(
+        ...     uncertainty="fit", n_draws=200, seed=1
+        ... )
+        >>> lower, upper = policy.uncertainty["interval"].interval(0.9)
+        >>> round(lower), round(policy.interval), round(upper)
+        (442, 493, 587)
         """
         from repyability.maintenance._options import (
             discount_rate as _discount_rate,
@@ -1174,6 +1261,32 @@ class NonRepairable:
 
         self._require_costs()
         discount = _discount_rate(discount_rate)
+        policy = self._replacement_policy(discount)
+        if uncertainty is None:
+            return policy
+        from repyability.maintenance._uncertainty import with_uncertainty
+
+        def solve(life) -> MaintenancePolicy:
+            return NonRepairable(
+                life, planned_cost=self.cp, unplanned_cost=self.cu
+            )._replacement_policy(discount)
+
+        names = ["interval", "cost_rate"]
+        if discount > 0.0:
+            names += ["npv", "eac"]
+        return with_uncertainty(
+            policy,
+            names,
+            solve,
+            self.reliability,
+            uncertainty,
+            label="The life",
+            n_draws=n_draws,
+            seed=seed,
+        )
+
+    def _replacement_policy(self, discount: float) -> MaintenancePolicy:
+        """The policy of ``optimal_replacement_policy``, alone."""
         if discount > 0.0:
             interval, eac = self._discounted_optimum(discount)
         else:
@@ -1236,10 +1349,17 @@ class NonRepairable:
         is at time 0, and ``replace_from_age`` follows. A planned
         replacement with a lead time is a scheduled outage at that time.
 
+        A part some of whose units never fail is taken as it is. With no
+        discount, a unit that never fails is in sooner or later, and the
+        position then costs nothing more: running to failure is the best
+        at every age.
+
         Parameters
         ----------
         age : float
-            The part's age now, at least 0, in the life's time unit.
+            The part's age now, at least 0, in the life's time unit: 0 for
+            a new one, which may be dead on arrival; one of any other age
+            works.
         now_cost : float, optional
             What replacing it now costs, by default the planned cost.
         scheduled_outages : list of (float, float), optional
@@ -1756,7 +1876,8 @@ class NonRepairable:
         time? Age replacement with the part's planned and unplanned costs,
         exact (the long-run cost rate is
         [`optimal_replacement_policy`][repyability.NonRepairable.optimal_replacement_policy]'s).
-        The mean over a uniform lateness is given as well.
+        The cost rate with every replacement late by a time of its own, any
+        up to ``slack`` as likely, is given as well.
 
         Parameters
         ----------
@@ -1922,6 +2043,8 @@ class NonRepairable:
         age=0.0,
         since_renewal=None,
         calendar=None,
+        rounds=None,
+        replace_at=None,
         policy=None,
         site=None,
         plan=None,
@@ -1949,10 +2072,13 @@ class NonRepairable:
         takes it, or a calendar policy (``calendar``, from
         [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy]:
         at each opportunity, replace the part if it is at least that
-        time's threshold age, at that opportunity's price); replacements
-        take no time. Numerical by default (to the ``precision``
-        reported, about 1e-6), simulated with ``method="simulate"``. How
-        it is worked out: the [maintenance guide](../guide/maintenance.md).
+        time's threshold age, at that opportunity's price), at given times
+        whatever its age (``replace_at``), or on condition (``rounds``:
+        inspected at given times for a warning, and changed when one is
+        found); replacements take no time. Numerical by default (to the
+        ``precision`` reported), simulated with
+        ``method="simulate"``. How it is worked out: the
+        [maintenance guide](../guide/maintenance.md).
 
         Parameters
         ----------
@@ -1993,6 +2119,17 @@ class NonRepairable:
             part's ``unplanned_cost``; each planned replacement, the price
             of its opportunity (``kinds`` and ``kind_prices`` in the
             result, and the outcomes by kind).
+        rounds : InspectionRounds, optional
+            Instead of ``every``: the part's inspections for a warning that
+            comes before it fails. The planned replacements are the changes
+            on a warning, each at the rounds' ``found_cost`` or, by
+            default, the part's ``planned_cost``; the inspections' own cost
+            is not included.
+        replace_at : array_like, optional
+            Instead of ``every``: the times from now at which the part is
+            replaced whatever its age, in order, at its ``planned_cost``
+            (block replacement at times that need not be even, such as a
+            service's dates).
         budget : float, optional
             A budget, for the chance the cost exceeds it.
         levels : array_like, optional
@@ -2017,9 +2154,9 @@ class NonRepairable:
             If an argument is out of range, a cost the policy needs is not
             given, or the part takes time to replace.
         NotImplementedError
-            If the life has no survival function in closed form, or, by
-            default, for a calendar policy worked out by integration
-            (simulate it).
+            If the life has no survival function in closed form (but a
+            ``StandbyModel``'s is worked out), or, by default, for a
+            calendar policy worked out by integration (simulate it).
 
         Examples
         --------
@@ -2042,6 +2179,7 @@ class NonRepairable:
         >>> round(spend.probability_above(1500.0), 3)
         0.151
         """
+        from repyability.maintenance._at_times import at_times
         from repyability.maintenance._site_policy import on_dates
         from repyability.maintenance._window_cost import cost_distribution
 
@@ -2064,6 +2202,7 @@ class NonRepairable:
             age=age,
             since_renewal=since_renewal,
             calendar=calendar,
+            at=at_times(rounds, replace_at),
             budget=budget,
             levels=levels,
             method=method,
@@ -2082,6 +2221,8 @@ class NonRepairable:
         age=0.0,
         since_renewal=None,
         calendar=None,
+        rounds=None,
+        replace_at=None,
         policy=None,
         site=None,
         plan=None,
@@ -2142,6 +2283,11 @@ class NonRepairable:
 
         calendar : CalendarPolicy, optional
             As for `cost_distribution`.
+        rounds : InspectionRounds, optional
+            As for `cost_distribution`: an inspection at a window's end is
+            in the next.
+        replace_at : array_like, optional
+            As for `cost_distribution`, and so is a replacement.
         budget : float, optional
             A budget for each window, for the chance it is exceeded.
         levels : array_like, optional
@@ -2186,6 +2332,7 @@ class NonRepairable:
         >>> [round(float(p), 3) for p in years.outcome_probabilities[1]]
         [0.0, 0.613, 0.324, 0.063]
         """
+        from repyability.maintenance._at_times import at_times
         from repyability.maintenance._site_policy import on_dates
         from repyability.maintenance._window_outcomes import cost_by_window
 
@@ -2211,7 +2358,181 @@ class NonRepairable:
             age=age,
             since_renewal=since_renewal,
             calendar=calendar,
+            at=at_times(rounds, replace_at),
             budget=budget,
+            levels=levels,
+            method=method,
+            mc_samples=mc_samples,
+            seed=seed,
+        )
+
+    def counts_by_window(
+        self,
+        ends=None,
+        every=None,
+        *,
+        width=None,
+        count=None,
+        resets=None,
+        age=0.0,
+        units=1,
+        since_renewal=None,
+        calendar=None,
+        rounds=None,
+        replace_at=None,
+        policy=None,
+        site=None,
+        plan=None,
+        now=None,
+        readings=None,
+        levels=(10.0, 50.0, 90.0),
+        method="exact",
+        mc_samples=None,
+        seed=None,
+    ):
+        """How many failures and planned replacements to expect in each of a
+        run of consecutive windows, and how widely each can vary, for the
+        part from its age now or for a fleet of such parts.
+
+        A planner staffs a workshop and stocks parts by the month or the
+        quarter, and needs counts, not costs: these are the counts that
+        [`cost_by_window`][repyability.NonRepairable.cost_by_window] prices,
+        with the same windows, policies and arguments, and the part needs
+        no prices for them. Each window has the chance of every number of
+        failures with every number of planned replacements, each one's own
+        distribution, their expected numbers, and percentiles of the
+        failures, of the planned replacements and of the two together
+        (every failure is met by a replacement too, so that is how many
+        units are used); ``total`` has the whole span's own.
+
+        **A fleet** of like parts on one policy: give ``age`` a list and
+        ``units`` how many units are at each age. The units fail
+        independently, and the counts are the fleet's in all. Units of one
+        age are worked out once: the time goes with the number of different
+        ages, not of units. How it is worked out, and what is left out of a
+        fleet's tables: the [maintenance guide](../guide/maintenance.md).
+
+        Parameters
+        ----------
+        ends : array_like, optional
+            The windows' end times from now, increasing.
+        every : float, optional
+            The policy's interval; by default None, run to failure.
+        width : float, optional
+            Instead of ``ends``: the length of each window.
+        count : int, optional
+            Instead of ``ends``: how many windows of ``width``.
+        resets : bool, optional
+            With ``every``: True for age replacement, False for block
+            replacement, as for `cost_distribution`.
+        age : float or array_like, optional
+            The part's age now, by default 0; for a fleet, a list of ages.
+        units : int or array_like, optional
+            How many units are at each age (one number for every age, or a
+            list with one for each), by default 1.
+        since_renewal : float or array_like, optional
+            For block replacement: how far into the interval it is, less
+            than ``every``; for a fleet, one number for all of it or a list
+            with one for each age. By default the age.
+        calendar : CalendarPolicy, optional
+            Instead of ``every``, as for `cost_distribution`. The planned
+            replacements are counted together, whatever their kind;
+            ``expected_by_kind`` has the expected number of each. A fleet
+            is on the one calendar.
+        rounds : InspectionRounds, optional
+            Instead of ``every``, as for `cost_distribution`: the planned
+            replacements are the changes on a warning. A fleet's units all
+            have the one set of inspections.
+        replace_at : array_like, optional
+            As for `cost_distribution`: a fleet's units are all replaced at
+            the same times.
+        policy : ShutdownPolicy, optional
+            On real dates, as for `cost_by_window`.
+        site : optional
+            With ``policy``: where given, must be the policy's.
+        plan : optional
+            With ``policy``: where given, must be the policy's.
+        now : optional
+            With ``policy``: where given, must be the policy's.
+        readings : optional
+            With ``policy``: where given, must be the policy's.
+        levels : array_like, optional
+            The percentiles to report, from 0 to 100, by default 10, 50
+            and 90.
+        method : str, optional
+            ``"exact"`` (the default: numerical, to the ``precision``
+            reported) or ``"simulate"``.
+        mc_samples : int, optional
+            With ``method="simulate"``, the number of simulations, by
+            default 10,000.
+        seed : int, optional
+            With ``method="simulate"``, the random seed.
+
+        Returns
+        -------
+        WindowCounts
+
+        Raises
+        ------
+        ValueError, NotImplementedError
+            As for `cost_by_window`, but for the prices; or if ``units``
+            counts no unit, or ``units`` or ``since_renewal`` is a list of
+            another length than ``age``.
+
+        Examples
+        --------
+        A pump (Weibull, scale 30,000 hours, shape 2.4) replaced at 15,000
+        hours, 9,000 hours old now, over four quarters of 2,190 hours:
+
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairable
+        >>> pump = NonRepairable(surv.Weibull.from_params([30000.0, 2.4]))
+        >>> year = pump.counts_by_window(
+        ...     width=2190.0, count=4, every=15000.0, resets=True, age=9000.0
+        ... )
+        >>> [round(float(m), 4) for m in year.expected_failures]
+        [0.0375, 0.0474, 0.0414, 0.0043]
+        >>> [round(float(m), 4) for m in year.expected_planned]
+        [0.0, 0.0, 0.8747, 0.0]
+
+        Sixty of them, of four ages: how many are used each quarter, with a
+        10%, 50% and 90% chance of no more:
+
+        >>> fleet = pump.counts_by_window(
+        ...     width=2190.0, count=4, every=15000.0, resets=True,
+        ...     age=[2000.0, 6000.0, 9000.0, 13000.0], units=[12, 24, 15, 9],
+        ... )
+        >>> fleet.units, fleet.replacement_percentiles.tolist()
+        (60, [[9, 10, 12], [0, 2, 3], [13, 15, 17], [0, 2, 4]])
+        """
+        from repyability.maintenance._at_times import at_times
+        from repyability.maintenance._site_policy import on_dates
+        from repyability.maintenance._window_counts import counts_by_window
+
+        calendar, ends, age = on_dates(
+            calendar,
+            policy,
+            ends,
+            None,
+            age,
+            site=site,
+            plan=plan,
+            now=now,
+            readings=readings,
+            many=True,
+        )
+        return counts_by_window(
+            self,
+            ends,
+            every,
+            width=width,
+            count=count,
+            resets=resets,
+            age=age,
+            units=units,
+            since_renewal=since_renewal,
+            calendar=calendar,
+            at=at_times(rounds, replace_at),
             levels=levels,
             method=method,
             mc_samples=mc_samples,
@@ -2293,10 +2614,11 @@ class NonRepairable:
 
         Nothing is chosen silently: a route that needs a choice is refused
         with what to choose. A failure costs the part's
-        ``unplanned_cost``. ``failure_timing`` is ``"half_step"`` (a grid,
-        each failure's replacement counted half a step old) or ``"exact"``
-        (quadrature between the shuts, failures at their instant; a
-        ``SlowSolverWarning`` where it takes over about 5 s). The guide's
+        ``unplanned_cost``. ``failure_timing`` says how the best
+        ages are found: ``"half_step"`` (on a grid) or ``"exact"``
+        (by quadrature between the shuts; a ``SlowSolverWarning`` where it
+        takes over about 5 s). Either way they are priced at the shuts' own
+        times, every failure at its instant. The guide's
         [shutdown policies](../guide/maintenance.md) has the examples.
 
         **Opportunities in model time** (periods, or dates as numbers)
@@ -2315,10 +2637,10 @@ class NonRepairable:
         - ``"dp"``: dynamic programming on a grid, its step sized from
           the life (about the mean life over 1,000) and put on the
           opportunities' own times. Over a periodic calendar whose cycle
-          has at most 20,000 steps, by relative value iteration: the cost
-          rate exact for the grid, which is within about the square of
-          the step of deciding at any moment. Over a longer one, by a
-          long finite horizon, the cost rate differenced.
+          has at most 20,000 steps, each rule's own values improve it
+          until none is better, and the cost rate is that rule's in
+          continuous time, the opportunities at their own times. Over a
+          longer one, by a long finite horizon.
         - ``"integration"``: between opportunities in continuous time, on
           quadrature nodes; only with no replacement on any day.
         - ``"sampling"``: for a cycle too long to sweep (co-prime
@@ -2389,6 +2711,9 @@ class NonRepairable:
         unit : str, optional
             With a site: the part's unit (``"days"``, ``"hours"``, or a meter
             of the plan such as ``"km"``), by default its model's label.
+            Where neither names one, its times are taken as hours: of
+            running, with a ``plan``, with a note; else, given ``now``, with
+            a ``FutureWarning``, as 0.23 refuses them.
         method : str, optional
             With a site: None (exact where the shuts allow), ``"exact"``,
             ``"sampling"`` or ``"averaged"``. With a calendar: ``"auto"``
@@ -2420,8 +2745,9 @@ class NonRepairable:
             three years); by default the window ends at the last fixed
             date, and with no fixed dates there is none.
         max_age : float, optional
-            The oldest age on the grid, by default the age a unit outlives
-            with a chance of 1e-9.
+            The oldest age on the grid, at least: the grid always goes on
+            to where all but 1e-9 of the units that fail have failed, so
+            this does not change the answer.
         method : str, optional
             ``"auto"`` (the default), ``"dp"``, ``"integration"`` or
             ``"sampling"``.
@@ -2438,7 +2764,7 @@ class NonRepairable:
             per unit of the calendar's time, by default 0 (the long-run
             average). Given, the thresholds minimise the present value at
             time 0 of every replacement from a new part, forever (Fox,
-            1966; discounted value iteration over the cycle), and the
+            1966), and the
             policy carries that value (``npv``) and ``discount_rate`` times
             it, the equivalent annual cost (``eac``); ``cost_rate`` stays
             the long-run (undiscounted) cost rate of the policy chosen. For
@@ -2502,6 +2828,7 @@ class NonRepairable:
         (3.0, 'opportunity_cost')
         """
         from repyability.maintenance._opportunities import (
+            require_failure_price,
             resolve,
             site_given,
             with_prices,
@@ -2512,6 +2839,7 @@ class NonRepairable:
         from repyability.maintenance._shutdowns import Shutdowns
         from repyability.maintenance._site_policy import find_policy
 
+        require_failure_price(self)
         calendar, prices = resolve(
             self,
             opportunities,
@@ -2642,8 +2970,8 @@ class NonRepairable:
         which it replaces the part; the kinds it leaves out never replace.
         Where kinds coincide, the one with the youngest age replaces (the
         cheapest, at a tie). Worked out as the optimal policy's cost rate
-        is, on the same grid, with the decisions fixed (a plan of given
-        dates repeated past its last date).
+        is: in continuous time, at the opportunities' own times (a plan of
+        given dates repeated past its last date).
 
         Parameters
         ----------
@@ -2657,8 +2985,7 @@ class NonRepairable:
         where : str, optional
             As for ``optimal_opportunity_policy``.
         max_age : float, optional
-            The oldest age on the grid, as for
-            ``optimal_opportunity_policy``.
+            Not used: a rule is priced with no grid of ages.
         plan : optional
             With a site: as for
             [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy].
@@ -2719,6 +3046,7 @@ class NonRepairable:
         0.003462
         """
         from repyability.maintenance._opportunities import (
+            require_failure_price,
             resolve,
             site_given,
             with_prices,
@@ -2729,6 +3057,7 @@ class NonRepairable:
         from repyability.maintenance._shutdowns import Shutdowns
         from repyability.maintenance._site_policy import price_rule
 
+        require_failure_price(self)
         calendar, prices = resolve(
             self,
             opportunities,
@@ -2969,3 +3298,206 @@ def _calendar_only(**given) -> None:
             "site's opportunities on real dates; these are in model time "
             "and take none."
         )
+
+
+def _latest_window(part, age, probability, cost) -> float:
+    """The longest window from ``age`` within each limit given (see
+    ``failures``). A limit the unit meets however long it runs leaves the
+    window to the other; with no other, it is refused."""
+    windows, reasons = [], []
+    if probability is not None:
+        window, reason = _window_for_probability(part, age, probability)
+        windows.append(window)
+        reasons.append(reason)
+    if cost is not None:
+        window, reason = _window_for_cost(part, age, cost)
+        windows.append(window)
+        reasons.append(reason)
+    reached = [w for w in windows if w is not None]
+    if not reached:
+        raise ValueError(" ".join(r for r in reasons if r))
+    return min(reached)
+
+
+#: The fewest expected failures a cost limit may come to: the counts are
+#: worked out to about 1e-16, so from here to 1e-4 of themselves.
+_COUNT_RESOLUTION = 1e-12
+
+
+def _survival_at(part, ages) -> np.ndarray:
+    """The part's survival at ``ages``, at once where its function takes
+    arrays, one at a time where it takes one age (a ``StandbyModel``'s)."""
+    ages = np.asarray(ages, dtype=float)
+    flat = np.atleast_1d(ages).ravel()
+    try:
+        values = np.asarray(part.reliability_function(flat), dtype=float)
+        if values.size != flat.size:
+            raise TypeError("one value for many ages")
+    except TypeError:
+        values = np.array([float(part.reliability_function(a)) for a in flat])
+    return values.reshape(ages.shape)
+
+
+def _life_of(part) -> Any:
+    """The part's life, as the chances of failing are taken from it: its
+    model, or its survival function alone where that is not the model's
+    ``sf``."""
+    life = part.reliability
+    if callable(getattr(life, "ff", None)) and (
+        part.reliability_function == getattr(life, "sf", 0)
+    ):
+        return life
+    return SimpleNamespace(sf=partial(_survival_at, part))
+
+
+def _works_at(part, age: float) -> float:
+    """The chance that a unit gets to its ``age``: 1 for a new one, which
+    may be dead on arrival."""
+    return 1.0 if age == 0.0 else float(_survival_at(part, age))
+
+
+def _failing_chance(part, age: float, window) -> Any:
+    """The chance a unit ``age`` old and working fails within ``window``
+    (``from_age``), or a new one's, ``F(t)`` for a window more than 0 (units
+    dead on arrival included, just after 0, as the expected failures count
+    them), and 0 in a window of 0."""
+    window = np.asarray(window, dtype=float)
+    _, chance = from_age(_life_of(part), age, age + window, new=age == 0.0)
+    chance = np.where(window > 0.0, chance, 0.0)
+    return chance if chance.ndim else float(chance)
+
+
+def _window_for_probability(part, age: float, probability):
+    """The chance the unit fails in ``t`` (``_failing_chance``: from its
+    age, or from new with units dead on arrival) rises with ``t``: the
+    window ends where the survival reaches ``R(age) (1 - p)`` (``1 - p``
+    from new), guessed on the survival's side (``isf``, or ``qf``) and
+    then bracketed and halved on exactly the chance ``failures`` reports,
+    so it never passes the limit. ``(window, None)``, or ``(None, why)``
+    when the unit stays within the limit however long it runs."""
+    from repyability.rbd._model_utils import failure_time_scale, never_fails
+
+    p = checks.finite(probability, "target_failure_probability", strict=True)
+    if p >= 1.0:
+        raise ValueError(
+            "target_failure_probability is a probability, less than 1; "
+            f"got {probability!r}."
+        )
+    model = part.reliability
+    surviving = _works_at(part, age)
+    ever = 1.0 - never_fails(model) / surviving
+    if ever <= p:
+        return None, (
+            f"The unit fails with a chance of {ever:g} however long it "
+            f"runs from its age, within the limit of {p:g}: it may run to "
+            "failure within it."
+        )
+
+    def within(window: float) -> bool:
+        return bool(_failing_chance(part, age, window) <= p)
+
+    # Just after 0: a new unit's chance of being dead on arrival (a unit
+    # known to work at its age has none).
+    at_once = float(model_ff(_life_of(part), 0.0)) if age == 0.0 else 0.0
+    if at_once >= p:
+        raise ValueError(
+            "A new unit has failed on arrival with a chance of "
+            f"{at_once!r}, at or above the limit of {p!r}: no window "
+            "meets it."
+        )
+
+    # A first guess on the survival's side (``isf``, or ``qf`` for a life
+    # without it), then the window bracketed and halved on exactly the
+    # chance ``failures`` reports, the short end within the limit.
+    goal = surviving * (1.0 - p)
+    inverse = getattr(model, "isf", None)
+    if callable(inverse):
+        guess = float(np.ravel(inverse(goal))[0]) - age
+    else:
+        quantile = getattr(model, "qf", None)
+        guess = (
+            float(np.ravel(quantile(1.0 - goal))[0]) - age
+            if callable(quantile)
+            else float("nan")
+        )
+    if not (np.isfinite(guess) and guess > 0.0):
+        guess = failure_time_scale(model) * 1e-6
+    low, high = 0.0, guess
+    while within(high):
+        low, high = high, 2.0 * high
+    return last_within(within, low, high), None
+
+
+def _window_for_cost(part, age: float, cost):
+    """The expected cost of the failures in ``t`` (a renewal count's, at
+    the unplanned cost) rises with ``t``: the window is bracketed from a
+    typical life by halving or doubling and then halved
+    (``last_within``), so it never passes the limit. ``(window,
+    None)``, or ``(None, why)`` when the cost stays within the limit
+    however long the unit runs. A limit of fewer expected failures than
+    the counts resolve (``_COUNT_RESOLUTION``) is refused, naming it."""
+    from repyability.rbd._model_utils import failure_time_scale, never_fails
+
+    limit = checks.finite(cost, "target_expected_cost", strict=True)
+    if not hasattr(part, "cu"):
+        raise ValueError(
+            "A target_expected_cost needs the part's unplanned_cost: what "
+            "a failure costs."
+        )
+    if part.cu > 0.0 and limit / part.cu < _COUNT_RESOLUTION:
+        raise ValueError(
+            f"A limit of {limit:g} is {limit / part.cu:g} expected "
+            "failures, fewer than the expected counts resolve: give a "
+            "limit of at least "
+            f"{_COUNT_RESOLUTION * part.cu:g}, or use the chance of a "
+            "failure (target_failure_probability), which keeps its digits."
+        )
+    model = part.reliability
+    # However long the unit runs, it fails with the chance its age
+    # leaves it, and each new unit with the chance a unit ever fails: the
+    # expected failures come to at most the first over the share that
+    # never fails, unbounded where every unit fails.
+    never = never_fails(model)
+    most = 0.0 if part.cu == 0.0 else np.inf
+    if never > 0.0 and part.cu > 0.0:
+        most = part.cu * (1.0 - never / _works_at(part, age)) / never
+    if most <= limit:
+        return None, (
+            f"The expected cost of failures comes to at most {most:g} "
+            f"however long the unit runs, within the limit of {limit:g}: "
+            "it may run to failure within it."
+        )
+
+    def within(window: float) -> bool:
+        return bool(part.failures(window, age).expected_cost <= limit)
+
+    start = failure_time_scale(model)
+    if not (np.isfinite(start) and start > 0.0):
+        start = float(np.ravel(model.qf(0.5))[0])
+    if not (np.isfinite(start) and start > 0.0):
+        raise NotImplementedError(
+            "The life has no typical length (no finite mean or median) "
+            "to search for the window from: ask for the expected cost over "
+            "windows of your own, failures(t)."
+        )
+    # Just after 0 the cost is what fails at once (units dead on
+    # arrival); from there it rises with the window. Probed at a window
+    # far shorter than any limit resolves (a hazard that is infinite at 0
+    # gives a count of order (t / scale)^beta), kept clear of the
+    # subnormal numbers.
+    probe = max(start * 1e-300, np.finfo(float).tiny / np.finfo(float).eps)
+    floor = part.failures(probe, age).expected_cost
+    if floor >= limit:
+        raise ValueError(
+            f"The expected cost of failures is {floor:g} however short the "
+            f"window (units that fail at once), at or above the limit of "
+            f"{limit:g}: no window meets it."
+        )
+    low = high = start
+    if within(start):
+        while within(high):
+            low, high = high, 2.0 * high
+    else:
+        while not within(low):
+            low, high = 0.5 * low, low
+    return last_within(within, low, high), None

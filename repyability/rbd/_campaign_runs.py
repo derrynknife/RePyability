@@ -5,11 +5,12 @@ maintenance README): each unit's life drawn, and the legs played by
 The draws come from one generator seeded with ``seed``: first the life
 left to each unit the campaigns start with (the places in the campaign's
 order, a column of uniforms each), then, at each swap, the lives of the
-units fitted (in the order ``play`` serves the places). A life is drawn
-through the model's inverse survival function: a unit ``a`` old fails at
-the age its survival falls to ``u R(a)``, ``isf(u R(a))``. The same
-seed and campaign give the same campaigns, so nothing is kept between
-calls.
+units fitted (in the order ``play`` serves the places), and at each
+repair window the lives of the units repaired (by member, the job under
+way first, then the campaign's order). ``_sampling.lives_left`` draws them:
+a unit ``a`` old fails at the age at which its survival has fallen to ``u
+R(a)``. The same seed and campaign give the same campaigns, so nothing is
+kept between calls.
 """
 
 import math
@@ -22,6 +23,7 @@ from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd._campaign_play import Place
 from repyability.rbd._mission_results import wilson_band
 from repyability.rbd._model_utils import MODEL_ERRORS
+from repyability.rbd._sampling import age_at, lives_left
 
 #: An estimate with its interval's ends.
 Estimate = Tuple[np.ndarray, np.ndarray, np.ndarray]
@@ -34,7 +36,9 @@ class Runs(NamedTuple):
     size: int
     #: By member: whether every mission of the leg succeeded.
     completed: List[Dict[Hashable, np.ndarray]]
-    #: By place: how many units failed there in the leg.
+    #: By place: how many units failed there in the leg, those dead on
+    #: arrival among the ones fitted in it (or as the campaign starts, in
+    #: its first).
     failures: List[Dict[Place, np.ndarray]]
     #: By part: how many units the leg took from the stock.
     issued: List[Dict[Hashable, np.ndarray]]
@@ -45,28 +49,30 @@ class Runs(NamedTuple):
     age: List[Dict[Place, np.ndarray]]
     #: By part: how many are left at the leg's end.
     stock: List[Dict[Hashable, np.ndarray]]
+    #: By member: whether every repair window of the leg closed with
+    #: nothing left to repair.
+    ready: List[Dict[Hashable, np.ndarray]]
+    #: By member: how many of the leg's missions succeeded.
+    flown: List[Dict[Hashable, np.ndarray]]
 
 
-def _age_at(model: Any, survival: np.ndarray) -> np.ndarray:
-    """The age at which ``model``'s survival falls to ``survival``: its
-    inverse survival function, which keeps the far tail's digits, or its
-    quantile function at one less where the model has no ``isf`` (a
-    mixture)."""
-    if hasattr(model, "isf"):
-        return np.ravel(model.isf(survival)).astype(float)
-    return np.ravel(model.qf(1.0 - survival)).astype(float)
+def _is_drawn(model: Any) -> bool:
+    """Whether a life ``model`` gives an inverse survival function, or a
+    quantile function, that works."""
+    if not (hasattr(model, "isf") or hasattr(model, "qf")):
+        return False
+    try:
+        drawn = age_at(model, np.array([0.5]))
+    except MODEL_ERRORS:
+        return False
+    return drawn.size == 1 and not math.isnan(drawn[0])
 
 
 def drawable(campaign) -> None:
     """Raise unless every component's life can be drawn through its
     inverse survival function (or its quantile function)."""
     for node, model in campaign.components.items():
-        try:
-            drawn = _age_at(model, np.array([0.5]))
-            fine = drawn.size == 1 and bool(np.isfinite(drawn[0]))
-        except MODEL_ERRORS:
-            fine = False
-        if not fine:
+        if not _is_drawn(model):
             raise NotImplementedError(
                 "A campaign is simulated by drawing each unit's life "
                 "through its model's inverse survival function (isf) or "
@@ -76,42 +82,41 @@ def drawable(campaign) -> None:
             )
 
 
-def life_left(model: Any, age: float, u: np.ndarray) -> np.ndarray:
-    """The life left to units ``age`` old and working, from uniforms
-    ``u`` in (0, 1]: each fails at the age its survival falls to ``u
-    R(age)``."""
-    alive = float(np.ravel(model.sf(age))[0]) if age > 0.0 else 1.0
-    if not alive > 0.0:
-        return np.zeros(u.shape)
-    with np.errstate(all="ignore"):
-        fails_at = _age_at(model, u * alive)
-    return np.maximum(fails_at - age, 0.0)
-
-
 def simulate(campaign, size: int, seed) -> Runs:
     """``size`` campaigns from the campaign's state, seeded with
     ``seed``."""
     rng = np.random.default_rng(seed)
     fleet = campaign._fleet(campaign.state, size)
+    # The units dead on arrival as the campaigns start.
+    arrived: Dict[Place, np.ndarray] = {}
     for member, node in campaign._places:
         unit = campaign.members[member][node]
         if unit.alive:
-            fleet.fails[member, node] = life_left(
-                campaign.components[node], unit.age, 1.0 - rng.random(size)
+            fleet.fails[member, node] = lives_left(
+                campaign.components[node],
+                unit.age,
+                1.0 - rng.random(size),
+                new=unit.age == 0.0,
             )
+            arrived[member, node] = fleet.failed((member, node))
 
     def renew(place: Place, which: np.ndarray, now: float) -> np.ndarray:
         model = campaign.components[place[1]]
-        return life_left(model, 0.0, 1.0 - rng.random(which.size))
+        return lives_left(model, 0.0, 1.0 - rng.random(which.size), new=True)
 
-    runs = Runs(size, [], [], [], [], [], [])
+    runs = Runs(size, [], [], [], [], [], [], [], [])
     for leg in campaign.legs:
         played = _campaign_play.play(
             leg, fleet, campaign._places, campaign.parts, renew
         )
+        if not runs.failures:  # the first leg
+            for place, dead in arrived.items():
+                played.failures[place] += dead
         runs.completed.append(played.completed)
         runs.failures.append(played.failures)
         runs.issued.append(played.issued)
+        runs.ready.append(played.ready)
+        runs.flown.append(played.flown)
         down = {place: fleet.failed(place) for place in campaign._places}
         runs.failed.append(down)
         runs.age.append(

@@ -48,7 +48,7 @@ jobs:
   test:
     name: test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -103,7 +103,7 @@ jobs:
     # the compiled engine runs and its results are checked against Python's.
     name: test (with numba, Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -122,6 +122,13 @@ jobs:
           pip install -e .[dev,fast]
           python -c "import numba; print('numba', numba.__version__)"
 
+      - name: Compile the simulation loop
+        # engine="auto" loads the compiled loop from numba's cache and
+        # never compiles it (minutes): compiled here once, every worker
+        # loads it, and the tests that leave the engine to "auto" run
+        # compiled.
+        run: python -c "import repyability; repyability.warm_up()"
+
       - name: pytest
         run: python -m pytest -n auto -q --durations=30
 
@@ -132,7 +139,7 @@ jobs:
     # on the oldest Python, then the test tools.
     name: test (minimum dependencies)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
 

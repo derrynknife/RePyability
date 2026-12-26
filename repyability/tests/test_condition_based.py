@@ -268,3 +268,34 @@ def test_dynamic_node_state_raises():
     )
     with pytest.raises(ValueError, match="ordinary distribution"):
         rbd.sf_given_state(5.0, {3: NodeState(age=2)})
+
+
+def test_importances_given_state_of_tiny_chances():
+    # A new unit's chance of failing of 1e-16, and an old one's of 1e-14,
+    # keep their digits: in series each is the share of the failures that
+    # its own chance is of their sum. (One less a chance of working gave the
+    # new unit's as 0.)
+    rbd = NonRepairableRBD(
+        [("s", "new"), ("new", "old"), ("old", "t")],
+        {
+            "new": surv.Weibull.from_params([100, 4]),
+            "old": surv.Exponential.from_params([1e-12]),
+        },
+    )
+    found = rbd.importances_given_state(0.01, {"old": NodeState(age=5.0)})
+    assert found["criticality"] == pytest.approx(
+        {"new": 1 / 101, "old": 100 / 101}, rel=1e-3
+    )
+    assert found["birnbaum"] == pytest.approx({"new": 1.0, "old": 1.0})
+    # A unit that may not start, and one so old that hardly one lasts.
+    state = {
+        "new": NodeState(age=2000.0),
+        "old": NodeState(start_probability=0.5),
+    }
+    found = rbd.importances_given_state(0.01, state)
+    new = -np.expm1(-(20.0001**4 - 20.0**4))
+    fails = 1 - (1 - new) * 0.5
+    assert found["criticality"]["new"] == pytest.approx(0.5 * new / fails)
+    assert found["criticality"]["old"] == pytest.approx(
+        (1 - new) * 0.5 / fails
+    )

@@ -49,6 +49,7 @@ from repyability.maintenance._shutdowns import (
     _listed,
     _money,
     _number,
+    _quadrature_seconds,
     _seconds_text,
 )
 
@@ -245,7 +246,7 @@ def dated_decision(
 
         shuts = sum(k.times(end).size for k in layout.kinds)
         ages = float(run_ages(mean, oldest))
-        window_seconds = 2.0 * shuts * 2.0 * (5e-5 + 3e-7 * ages)
+        window_seconds = _quadrature_seconds(shuts, ages, 4.0)
         how = (
             "by quadrature across each gap between the real shuts, failures "
             "timed at the instant they happen"
@@ -257,8 +258,8 @@ def dated_decision(
         window_seconds = 2.0 * 3.0 * steps * (1.2e-5 + 5.5e-9 * ages)
         how = (
             "on a grid of steps sized from the life (about "
-            f"{_number(mean / 1000.0)} {layout.unit_words()}), each failure's "
-            "replacement counted half a step old"
+            f"{_number(mean / 1000.0)} {layout.unit_words()}), and priced at "
+            "the shuts' own times"
         )
         solver = "grid"
     seconds = window_seconds + (long_run.seconds or 0.0)
@@ -317,53 +318,36 @@ def _settled(layout: _Layout, decision: _Decision):
     found: Any = None
     for _ in range(DOUBLINGS + 1):
         if decision.failure_timing == "exact":
-            shuts, values = _quadrature_solve(layout, end + extra, discount)
+            shuts = _quadrature_solve(layout, end + extra, discount, end)
             inside = _within(shuts.times, end)
             seen = (
                 tuple(np.asarray(shuts.kinds, object)[inside]),
                 shuts.thresholds[inside],
             )
-            found = ("exact", shuts, values, extra)
+            found = ("exact", shuts, extra)
         else:
             solved = _grid_solve(layout, end + extra, discount)
-            first, kinds, grid, step = (
-                solved[1],
-                solved[2],
-                solved[4],
-                solved[7],
-            )
-            n = _steps(end, step)
+            first, kinds, _, grid, _ = solved
+            n = _steps(end, grid.step)
             names = np.array(list(grid.names) + [None], object)
             seen = (tuple(names[kinds[:n]]), first[:n])
-            found = ("grid", solved, None, extra)
-        if previous is not None and _agree(seen, previous, decision):
+            found = ("grid", solved, extra)
+        if previous is not None and _agree(seen, previous):
             break
         previous = seen
         extra *= 2.0
     return found
 
 
-def _agree(seen, previous, decision) -> bool:
+def _agree(seen, previous) -> bool:
     """Whether two runs give the window the same decisions: the same
-    kinds, and thresholds within a grid step and 0.1% (where the
-    threshold climbs steeply before a cheap shut, a value's last digits
-    move it several steps) or, by quadrature, within 1e-6."""
+    kinds, and thresholds within 1e-6."""
     kinds, limits = seen
     kinds_before, limits_before = previous
-    if kinds != kinds_before or limits.shape != limits_before.shape:
-        return False
-    if decision.failure_timing == "exact":
-        same = np.isclose(limits, limits_before, rtol=1e-6) | (
-            np.isinf(limits) & np.isinf(limits_before)
-        )
-        return bool(same.all())
-    never = (limits < 0) | (limits_before < 0)
-    return bool(
-        np.all((limits < 0) == (limits_before < 0))
-        and np.all(
-            np.abs(limits - limits_before)[~never]
-            <= 1 + 1e-3 * np.abs(limits)[~never]
-        )
+    return (
+        kinds == kinds_before
+        and limits.shape == limits_before.shape
+        and np.allclose(limits, limits_before, rtol=1e-6, atol=0.0)
     )
 
 
@@ -458,7 +442,7 @@ def _merged_grid(layout, first, kinds, names, n, long_policy, end):
         )
     policy = _dated_grid_policy(layout, rule, end)
     table = policy._table
-    out_first = np.array(table.first, np.int64)
+    out_first = np.array(table.first, float)
     out_kinds = np.array(table.kinds, np.int64)
     index = {name: k for k, name in enumerate(policy._names)}
     m = min(n, out_first.size)
@@ -491,10 +475,9 @@ def _long_run_policy(decision: _Decision, age, mc_samples, seed):
 
 
 def _run_to_failure_rate(layout: _Layout) -> float:
-    from repyability.maintenance._replacement import _mean, _survival
+    from repyability.maintenance._rule_cost import run_to_failure
 
-    part = layout.part
-    return float(part.cu) / _mean(part, _survival(part))
+    return run_to_failure(layout.part, float(layout.part.cu), 0.0)[0]
 
 
 def _run_to_failure_eac(layout: _Layout, discount: float) -> float:
@@ -565,9 +548,10 @@ def dated_policy(
     from repyability.maintenance._horizon import (
         _ShutEngine,
         _thresholds_until,
+        site_cost,
     )
+    from repyability.maintenance._rule_cost import run_to_failure
     from repyability.maintenance._site_policy import (
-        ANY_DAY,
         EAC,
         ReplacementRule,
         ShutdownPolicy,
@@ -575,6 +559,7 @@ def dated_policy(
         _FixedTable,
         _InnerEngine,
         _measure,
+        _warn_slow,
     )
 
     site = layout.site
@@ -598,9 +583,7 @@ def dated_policy(
             measure = EAC
             cost = _run_to_failure_eac(layout, discount) * scale
         long_statement = f"running to failure: {_figure(measure, cost, None)}"
-        by_kind = {
-            "failure": scale / R._mean(layout.part, R._survival(layout.part))
-        }
+        by_kind = {"failure": scale * run_to_failure(layout.part, 1.0, 0.0)[0]}
     else:
         long_engine = long_policy._engine
         assert long_policy.rule is not None
@@ -612,11 +595,13 @@ def dated_policy(
         cost_rate = long_policy.cost_rate
         measure = long_policy.measure
         by_kind = dict(long_policy.replacements_by_kind)
-    kind, solved, values, extra = _settled(layout, decision)
+    if decision.failure_timing == "exact":
+        _warn_slow(decision)
+    kind, solved, extra = _settled(layout, decision)
     names_site = list(site.names)
-    window_replacements: Dict[str, float] = {}
     if kind == "grid":
-        v, first, kinds, costs, grid, ages, failure, step = solved
+        first, kinds, ranges, grid, ages = solved
+        step = grid.step
         n = _steps(end, step)
         names = list(grid.names)
         window = R.CalendarPolicy(
@@ -637,31 +622,9 @@ def dated_policy(
             _FixedTable(first[:n], kinds[:n]), names, grid, ages.size * step
         )
         window_engine: Any = _InnerEngine(window, layout)
-        share = np.zeros(ages.size + 1)
-        share[min(int(round(age / step)), ages.size)] = 1.0
-        _, replaced, failures = R._propagate(share, first[:n], ages.p)
-        if discount is None:
-            planned = replaced > 0
-            dated_cost = float(np.dot(replaced[planned], costs[:n][planned]))
-            dated_cost += float(failures) * float(failure)
-        else:
-            # The window's own decisions, each step discounted by the
-            # calendar time it spans: the present value to its end.
-            from repyability.maintenance._horizon import _betas
-
-            to_end, _, _ = R._sweep(
-                np.zeros(ages.size + 1),
-                costs[:n],
-                ages.p,
-                failure,
-                _betas(layout, n, step, discount),
-                fixed=first[:n],
-            )
-            dated_cost = float(to_end[min(int(round(age / step)), ages.size)])
-        for k, name in enumerate(names):
-            label = ANY_DAY if name == ANYTIME else name
-            window_replacements[label] = float(replaced[kinds[:n] == k].sum())
-        window_replacements["failure"] = float(failures)
+        rule_inside = R._decided_rule(
+            grid, first[:n], kinds[:n], ranges, 0, end + 1e-9 * max(1.0, end)
+        )
         thresholds = _thresholds_until(
             first, kinds, names, step, n * step, names_site, site.any_day
         )
@@ -693,35 +656,7 @@ def dated_policy(
             float(t): float(x)
             for t, x in zip(shuts.times[inside], shuts.thresholds[inside])
         }
-        # The window's own decisions to its end, priced from the part now.
-        from repyability.maintenance._horizon import _Shuts
-
-        rhos = None
-        if discount is not None:
-            from repyability.maintenance._horizon import _segment_rates
-
-            rhos = _segment_rates(
-                layout,
-                np.concatenate([[0.0], shuts.times[inside], [end]]),
-                discount,
-            )
-        priced = _Shuts(
-            layout.part,
-            shuts.times[inside],
-            shuts.prices[inside],
-            [k for k, x in zip(shuts.kinds, inside) if x],
-            0.0,
-            end,
-            layout.part.cu,
-            rhos,
-            shuts.thresholds[inside],
-        )
-        priced_values = priced.solve()
-        dated_cost = float(np.interp(age, priced.grid, priced_values))
-        replaced, failures = priced.counts(age)
-        for k, x in zip(priced.kinds, replaced):
-            window_replacements[k] = window_replacements.get(k, 0.0) + float(x)
-        window_replacements["failure"] = float(failures)
+        rule_inside = shuts.rule(end + 1e-9 * max(1.0, end))
         thresholds = {}
         for name in names_site:
             use = [
@@ -744,6 +679,9 @@ def dated_policy(
             )
 
         settings = {"nodes": 32, "window_shuts": int(inside.sum())}
+    # The window's own decisions to its end, priced from the part now.
+    window_cost = site_cost(layout, rule_inside, end, discount or 0.0, age)
+    dated_cost = window_cost.cost
     engine = _TwoPhase(window_engine, long_engine, end, merge)
     times_by_kind = {k.name: k.times(end) for k in layout.kinds}
     times_by_kind = {k: t[_within(t, end)] for k, t in times_by_kind.items()}
@@ -804,7 +742,7 @@ def dated_policy(
     settings.update(
         dated_until=decision.window_day.isoformat(),
         run_on=extra,
-        window_replacements=window_replacements,
+        window_replacements=window_cost.rates,
         long_run_settings=(
             {} if long_policy is None else dict(long_policy.settings)
         ),
@@ -854,9 +792,8 @@ def dated_rule_cost(
     expected cost of a new part to the window's end; with a discount,
     the recurring shuts' discounted long run (its equivalent annual
     cost) and the present value to the window's end."""
-    from repyability.maintenance._horizon import _grid_solve, _quadrature_solve
+    from repyability.maintenance._horizon import site_cost, site_rule
     from repyability.maintenance._site_policy import (
-        ANY_DAY,
         RuleCost,
         _figure,
         _measure,
@@ -881,16 +818,9 @@ def dated_rule_cost(
         long = _rule_cost(recurring, long_run, kept, name, settings)
         rate = float(long.cost_rate or 0.0)
         eac = long.eac
-    if decision.failure_timing == "exact":
-        _, values = _quadrature_solve(layout, end, discount, rule)
-        dated_cost = float(values[0])
-    else:
-        grid_rule = {
-            (ANYTIME if k == ANY_DAY else k): v for k, v in rule.items()
-        }
-        grid_rule = {k: v for k, v in grid_rule.items() if math.isfinite(v)}
-        v, *_ = _grid_solve(layout, end, discount, grid_rule)
-        dated_cost = float(v[0])
+    dated_cost = site_cost(
+        layout, site_rule(layout, rule, end), end, discount
+    ).cost
     day = _day_text(decision.window_day)
     figure = float(rate * scale) if eac is None else float(eac)
     if eac is not None:

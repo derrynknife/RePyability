@@ -12,6 +12,10 @@ assumes independence, so on its own it **over-estimates** a redundant group.
 A common-cause (CCF) group adds the shared failures back. Theory, including
 the model's assumptions: [Concepts](../concepts.md#common-cause-failures).
 
+A cause you can name and that has a life of its own, such as the one power
+supply, is better given as itself, a component that [the others
+need](dependencies.md): the group is for the causes you cannot.
+
 ## Declaring a group
 
 Wrap the coupled nodes and a model in a [`CCFGroup`][repyability.CCFGroup]
@@ -409,8 +413,6 @@ the groups are conditioned on together, as before. The values are the
 same either way:
 
 ```python
-import time
-
 def trains(kinds, model):
     """Three trains of `kinds` components in series, a group of each kind."""
     units = {f"{i}{j}": surv.Exponential.from_params([1e-3])
@@ -422,10 +424,13 @@ def trains(kinds, model):
     return NonRepairableRBD(edges, units, ccf_groups=groups)
 
 big = trains(30, MGL(0.1, 0.3))
-start = time.perf_counter()
 big.ff(1.0)                             # -> 0.0010048   30 groups across 3 trains
-time.perf_counter() - start < 1.0       # True: where 5 ** 30 outcomes would never end
 ```
+
+Each group's three members share a module with the other groups' (the
+trains run through every stage), so conditioning on every combination
+would take `5 ** 30` outcomes; with the shared causes written out it is
+one decision diagram, worked out with the rest.
 
 The Fussell–Vesely importance conditions on the groups within their
 modules, and the capacity distribution and the redundancy allocations on
@@ -478,7 +483,7 @@ changes with the time since the member's test, so the chain follows it on
 short pieces of that time, each at constant rates chosen so that the
 member's chance of still being in its test, or its repair, is exact at the
 pieces' ends; the pieces are halved until a constant rate follows it within
-each to 1e-5. The test and repair must be over by the member's next test
+each. The test and repair must be over by the member's next test
 (but for a chance below 1e-12): one that can run longer is refused, and the
 simulation takes it.
 `mean_availability`, `mean_unavailability`, `system_failure_frequency`,
@@ -524,11 +529,13 @@ Over time, each group's chain is followed from every member up at 0 (by
 uniformization, or through the members' tests, after whose first periods it
 repeats its long run), or from the members' states, and each group is
 conditioned on within its module at each time, as in the long run. `point_availability`,
-`mission_availability`, `expected_failures`, `expected_events`,
-`expected_cost`, `point_capacity` and `mission_capacity` take the groups in,
-and settle into the long-run values. A member's own curve, and so its own
-events, are as without its group; the system's failures count each cause
-that takes it down, a shared one several members at once:
+`mission_availability`, `expected_failures`, `failure_frequency`,
+`expected_events`, `expected_cost`, `point_capacity` and `mission_capacity`
+take the groups in, and settle into the long-run values. A member's own
+events and downtime are those of a unit alone that fails at the member's
+whole rate (its life's, and in a `Shocks` group its shocks' as well), from
+its own state; the system's failures count each cause that takes it down, a
+shared one several members at once:
 
 ```python
 shared.point_availability(10.0)       # -> 0.98891   independent: 0.99632
@@ -629,6 +636,10 @@ state needs no age, only what the member is doing:
   from every member up at the earliest of those times and follows the causes
   to 0, each member put back up as it comes to be known up;
 - a member down (`alive=False`) is in a repair under way for `down_for`;
+- a member called on now that may not start (`start_probability`) is up,
+  as above, with that chance, and otherwise in a repair just begun. Each
+  member starts or fails to start on its own: the group's causes are of
+  failures in service, not of failures to start;
 - `state="stationary"` starts every member in the group's long run, whose
   values over time then repeat the long run's every period. A group's
   members are in their long run together or not at all.

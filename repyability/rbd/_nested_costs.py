@@ -228,7 +228,9 @@ def refusal_unvalued(rbd, runs: bool = False) -> Optional[str]:
                     "salvage of their own, and some of its draws do not "
                     "come from a stream (a model other than a surpyval "
                     "parametric one), so the ages of its units at the end "
-                    "cannot be simulated alone in the system's runs."
+                    "cannot be simulated alone in the system's runs: give "
+                    "surpyval parametric models, or a salvage for the "
+                    "nested node in the valuation's arguments."
                 )
         inner = refusal_unvalued(nested, runs)
         if inner is not None:

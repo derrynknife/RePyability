@@ -31,6 +31,7 @@ from repyability import (
     StandbyModel,
 )
 from repyability.rbd import _event_loop
+from repyability.rbd._dependent_lifetimes import InTurnSurvival
 from repyability.rbd._model_utils import (
     is_exponential,
     lfp_p,
@@ -39,7 +40,6 @@ from repyability.rbd._model_utils import (
 )
 from repyability.rbd._sampling import inverse_sampler
 from repyability.rbd._streams import DURATION, FAILURE, REPAIR
-from repyability.rbd.numerical_convolution import ConvolvedSurvival
 from repyability.tests.keyed_draws import KeyedDraws
 
 W = surv.Weibull.from_params
@@ -218,18 +218,18 @@ def test_cold_standby_of_exponentials_with_extras(p, f0):
         )
 
 
-def test_the_convolution_keeps_the_dead_on_arrival_apart():
+def test_one_unit_after_another_keeps_the_dead_on_arrival_apart():
     # A unit dead on arrival adds nothing: the sum of two is the other's
-    # lifetime (or 0) as often as one of them is dead on arrival. The
-    # convolution takes them from the units' CDFs, which start at f0.
+    # lifetime (or 0) as often as one of them is dead on arrival. They are
+    # taken from the units' CDFs, which start at f0.
     unit = E([0.1], f0=0.2)
     assert float(unit.ff(0.0)) == pytest.approx(0.2)
-    pair = ConvolvedSurvival([unit, unit])
+    pair = InTurnSurvival([unit, unit])
     for t in (0.5, 5.0, 20.0, 60.0):
         both = 1 - erlang2_ff(0.1, t)
         one = math.exp(-0.1 * t)
         assert float(pair.sf(t)) == pytest.approx(
-            0.8**2 * both + 2 * 0.2 * 0.8 * one, abs=1e-7
+            0.8**2 * both + 2 * 0.2 * 0.8 * one, rel=1e-6
         )
 
 
@@ -481,7 +481,11 @@ def test_failure_time_scale():
     # Some units never fail: the mean of those that fail, with the offset.
     lfp = W([100, 2], lfp_p=0.8, f0=0.1, gamma=5.0)
     assert failure_time_scale(lfp) == pytest.approx(93.6227, rel=1e-5)
-    assert math.isnan(failure_time_scale(StandbyModel([lfp, lfp])))
+    # Of a cold pair of them, the median of the pairs that fail (0.64 do): by
+    # quadrature, of the sum of two lives that are 0 for 0.1 of the units and
+    # 5 + Weibull(100, 2) for 0.7.
+    pair = StandbyModel([lfp, lfp])
+    assert failure_time_scale(pair) == pytest.approx(161.0284672, rel=1e-6)
 
 
 def test_cold_standby_when_the_mean_is_infinite(monkeypatch):

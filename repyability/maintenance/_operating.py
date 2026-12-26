@@ -74,17 +74,6 @@ _FAMILIES = (
 )
 
 
-def _number(value, name: str, strict: bool = False) -> float:
-    number = checks.number_or_nan(value)
-    low = number > 0.0 if strict else number >= 0.0
-    if not (math.isfinite(number) and low):
-        what = "more than 0" if strict else "at least 0"
-        raise ValueError(
-            f"{name} must be a finite number, {what}; got {value!r}."
-        )
-    return number
-
-
 # -- inputs ------------------------------------------------------------------
 
 
@@ -115,9 +104,9 @@ def _schedule(times, covariates, value_rates, model):
             f"covariates must give one row of finite covariates for each "
             f"of the {count} stretch(es) of times; got {covariates!r}."
         )
-    from repyability.rbd.regression_node import _fitted_width
+    from repyability.rbd.regression_node import covariate_count
 
-    fitted = _fitted_width(model)
+    fitted = covariate_count(model)
     if fitted is not None and Z.shape[1] != fitted:
         raise ValueError(
             f"The model was fitted with {fitted} covariate(s); each row of "
@@ -239,7 +228,7 @@ class _DownTime:
             self.fixed = 0.0
             return
         if checks.is_number(down_time):
-            self.fixed = _number(down_time, "down_time")
+            self.fixed = checks.finite(down_time, "down_time")
             return
         checks.no_distribution(down_time, "down_time")
         name = distribution_name(down_time)
@@ -255,7 +244,8 @@ class _DownTime:
         if never_fails(down_time) > 0.0:
             raise ValueError(
                 "Some of the down times never end (the down_time model has "
-                "p < 1), so the unit would end up down for good."
+                "p < 1), so the unit would end up down for good: give the "
+                "time that those that end take."
             )
         self._table(down_time)
 
@@ -652,11 +642,11 @@ class _Valuer:
         from repyability.rbd._common import _discount_rate
 
         self.model = model
-        self.horizon = _number(horizon, "horizon", strict=True)
-        self.cost = _number(failure_cost, "failure_cost")
+        self.horizon = checks.finite(horizon, "horizon", strict=True)
+        self.cost = checks.finite(failure_cost, "failure_cost")
         self.down = _DownTime(down_time)
         self.rate = _discount_rate(discount_rate)
-        self.age = _number(age, "age")
+        self.age = checks.finite(age, "age")
         tol = checks.number_or_nan(tolerance)
         if not (0.0 < tol <= 0.01):
             raise ValueError(
@@ -892,7 +882,7 @@ def best_switch_time(
         The relative agreement asked of each NPV's grid with its halving,
         by default 1e-4 (looser than ``operating_schedule_value``'s, as
         the search values the schedule some 50 times; the switch time
-        moves little within it). Give 1e-6 for the full precision.
+        moves little within it).
 
     Returns
     -------

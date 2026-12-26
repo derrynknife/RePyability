@@ -98,7 +98,8 @@ class MissionPhaseSummary(_ResultMapping):
         Each block set in the phase: ``{block: {"state": ...,
         "covariates": ...}}``, with ``"model"`` too where the phase
         gives the block a model (its saved form, which
-        ``serialisation.deserialise_model`` reads back).
+        ``serialisation.deserialise_model`` reads back) and
+        ``"demands"`` where it gives how many times it calls on it.
     takeovers : dict
         Each block on standby in the phase: the fraction of missions in
         which it was started in the phase (simulated).

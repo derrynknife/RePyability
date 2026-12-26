@@ -4,8 +4,8 @@ site's shuts allow (``_shutdowns._decide``):
 
 - **exact** (and **exact_long_cycle**): the shuts repeat in the part's
   clock, so the long-run average is the existing calendar policy's
-  (``_replacement``: relative value iteration over the cycle on a grid,
-  or ``_integration``'s quadrature) over the shuts laid on that clock.
+  (``_replacement``'s ages on a grid, or ``_integration``'s by
+  quadrature, priced by ``_rule_cost``) over the shuts laid on that clock.
 - **sampling**: the same long-run average estimated from sampled slices
   of a long cycle (``_replacement._sampled_policy``).
 - **averaged**: the renewal-reward formula with each kind of shut's
@@ -33,7 +33,14 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple, cast
 import numpy as np
 from scipy.optimize import minimize, minimize_scalar
 
-from repyability.maintenance._calendar import ANYTIME, Calendar, Opportunity
+from repyability.maintenance._calendar import (
+    ANYTIME,
+    NUMBERED,
+    Calendar,
+    Opportunity,
+)
+from repyability.maintenance._dead_on_arrival import dead_first
+from repyability.maintenance._opportunities import require_failure_price
 from repyability.maintenance._shutdowns import (
     SlowSolverWarning,
     _day_text,
@@ -47,14 +54,11 @@ from repyability.maintenance._shutdowns import (
 )
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+from repyability.utils.deprecation import NEXT_REMOVAL, refuses_from
 from repyability.utils.wrappers import outside_level
 
 #: How a planned replacement on any other day is named in results.
 ANY_DAY = "any other day"
-#: Separates a kind's name from the number of one of its shuts in a
-#: cycle, where a kind has several shuts a cycle (each laid as an
-#: opportunity of its own).
-_PART = "\x1f"
 #: Gauss-Legendre nodes a piece of the averaged formula's integrals.
 _NODES = 24
 #: The chance of a part outliving the end of the averaged formula's
@@ -262,8 +266,8 @@ class ShutdownPolicy(_ResultMapping):
     solver : str
         ``"closed form"``, ``"quadrature"``, ``"grid"`` or ``"sampling"``.
     failure_timing : str or None
-        ``"half_step"`` or ``"exact"`` where a solver times failures;
-        None for the closed form.
+        ``"half_step"`` or ``"exact"``, where a solver found the ages (on
+        a grid, or by quadrature); None for the closed form.
     rule : ReplacementRule
         The rule, in words and as data.
     replacements_by_kind : dict
@@ -612,7 +616,7 @@ def _base(name: Optional[str]) -> Optional[str]:
         return None
     if name == ANYTIME:
         return ANY_DAY
-    return name.split(_PART)[0]
+    return name.split(NUMBERED)[0]
 
 
 # ------------------------------------------------------------- the routes
@@ -626,7 +630,9 @@ def _expanded(layout: _Layout, patterns) -> Calendar:
         pattern = patterns[kind.name]
         offsets = pattern.offsets
         for i, offset in enumerate(offsets):
-            name = kind.name if len(offsets) == 1 else f"{kind.name}{_PART}{i}"
+            name = (
+                kind.name if len(offsets) == 1 else f"{kind.name}{NUMBERED}{i}"
+            )
             opportunities.append(
                 Opportunity._at_price(
                     name, kind.price, period=pattern.period, offset=offset
@@ -662,8 +668,8 @@ def _exact(layout: _Layout, decision: _Decision, mc_samples, seed):
         except NotImplementedError as error:
             raise ValueError(
                 f"failure_timing='exact' is refused here ({error}): use "
-                "failure_timing='half_step' (the default), which gives the "
-                "same to about 1e-7."
+                "failure_timing='half_step' (the default), whose ages cost "
+                "all but the same."
             ) from None
     step = R._resolve_step(None, calendar, part)
     ages = R._Ages(part, step, None)
@@ -724,7 +730,8 @@ def _warn_slow(decision: _Decision) -> None:
             "failure_timing='exact' works this out by quadrature, which "
             "takes "
             f"{_seconds_text(decision.seconds)}; failure_timing='half_step' "
-            "(the default) gives the same to about 1e-7, faster.",
+            "(the default) finds ages that cost all but the same, "
+            "faster.",
             SlowSolverWarning,
             stacklevel=outside_level(),
         )
@@ -738,7 +745,7 @@ def _inner_thresholds(inner, names_order) -> Dict[str, Tuple[float, float]]:
     if inner.step is None:
         thresholds, kinds = table.thresholds, table.kinds
         for t, k in zip(thresholds, kinds):
-            found.setdefault(table.names[k].split(_PART)[0], []).append(
+            found.setdefault(table.names[k].split(NUMBERED)[0], []).append(
                 float(t)
             )
     else:
@@ -846,15 +853,18 @@ class _Averaged:
     """
 
     def __init__(self, part, kinds, any_day, failure):
-        from repyability.maintenance._replacement import (
+        from repyability.maintenance._life import (
             _age_where,
             _mean,
             _survival,
+            never_failing,
         )
 
+        self.dead_first = dead_first(part.reliability)
         self.sf = _survival(part)
         self.mean = _mean(part, self.sf)
         self.far = _age_where(self.sf, _TAIL, self.mean)
+        self.never_fails = never_failing(self.sf, self.mean) > 0.0
         self.kinds = kinds  # [(name, price, lengths, counts)]
         self.any_day = any_day
         self.failure = float(failure)
@@ -877,7 +887,8 @@ class _Averaged:
 
     def evaluate(self, a, a0):
         """The cycle's mean length, the chance each kind replaces, of any
-        other day, and of a failure."""
+        other day, and its failures: of the part, and of those dead on
+        arrival before it."""
         a = np.asarray(a, float)
         end = self.far
         if a0 is not None and math.isfinite(a0):
@@ -929,9 +940,10 @@ class _Averaged:
                     rest *= float(self._survive(k, tail - a[k])[0])
             anyday = held * rest
         planned = sum(by_kind) + anyday
-        if not math.isfinite(end) or end >= self.far:
-            length += 0.0
-        return length, np.array(by_kind), anyday, max(0.0, 1.0 - planned)
+        if self.never_fails and end >= self.far:
+            length = math.inf  # one that never fails is kept for good
+        failed = max(0.0, 1.0 - planned) + self.dead_first
+        return length, np.array(by_kind), anyday, failed
 
     def rate(self, a, a0) -> float:
         length, by_kind, anyday, failed = self.evaluate(a, a0)
@@ -1030,12 +1042,7 @@ def _averaged_model(layout: _Layout) -> _Averaged:
         kinds.append(
             (kind.name, kind.price, np.asarray(lengths), np.asarray(counts))
         )
-    part._require_costs() if False else None
-    if not hasattr(part, "cu"):
-        raise ValueError(
-            "A failure costs the part's own unplanned_cost, which this part "
-            "has none of: give it one (NonRepairable(..., unplanned_cost=))."
-        )
+    require_failure_price(part)
     return _Averaged(part, kinds, layout.site.any_day, part.cu)
 
 
@@ -1097,7 +1104,7 @@ class _FixedTable:
     def at(self, index):
         index = np.asarray(index, np.int64)
         inside = (index >= 0) & (index < self.first.size)
-        first = np.full(index.shape, -1, np.int64)
+        first = np.full(index.shape, -1.0)
         kinds = np.full(index.shape, -1, np.int64)
         first[inside] = self.first[index[inside]]
         kinds[inside] = self.kinds[index[inside]]
@@ -1111,50 +1118,50 @@ class _FixedTable:
         return out
 
 
+def _rule_on_grid(grid, rule: Dict[str, float], n: int):
+    """A fixed rule on a grid's first ``n`` steps: the first age index
+    each replaces from (-1: none does) and the kind, which is the one that
+    replaces from the youngest age (the cheapest of them)."""
+    step = grid.step
+    first = np.full(n, -1.0)
+    kinds = np.full(n, -1, np.int64)
+    options = [
+        (rule[o.name], o.cost, k, grid._dates(o, -step, (n + 1) * step))
+        for k, o in enumerate(grid.calendar.opportunities)
+        if o.name in rule
+    ]
+    if grid.anytime is not None and ANYTIME in rule:
+        every = np.arange(n) * step
+        options.append(
+            (rule[ANYTIME], grid.anytime, len(grid.names) - 1, every)
+        )
+    # The one that takes the youngest last, over the others.
+    for age, _, k, times in sorted(options, key=lambda o: o[:2])[::-1]:
+        if math.isfinite(age):
+            index = np.rint(times / step).astype(np.int64)
+            index = index[(index >= 0) & (index < n)]
+            first[index] = age / step
+            kinds[index] = k
+    return first, kinds
+
+
 def _dated_grid_policy(layout: _Layout, rule: Dict[str, float], end: float):
     """A grid ``CalendarPolicy`` of a fixed rule over the real shuts to
     model time ``end`` (for a cost's spread, and diagrams)."""
     from repyability.maintenance import _replacement as R
+    from repyability.maintenance._horizon import site_step
 
     part = layout.part
     sf = R._survival(part)
     mean = R._mean(part, sf)
-    step = mean / R.STEPS_PER_LIFE
+    step = site_step(layout, mean)
     calendar = _dated_calendar(layout, end)
     failure, anytime = calendar._prices(part)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         grid = R._Grid(calendar, anytime, step)
     n = int(math.ceil(end / step)) + 1
-    costs, first = R._rule_prices(
-        grid, {k: v for k, v in rule.items() if math.isfinite(v)}, 0, n
-    )
-    _, kinds = grid.prices(0, n)
-    names = grid.names
-    # The kind replacing at each step is the rule's (the youngest age).
-    kind_index = np.full(n, -1, np.int64)
-    for k, name in enumerate(names):
-        if name not in rule or not math.isfinite(rule[name]):
-            continue
-    index = {name: k for k, name in enumerate(names)}
-    low, high = -0.5 * step, (n - 0.5) * step
-    best = np.full(n, math.inf)
-    for o in calendar.opportunities:
-        if o.name not in rule or not math.isfinite(rule[o.name]):
-            continue
-        at = np.rint(o.times(low - step, high + step) / step).astype(np.int64)
-        at = at[(at >= 0) & (at < n)]
-        better = rule[o.name] < best[at]
-        best[at[better]] = rule[o.name]
-        kind_index[at[better]] = index[o.name]
-    if (
-        ANYTIME in rule
-        and math.isfinite(rule[ANYTIME])
-        and anytime is not None
-    ):
-        free = rule[ANYTIME] < best
-        kind_index[free] = index[ANYTIME]
-    first = np.where(kind_index >= 0, first, -1)
+    first, kinds = _rule_on_grid(grid, rule, n)
     ages = R._Ages(part, step, None)
     policy = R.CalendarPolicy(
         cost_rate=math.nan,
@@ -1171,7 +1178,7 @@ def _dated_grid_policy(layout: _Layout, rule: Dict[str, float], end: float):
         life=R._saved_life(part),
     )
     return policy._bind(
-        _FixedTable(first, kind_index), names, grid, ages.size * step
+        _FixedTable(first, kinds), grid.names, grid, ages.size * step
     )
 
 
@@ -1220,11 +1227,7 @@ def find_policy(
 ) -> ShutdownPolicy:
     """The work of ``NonRepairable.optimal_opportunity_policy`` with a site
     (see there)."""
-    if not hasattr(part, "cu"):
-        raise ValueError(
-            "A failure costs the part's own unplanned_cost, which this part "
-            "has none of: give it one (NonRepairable(..., unplanned_cost=))."
-        )
+    require_failure_price(part)
     layout = _Layout(
         part, site, plan=plan, now=now, readings=readings, unit=unit
     )
@@ -1473,7 +1476,7 @@ def _rule_cost(layout, decision, rule, name, settings) -> RuleCost:
                 model_rate(layout, decision.discount),
             )
     else:
-        rate, se, rates, eac = _grid_rule_rate(
+        rate, se, rates, eac = _cycle_rule_rate(
             layout, decision, rule, settings
         )
         solver, timing = decision.solver, decision.failure_timing
@@ -1512,139 +1515,66 @@ def _rule_cost(layout, decision, rule, name, settings) -> RuleCost:
     )
 
 
-def _grid_rule_rate(layout, decision, rule, settings):
-    """A fixed rule's long-run rate on the exact routes: relative value
-    iteration with the decisions fixed over the cycle (quadrature with
-    them fixed for ``failure_timing="exact"``), or sampled windows; with
-    a discount, also its equivalent annual cost a unit of the part's
-    clock (discounted value iteration with the decisions fixed; None
-    without)."""
+def _cycle_rule_rate(layout, decision, rule, settings):
+    """A fixed rule's long-run rate where the shuts repeat, exactly over
+    the cycle, or over sampled windows of it; with a discount, also its
+    equivalent annual cost a unit of the part's clock (None without)."""
     from repyability.maintenance import _replacement as R
+    from repyability.maintenance._rule_cost import (
+        discounted_cost,
+        long_run_cost,
+    )
 
-    rate = model_rate(layout, decision.discount)
     part = layout.part
     calendar = _expanded(layout, decision.patterns)
     failure, anytime = calendar._prices(part)
-    expanded = {}
-    for o in calendar.opportunities:
-        base = _base(o.name)
-        if base in rule:
-            expanded[o.name] = rule[base]
+    ages = {
+        o.name: rule[_base(o.name)]
+        for o in calendar.opportunities
+        if _base(o.name) in rule
+    }
     if ANY_DAY in rule:
-        expanded[ANYTIME] = rule[ANY_DAY]
-    expanded = {k: v for k, v in expanded.items() if math.isfinite(v)}
-    if decision.failure_timing == "exact":
-        from repyability.maintenance._integration import integrated_policy
-
-        inner = integrated_policy(
-            part,
-            calendar,
-            failure,
-            life=None,
-            fixed=expanded,
-            discount_rate=rate,
-        )
-        return (
-            inner.cost_rate,
-            None,
-            _merged(inner.replacement_rates),
-            float(cast(float, inner.eac)) if rate > 0.0 else None,
-        )
-    step = R._resolve_step(None, calendar, part)
-    ages = R._Ages(part, step, None)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        grid = R._Grid(calendar, anytime, step)
+        ages[ANYTIME] = rule[ANY_DAY]
+    names = [o.name for o in calendar.opportunities] + [ANYTIME]
     if decision.route == "sampling":
-        return (
-            *_sampled_rule_rate(grid, ages, failure, expanded, settings),
-            None,
-        )
-    cycle_steps = cast(int, grid.cycle)
-    costs, first = R._rule_prices(grid, expanded, 0, cycle_steps)
-    cycle = R._relative_values(costs, ages, failure, fixed=first)
-    replaced, failures = R._stationary(first, ages)
-    _, kinds = grid.prices(0, cycle_steps)
-    # The kind replacing at each step is the rule's.
-    kinds = _rule_kinds(grid, expanded, cycle_steps)
-    rates, _ = R._summary(
-        grid.names,
-        anytime,
-        kinds,
-        costs,
-        replaced,
-        failures,
-        failure,
-        cycle_steps * step,
-    )
+        return _sampled_rule_rate(part, calendar, ages, settings)
+    cycle, _ = calendar._cycle(None)
+    given = R.given_rule(calendar, anytime, ages, 0.0, cycle)
+    found = long_run_cost(part, given, failure, cycle)
+    rates, _ = R._by_kind(names, anytime, found)
     eac = None
+    rate = model_rate(layout, decision.discount)
     if rate > 0.0:
-        values = R._discounted_values(costs, ages, failure, rate, fixed=first)
-        eac = rate * float(values.values[0])
-    return cycle.rate, None, _merged(rates), eac
+        eac = rate * discounted_cost(part, given, failure, cycle, rate)
+    return found.cost, None, _merged(rates), eac
 
 
-def _rule_kinds(grid, rule, n):
-    """The kind (index in the grid's names) a fixed rule replaces with at
-    each step: the youngest age, the cheapest at a tie."""
-    step = grid.step
-    kinds = np.full(n, -1, np.int64)
-    best = np.full(n, math.inf)
-    price = np.full(n, math.inf)
-    index = {name: k for k, name in enumerate(grid.names)}
-    if ANYTIME in rule and grid.anytime is not None:
-        best[:] = rule[ANYTIME]
-        price[:] = grid.anytime
-        kinds[:] = index[ANYTIME]
-    for o in grid.calendar.opportunities:
-        if o.name not in rule:
-            continue
-        at = np.rint(
-            grid._dates(o, -1.5 * step, (n + 0.5) * step) / step
-        ).astype(np.int64)
-        at = at[(at >= 0) & (at < n)]
-        age = rule[o.name]
-        better = (age < best[at]) | ((age == best[at]) & (o.cost < price[at]))
-        chosen = at[better]
-        best[chosen], price[chosen], kinds[chosen] = age, o.cost, index[o.name]
-    return kinds
-
-
-def _sampled_rule_rate(grid, ages, failure, rule, settings):
+def _sampled_rule_rate(part, calendar, ages, settings):
     """A fixed rule's rate over a long cycle, sampled as the policy's is:
-    windows from uniformly sampled times, each solved with the decisions
-    fixed, the rate differenced over each."""
+    what it costs over windows from uniformly sampled times, a new part run
+    in before each."""
     from repyability.maintenance import _replacement as R
+    from repyability.maintenance._rule_cost import over_a_window
 
+    failure, anytime = calendar._prices(part)
     samples = int(settings.get("mc_samples") or 64)
     rng = np.random.default_rng(checks.seed(settings.get("seed")))
-    settle = R._settle(grid, ages)
-    span = int(
-        math.ceil(
-            max([o.period for o in grid.calendar.opportunities] + [ages.mean])
-            / grid.step
-        )
-    )
-    cycle = grid.cycle if grid.cycle is not None else 2**62
+    longest = max(o.period for o in calendar.opportunities)
+    settle = R.SETTLE_GAPS * longest + R.SETTLE_SPANS * R._span(part)
+    span = max(longest, R._mean(part, R._survival(part)))
+    cycle, _ = calendar._cycle(None)
     values = np.empty(samples)
     for i in range(samples):
-        start = int(rng.integers(0, cycle)) - settle
-        n = settle + span + settle
-        costs, first = R._rule_prices(grid, rule, start, n)
-        record = np.empty(n)
-        R._sweep(
-            np.zeros(ages.size + 1),
-            costs,
-            ages.p,
-            failure,
-            fixed=first,
-            record=record,
-        )
-        values[i] = R._differenced(record, settle, settle + span, grid.step)
+        start = float(rng.uniform(0.0, cycle))
+        end = start + settle + span
+        given = R.given_rule(calendar, anytime, ages, start, end)
+        window = over_a_window(part, given, failure, settle, settle + span)
+        values[i] = window.cost / span
     return (
         float(values.mean()),
         float(values.std(ddof=1) / math.sqrt(samples)),
         {},
+        None,
     )
 
 
@@ -1666,11 +1596,7 @@ def price_rule(
     dated_until=None,
 ) -> RuleCost:
     """The work of ``NonRepairable.opportunity_policy_cost`` with a site."""
-    if not hasattr(part, "cu"):
-        raise ValueError(
-            "A failure costs the part's own unplanned_cost, which this part "
-            "has none of: give it one (NonRepairable(..., unplanned_cost=))."
-        )
+    require_failure_price(part)
     layout = _Layout(
         part, site, plan=plan, now=now, readings=readings, unit=unit
     )
@@ -1860,8 +1786,8 @@ def next_on_dates(
     """The work of ``NonRepairable.optimal_next_replacement`` with a site:
     the next two shuts of each kind on the real dates, valued at the
     policy's figure beyond them (UC-12 on real dates)."""
-    from repyability.maintenance._next import _beyond, optimal_next_replacement
-    from repyability.rbd._model_utils import model_mean
+    from repyability.maintenance._next import _FAR, optimal_next_replacement
+    from repyability.maintenance._options import last_failure
 
     if policy is None:
         policy = find_policy(
@@ -1893,17 +1819,7 @@ def next_on_dates(
         )
     age = quantity(age, layout.unit, "age")
     rate, discount_rate, valued_by = _baseline_rate(policy)
-    mean = model_mean(part.reliability)
-    held = float(np.ravel(part.reliability_function(age))[0])
-    if not held > 0.0:
-        raise ValueError(
-            f"The life gives no chance of a unit working at age {age:g}."
-        )
-
-    def lasting(u):
-        return float(np.ravel(part.reliability_function(age + u))[0]) / held
-
-    reach = _beyond(lasting, mean)
+    reach = last_failure(part, _FAR, age)
     outages = []
     names = []
     now_price = site.any_day
@@ -1922,21 +1838,15 @@ def next_on_dates(
     order = sorted(range(len(outages)), key=lambda i: outages[i][0])
     outages = [outages[i] for i in order]
     names = [names[i] for i in order]
-    from scipy.integrate import IntegrationWarning
-
-    with warnings.catch_warnings():
-        # The run to failure's served time is an integral to infinity,
-        # which quad flags on a long life (km) though its value holds.
-        warnings.simplefilter("ignore", IntegrationWarning)
-        found = optimal_next_replacement(
-            part,
-            age,
-            now_cost=now_price,
-            scheduled_outages=outages,
-            planned=site.any_day,
-            rate=rate,
-            discount_rate=discount_rate,
-        )
+    found = optimal_next_replacement(
+        part,
+        age,
+        now_cost=now_price,
+        scheduled_outages=outages,
+        planned=site.any_day,
+        rate=rate,
+        discount_rate=discount_rate,
+    )
     options = []
     shut_index = 0
     for choice in found.choices:
@@ -2104,10 +2014,55 @@ def on_dates(
         else:
             window = model(window)
         end = window
-    if age == 0.0:
+    if np.ndim(age) == 0 and age == 0.0:
         age = calendar.age
     grid = calendar._calendar_policy(end + (calendar.step or 0.0) * 2)
     return grid, window, age
+
+
+def on_a_forecast(calendar, usage, seconds, ends, age: float):
+    """The policy given to a forecast on ``usage``, and the part's age, as
+    the counts by window take them: a ``ShutdownPolicy`` on its own grid,
+    where its clock is the forecast's (``seconds`` since the forecast's
+    start, ``ends`` on the part's clock), and its part's age where none is
+    given. Anything else passes through."""
+    if not isinstance(calendar, ShutdownPolicy):
+        return calendar, age
+    layout = calendar._layout
+    if layout.now is not None:
+        start = usage._origin + timedelta(seconds=usage._start_s)
+        moments = [
+            layout.clock.wall(
+                usage._clock.local_naive(start + timedelta(seconds=float(s)))
+            )
+            for s in np.append(0.0, seconds)
+        ]
+        apart = np.abs(layout.model_at(moments) - np.append(0.0, ends))
+        if apart.max() > 1e-6 * max(1.0, float(ends[-1])):
+            refuses_from(
+                f"The policy's stops are timed from {layout.now}, on "
+                + ("its plan" if layout.plan is not None else "calendar time")
+                + f", and the forecast's from {usage.start:%Y-%m-%d} on its "
+                "own, so they are taken as if timed as it is, off their "
+                "dates.",
+                "work the policy out with now= the forecast's start and "
+                "plan= its duty plan (optimal_opportunity_policy), or "
+                "forecast from the policy's day on its plan.",
+                NEXT_REMOVAL,
+            )
+    grid, _, age = on_dates(
+        calendar,
+        None,
+        [float(ends[-1])],
+        None,
+        age,
+        site=None,
+        plan=None,
+        now=None,
+        readings=None,
+        many=True,
+    )
+    return grid, age
 
 
 _ONE_DAY = timedelta(days=1)

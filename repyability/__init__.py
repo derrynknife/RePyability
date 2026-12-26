@@ -11,8 +11,9 @@ exactly or numerically where it can be, and simulated on request:
   and the unavailability to its own precision), failures and costs,
   maintenance, inspections, spares, repair crews, and simulated histories.
 - ``FaultTree``, ``Network``, ``PhasedMission`` and ``EventTree``: the other
-  ways to draw a system; ``StandbyModel``, ``LoadSharingModel``,
-  ``RepeatedNode`` and ``CCFGroup`` the dependencies within one.
+  ways to draw a system, and ``MarkovModel`` a system given by its states;
+  ``StandbyModel``, ``LoadSharingModel``, ``RepeatedNode``, ``CCFGroup``,
+  ``FunctionalDependency`` and ``Cascade`` the dependencies within one.
 - ``stress_strength`` and ``stress_strength_over_time``: the chance a
   strength exceeds a stress (interference), exact or numerical.
 
@@ -40,6 +41,7 @@ from repyability.maintenance import (
     CalendarReplacement,
     ConditionPolicy,
     CostDistribution,
+    CountDistribution,
     DatedChoice,
     DatedReplacement,
     DelayEffect,
@@ -48,6 +50,7 @@ from repyability.maintenance import (
     FailureLimitPolicy,
     ImperfectRepair,
     Inspection,
+    InspectionRounds,
     LayeredVisits,
     MaintenancePolicy,
     NextReplacement,
@@ -80,10 +83,13 @@ from repyability.maintenance import (
     SlackEffect,
     SlowSolverWarning,
     SwitchTime,
+    TotalCostDistribution,
+    TotalWindowCosts,
     UnitDecision,
     UnitPlan,
     Upgrade,
     WindowCosts,
+    WindowCounts,
     best_switch_time,
     failure_finding,
     failure_finding_window,
@@ -95,7 +101,9 @@ from repyability.maintenance import (
     optimal_on_condition_interval,
     run_to_failure,
     scheduled_replacement,
+    total_cost_by_window,
 )
+from repyability.markov_model import MarkovModel
 from repyability.network import Network
 from repyability.non_repairable import NonRepairable
 from repyability.rbd._bayesian_life import PosteriorPredictive
@@ -107,7 +115,9 @@ from repyability.rbd._mission_results import (
 )
 from repyability.rbd._mission_settings import BlockSetting, MissionPhase
 from repyability.rbd._model_utils import model_parameters
+from repyability.rbd._processes import process_spec
 from repyability.rbd._streams import seed_entropy
+from repyability.rbd._value_now import PlanEvent
 from repyability.rbd.campaign import Campaign, Leg
 from repyability.rbd.ccf import (
     MGL,
@@ -119,6 +129,9 @@ from repyability.rbd.ccf import (
 from repyability.rbd.chunks import SimulationChunk
 from repyability.rbd.contracts import AvailabilityContract
 from repyability.rbd.degrading_node import DegradingNode
+from repyability.rbd.demand import DemandSchedule
+from repyability.rbd.dependencies import Cascade, FunctionalDependency
+from repyability.rbd.engines import warm_up
 from repyability.rbd.helper_classes import (
     PerfectReliability,
     PerfectUnreliability,
@@ -129,17 +142,22 @@ from repyability.rbd.markov_node import MarkovComponent
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 from repyability.rbd.phased_mission import PhasedMission
+from repyability.rbd.programme import MissionProgramme, ProgrammeTask
 from repyability.rbd.rbd import RBD
 from repyability.rbd.redundancy_allocation import ComponentOption
-from repyability.rbd.regression_node import RegressionNode
+from repyability.rbd.regression_node import RegressionNode, covariate_count
 from repyability.rbd.repairable_rbd import RepairableRBD
 from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
+    ActionValue,
+    ArchitecturalConstraints,
     AvailabilityAllocation,
+    AvailabilityKinds,
     AvailabilityResult,
     CampaignCompletion,
     CampaignFailures,
+    CampaignMissions,
     CampaignState,
     CampaignStates,
     CapacityDistribution,
@@ -153,20 +171,27 @@ from repyability.rbd.results import (
     CrewJob,
     CrewStates,
     Criticalities,
+    Delivery,
     DowntimeDesign,
     DowntimeRiskResult,
     EventsByWindow,
+    ExceedanceFrequencies,
+    ExpectedConsequence,
     ExpectedCost,
     ExpectedEvents,
     ExpectedNPV,
+    ExpectedVisits,
     FailureCriticalityIndex,
     FailureForecast,
     FirstFailureBounds,
     ImportanceTable,
+    ItemAvailability,
     Lever,
     MaintenanceEffect,
     MaintenancePlan,
+    MarkovCost,
     ModelParameters,
+    NextActions,
     NodeActionRates,
     NPVComparison,
     NPVDistribution,
@@ -176,9 +201,15 @@ from repyability.rbd.results import (
     PlanRobustness,
     PlanVsActual,
     PrimeImplicant,
+    ProgrammeResult,
+    ProgrammeSpares,
+    ProgrammeStock,
+    RankedCutSet,
     RateBreakdown,
     RedundancyAllocation,
+    ReliabilityAllocation,
     ReliabilityRedundancyAllocation,
+    RepairLevels,
     ReplacementCycle,
     RestorationCriticalityIndex,
     SafetyFunctionResult,
@@ -201,17 +232,22 @@ from repyability.rbd.results import (
     TotalCostAllocation,
     UncertaintyImportance,
     UncertaintyResult,
+    UpAndDownTimes,
     UpDownImportance,
+    ValueChange,
+    ValueNow,
 )
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
 from repyability.rbd.safety_function import (
     SafetyChannel,
     SafetyFunction,
+    architectural_sil,
     sil_band,
 )
 from repyability.rbd.shards import run_shard
 from repyability.rbd.shocks import shock_nodes
 from repyability.rbd.standby_node import StandbyModel
+from repyability.rbd.uncertainty import error_factor
 from repyability.repairable import (
     Repairable,
     minimal_repair_time_to_nth_failure,
@@ -241,8 +277,14 @@ __all__ = [
     "Leg",
     "CampaignState",
     "CampaignCompletion",
+    "CampaignMissions",
     "CampaignFailures",
     "CampaignStates",
+    "MissionProgramme",
+    "ProgrammeTask",
+    "ProgrammeSpares",
+    "ProgrammeStock",
+    "ProgrammeResult",
     "Network",
     # Component models
     "NonRepairable",
@@ -252,6 +294,9 @@ __all__ = [
     "DegradingNode",
     "LoadSharingModel",
     "MarkovComponent",
+    "MarkovModel",
+    "ExpectedVisits",
+    "MarkovCost",
     "RepeatedNode",
     "RepeatedStandbyNode",
     # Helpers
@@ -267,7 +312,10 @@ __all__ = [
     "CCFGroup",
     "Shocks",
     "shock_nodes",
+    "FunctionalDependency",
+    "Cascade",
     "minimal_repair_time_to_nth_failure",
+    "error_factor",
     "ComponentOption",
     # Stress-strength interference
     "stress_strength",
@@ -286,6 +334,8 @@ __all__ = [
     "AnalysisRoutes",
     "AvailabilityResult",
     "CapacityDistribution",
+    "Delivery",
+    "DemandSchedule",
     "ConditionalRun",
     "ConfidenceInterval",
     "ControlVariate",
@@ -303,7 +353,15 @@ __all__ = [
     "AvailabilityContract",
     "ValueSchedule",
     "MaintenanceEffect",
+    "AvailabilityKinds",
+    "ItemAvailability",
+    "UpAndDownTimes",
     "PlanVsActual",
+    "PlanEvent",
+    "ValueNow",
+    "ValueChange",
+    "NextActions",
+    "ActionValue",
     "EventsByWindow",
     "CostByWindow",
     "StructureSummary",
@@ -316,6 +374,7 @@ __all__ = [
     "ConditionalProbabilities",
     "ImportanceTable",
     "PrimeImplicant",
+    "RankedCutSet",
     "ModelParameters",
     "Lever",
     "TornadoResult",
@@ -340,6 +399,7 @@ __all__ = [
     "ConditionPolicy",
     "ImperfectRepair",
     "Inspection",
+    "InspectionRounds",
     "OnRule",
     "UnitPlan",
     "Prices",
@@ -359,6 +419,11 @@ __all__ = [
     "RenewalForecast",
     "CostDistribution",
     "WindowCosts",
+    "CountDistribution",
+    "WindowCounts",
+    "TotalCostDistribution",
+    "TotalWindowCosts",
+    "total_cost_by_window",
     "LayeredVisits",
     "RatioChoice",
     "optimal_layered_visits",
@@ -398,24 +463,33 @@ __all__ = [
     "SequenceProbabilities",
     "SequenceFrequencies",
     "OutcomeFrequencies",
+    "ExpectedConsequence",
+    "ExceedanceFrequencies",
     "SafetyChannel",
     "SafetyFunction",
     "SafetyFunctionResult",
     "SILBand",
     "SimplifiedSafetyFormulas",
+    "ArchitecturalConstraints",
     "sil_band",
+    "architectural_sil",
     "AvailabilityAllocation",
+    "ReliabilityAllocation",
     "SparesDemand",
     "SimulatedSparesStock",
     "SparesAllocation",
+    "RepairLevels",
     "SparesStock",
     "TimelineSimulation",
     "SimulationChunk",
     "run_shard",
+    "warm_up",
     "value_plan",
     "npv_schema",
     "seed_entropy",
     "model_parameters",
+    "covariate_count",
+    "process_spec",
 ]
 
 

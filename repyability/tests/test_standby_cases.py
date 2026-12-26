@@ -4,9 +4,9 @@ more operating, and spares that may fail to switch in or to start, with
 any dormancy.
 
 Exponential units are exact (a Markov chain), checked against closed
-forms; the numerical methods that now take spares that may fail to start
-are checked against the chain on exponential units and against
-simulation on others; and the draws are checked to be reproducible."""
+forms; the numerical methods are checked against the chain on exponential
+units and against simulation on others; and the draws are checked to be
+reproducible."""
 
 import numpy as np
 import pytest
@@ -15,10 +15,8 @@ from scipy.stats import gamma
 
 from repyability import NonRepairableRBD, RepairableRBD, StandbyModel
 from repyability.rbd._dependent_lifetimes import (
-    ColdPairSurvival,
-    MayNotStart,
-    RenewalStandbySurvival,
-    WarmStandbySurvival,
+    ColdStandbySurvival,
+    InTurnSurvival,
     served_probabilities,
 )
 from repyability.rbd._markov_standby import (
@@ -27,7 +25,7 @@ from repyability.rbd._markov_standby import (
     TooManyStates,
 )
 from repyability.rbd._sampling import row_sampler
-from repyability.rbd.numerical_convolution import ConvolvedSurvival
+from repyability.rbd._two_way_tables import ColdPairSurvival
 from repyability.rbd.routes import model_route
 from repyability.rbd.serialisation import deserialise_model, serialise_model
 
@@ -141,10 +139,8 @@ def test_two_operating_with_a_spare_that_may_not_start():
 
 
 def test_a_tiny_dormancy_is_exact_and_near_cold():
-    # The hypoexponential stage rates are all but equal: surpyval's
-    # Hypoexponential takes them from 0.29 (before, it refused, and the
-    # chain took them), and either way the answer is exact and all but
-    # cold.
+    # The rates of its stages are all but equal, which a closed form in
+    # their differences could not take: the chain does.
     nearly = StandbyModel([UNIT] * 3, k=2, dormancy_factor=1e-12)
     assert model_route(nearly)[0] == "exact"
     cold = StandbyModel([UNIT] * 3, k=2)
@@ -179,44 +175,37 @@ def test_a_chain_too_large_is_simulated_saying_why():
 # -- the numerical methods against the chain -------------------------------
 
 
-def test_the_warm_recursion_takes_switching_and_starts():
+@pytest.mark.parametrize("dormancy", [0.0, 0.4, 1.0])
+def test_units_in_turn_that_may_not_switch_or_start(dormancy):
     units = [E([0.01]), E([0.02]), E([0.015])]
-    warm = WarmStandbySurvival(
-        units, 0.4, switching=[0.9, 0.8], starting=[0.7, 0.95]
-    )
+    turn = InTurnSurvival(units, [0.9, 0.8], [0.7, 0.95], dormancy=dormancy)
     chain = MarkovStandbySurvival(
-        [0.01, 0.02, 0.015], 1, 0.4, [0.9, 0.8], [0.7, 0.95]
+        [0.01, 0.02, 0.015], 1, dormancy, [0.9, 0.8], [0.7, 0.95]
     )
-    np.testing.assert_allclose(warm.sf(T), chain.sf(T), atol=2e-5)
-    np.testing.assert_allclose(warm.ff(T), chain.ff(T), atol=2e-5)
+    np.testing.assert_allclose(turn.sf(T), chain.sf(T), rtol=1e-5)
+    np.testing.assert_allclose(turn.ff(T), chain.ff(T), rtol=1e-5)
+    assert turn.mean() == pytest.approx(chain.mean(), rel=1e-6)
 
 
-def test_the_convolution_takes_spares_that_may_not_start():
-    units = [E([0.01]), MayNotStart(E([0.02]), 0.7), MayNotStart(UNIT, 0.5)]
-    conv = ConvolvedSurvival(units, switching_probability=[0.9, 0.8])
-    chain = MarkovStandbySurvival(
-        [0.01, 0.02, 0.01], 1, 0.0, [0.9, 0.8], [0.7, 0.5]
-    )
-    np.testing.assert_allclose(conv.sf(T), chain.sf(T), atol=1e-6)
-
-
-def test_the_renewal_counts_take_spares_that_may_not_start():
-    renewal = RenewalStandbySurvival(
-        UNIT, 5, 2, [0.9, 1.0, 0.8], start_probs=[0.6, 0.9, 0.7]
+def test_places_whose_spares_may_not_switch_or_start():
+    places = ColdStandbySurvival(
+        [UNIT] * 5, 2, [0.9, 1.0, 0.8], [0.6, 0.9, 0.7]
     )
     chain = MarkovStandbySurvival(
         [RATE] * 5, 2, 0.0, [0.9, 1.0, 0.8], [0.6, 0.9, 0.7]
     )
-    np.testing.assert_allclose(renewal.sf(T), chain.sf(T), atol=1e-6)
+    np.testing.assert_allclose(places.sf(T), chain.sf(T), rtol=1e-5)
+    np.testing.assert_allclose(places.ff(T), chain.ff(T), rtol=1e-5)
+    assert places.mean() == pytest.approx(chain.mean(), rel=1e-6)
 
 
-def test_the_pair_recursion_takes_spares_that_may_not_start():
-    units = [E([0.01]), E([0.02]), MayNotStart(E([0.015]), 0.6), UNIT]
-    pair = ColdPairSurvival(units, [0.9, 0.95])
-    chain = MarkovStandbySurvival(
-        [0.01, 0.02, 0.015, 0.01], 2, 0.0, [0.9, 0.95], [0.6, 1.0]
-    )
-    np.testing.assert_allclose(pair.sf(T), chain.sf(T), atol=1e-3)
+def test_a_pair_whose_spares_differ_and_may_not_switch_or_start():
+    rates = [0.01, 0.02, 0.015, 0.01]
+    pair = ColdPairSurvival([E([r]) for r in rates], [0.9, 0.95], [0.6, 1.0])
+    chain = MarkovStandbySurvival(rates, 2, 0.0, [0.9, 0.95], [0.6, 1.0])
+    np.testing.assert_allclose(pair.sf(T), chain.sf(T), rtol=1e-4)
+    np.testing.assert_allclose(pair.ff(T), chain.ff(T), rtol=1e-4)
+    assert pair.mean() == pytest.approx(chain.mean(), rel=1e-5)
 
 
 def test_served_probabilities():
@@ -274,6 +263,12 @@ AGREEING = {
     "cold, identical, two operating": StandbyModel(
         [PUMP] * 4, k=2, switching_probability=0.95, start_probability=0.8
     ),
+    "cold, different, three operating": StandbyModel(
+        [PUMP, W([80.0, 1.5]), W([90.0, 3.0]), PUMP],
+        k=3,
+        switching_probability=0.9,
+        start_probability=0.8,
+    ),
     "cold, different, two operating": StandbyModel(
         [PUMP, W([80.0, 1.5]), W([90.0, 3.0]), W([90.0, 3.0])],
         k=2,
@@ -309,9 +304,11 @@ def test_exact_and_numerical_agree_with_simulation(name):
             "always switch in and start",
         ),
         (
-            lambda: StandbyModel([PUMP, W([80, 1.5]), PUMP, W([90, 3])], k=3),
-            "cold standby with 3 different units operating",
-            "numerical for identical units or two operating",
+            lambda: StandbyModel(
+                [PUMP, PUMP, PUMP, W([80, 1.5]), W([90, 3])], k=3
+            ),
+            "cold standby with 3 units operating and different spares",
+            "numerical for spares all alike",
         ),
     ],
 )

@@ -19,8 +19,11 @@ from repyability import (
     AnalysisRoute,
     Campaign,
     DegradingNode,
+    DemandSchedule,
     FaultTree,
     LoadSharingModel,
+    MarkovComponent,
+    MissionProgramme,
     Network,
     NonRepairableRBD,
     PhasedMission,
@@ -41,6 +44,7 @@ from repyability.tests.catalogue import (
     fault_tree_kinds,
     mission_kinds,
     nonrepairable_kinds,
+    programme_kinds,
     repairable_kinds,
 )
 from repyability.tests.repository import source
@@ -141,6 +145,9 @@ NONREPAIRABLE_CALLS = {
     "system_probability": lambda rbd: rbd.system_probability(
         {node: 0.9 for node in rbd.reliabilities}
     ),
+    "importance": lambda rbd: rbd.importance(
+        "birnbaum_importance", probabilities(rbd)
+    ),
     "redundancy_front": lambda rbd: rbd.redundancy_front(
         {copied(rbd): 1.0}, budget=3, t=X
     ),
@@ -187,9 +194,11 @@ def uncertain(rbd):
 
 
 def held_back(rbd):
-    """A component that may be given copies: of no common-cause group, and
-    not a nested diagram, whose costs are its own."""
+    """A component that may be given copies: of no common-cause group, not
+    a nested diagram, whose costs are its own, and not tied to others by
+    dependencies."""
     free = outside_groups(rbd)
+    free -= {m for group in rbd._tied_groups for m in group.members}
     return next(
         node
         for node, component in rbd.components.items()
@@ -198,8 +207,20 @@ def held_back(rbd):
 
 
 def quiet_logs(rbd):
-    """Each component's log over [0, 100]: up throughout."""
-    return {node: Timeline([], end=100.0) for node in rbd.components}
+    """Each component's log over [0, 100]: up throughout (a Markov
+    component's naming the state it is in at the end)."""
+    return {
+        node: Timeline(
+            [],
+            end=100.0,
+            end_state=(
+                component.up[0]
+                if isinstance(component, MarkovComponent)
+                else None
+            ),
+        )
+        for node, component in rbd.components.items()
+    }
 
 
 def a_little_better(rbd):
@@ -246,6 +267,20 @@ def echelon_parts(rbd):
     }
 
 
+def levels_of_parts(rbd):
+    """Every component a part that either level can repair, or thrown
+    away."""
+    costs = {
+        "base_repair_cost": 2.0,
+        "depot_repair_cost": 1.0,
+        "lead_time": 60.0,
+        "base_needs": ["bench"],
+    }
+    return {
+        node: {**spec, **costs} for node, spec in echelon_parts(rbd).items()
+    }
+
+
 REPAIRABLE_CALLS = {
     **{
         name: (lambda name: lambda rbd: getattr(rbd, name)())(name)
@@ -254,6 +289,7 @@ REPAIRABLE_CALLS = {
             "mean_unavailability",
             "node_availability",
             "system_failure_frequency",
+            "vesely_rate",
             "mean_time_between_failures",
             "mean_up_time",
             "mean_down_time",
@@ -286,6 +322,12 @@ REPAIRABLE_CALLS = {
     "spares_allocation": lambda rbd: rbd.spares_allocation(
         {"north": 3, "south": 2}, echelon_parts(rbd), budget=6.0
     ),
+    "repair_levels": lambda rbd: rbd.repair_levels(
+        {"north": 3, "south": 2},
+        levels_of_parts(rbd),
+        1000.0,
+        equipment={"bench": {"price": 100.0}},
+    ),
     "first_failure_sf": (
         lambda rbd: rbd.first_failure_sf([10.0, 200.0], rtol=1e-2)
     ),
@@ -305,6 +347,7 @@ REPAIRABLE_CALLS = {
     "availability_rate": lambda rbd: rbd.availability_rate([10.0, 200.0]),
     "mission_availability": lambda rbd: rbd.mission_availability(200.0),
     "mission_unavailability": (lambda rbd: rbd.mission_unavailability(200.0)),
+    "failure_frequency": lambda rbd: rbd.failure_frequency([10.0, 200.0]),
     "expected_failures": lambda rbd: rbd.expected_failures([10.0, 200.0]),
     "expected_events": lambda rbd: rbd.expected_events(200.0),
     "expected_cost": lambda rbd: rbd.expected_cost(200.0),
@@ -313,6 +356,10 @@ REPAIRABLE_CALLS = {
     ),
     "plan_vs_actual": lambda rbd: rbd.plan_vs_actual(
         quiet_logs(rbd), 100.0, 200.0, discount_rate=0.01, value_rate=1.0
+    ),
+    "value_now": lambda rbd: rbd.value_now([], 100.0, 200.0, value_rate=1.0),
+    "next_actions": lambda rbd: rbd.next_actions(
+        [], 100.0, 200.0, defer_by=20.0, value_rate=1.0
     ),
     "npv_distribution": lambda rbd: rbd.npv_distribution(
         200.0, discount_rate=0.01, value_rate=1.0, mc_samples=20, seed=1
@@ -334,6 +381,12 @@ REPAIRABLE_CALLS = {
     ),
     "point_capacity": lambda rbd: rbd.point_capacity([10.0, 200.0]),
     "mission_capacity": lambda rbd: rbd.mission_capacity(200.0),
+    "delivery": lambda rbd: rbd.delivery(
+        DemandSchedule([0.0, 10.0], [5.0, 12.0], 24.0),
+        200.0,
+        mc_samples=20,
+        seed=1,
+    ),
     "availability": lambda rbd: rbd.availability(200.0, mc_samples=20, seed=1),
     "simulate_chunk": lambda rbd: rbd.simulate_chunk(200.0, 10, 30, seed=1),
     "shards": lambda rbd: rbd.shards(200.0, 40, seed=1, size=8),
@@ -381,6 +434,9 @@ REPAIRABLE_CALLS = {
     "system_probability": lambda rbd: rbd.system_probability(
         probabilities(rbd)
     ),
+    "importance": lambda rbd: rbd.importance(
+        "birnbaum_importance", probabilities(rbd)
+    ),
     "allocate_redundancy": lambda rbd: rbd.allocate_redundancy(
         1000.0, nodes=[held_back(rbd)], max_units=2
     ),
@@ -393,6 +449,7 @@ REPAIRABLE_CALLS = {
     "initialize_event_queue": stepped,
     "next_event": stepped,
     "node_action_rates": lambda rbd: rbd.node_action_rates(),
+    "availability_kinds": lambda rbd: rbd.availability_kinds(),
     "crew_states": lambda rbd: rbd.crew_states(),
     "replacement_cycle": lambda rbd: rbd.replacement_cycle(replaced(rbd)),
     "simulation_samples": lambda rbd: rbd.simulation_samples(
@@ -411,6 +468,12 @@ for calls in (NONREPAIRABLE_CALLS, REPAIRABLE_CALLS):
             ),
             "system_capacity": lambda rbd: rbd.system_capacity(
                 probabilities(rbd)
+            ),
+            "agree_allocation": lambda rbd: rbd.agree_allocation(
+                0.95, dict.fromkeys(rbd.nodes, 10), 100.0
+            ),
+            "feasibility_allocation": lambda rbd: rbd.feasibility_allocation(
+                0.95, dict.fromkeys(rbd.nodes, (5, 5, 5, 5)), 100.0
             ),
             "equal_allocation": lambda rbd: rbd.equal_allocation(0.95),
             "simple_allocation": lambda rbd: rbd.simple_allocation(0.95),
@@ -440,7 +503,7 @@ def behaves_as_reported(route: AnalysisRoute, call) -> None:
         else:
             try:
                 first = call()
-            except NotImplementedError as error:
+            except (NotImplementedError, routes.Refused) as error:
                 # Only a route that says when it may refuse does.
                 assert route.may_refuse, f"{route} refused: {error}"
                 return
@@ -490,6 +553,16 @@ def uncertain_element(net):
             parameter, value = spec.names[0], spec.params[0]
             return {name: {parameter: st.uniform(0.95 * value, 0.1 * value)}}
     raise AssertionError("No element's model has parameters.")
+
+
+def uncertain_repair(net):
+    """A repaired element whose life is one of two (None for a network
+    without one, which refuses the analyses that take it)."""
+    for name, model in net.models.items():
+        if isinstance(model, dict):
+            lives = [E([0.004]), E([0.006])]
+            return {name: {"reliability": lives}}
+    return None
 
 
 NETWORK_CALLS = {
@@ -549,11 +622,25 @@ NETWORK_CALLS = {
             "mission_unavailability",
             "failure_frequency",
             "expected_failures",
+            "vesely_rate",
         )
     },
     "mean_availability": lambda net: net.mean_availability(),
     "mean_unavailability": lambda net: net.mean_unavailability(),
     "system_failure_frequency": lambda net: net.system_failure_frequency(),
+    **{
+        f"{name}_availability_uncertainty": (
+            lambda name: lambda net: getattr(
+                net, f"{name}_availability_uncertainty"
+            )(X, uncertain_repair(net), n_draws=3, seed=1)
+        )(name)
+        for name in ("point", "mission")
+    },
+    "mean_availability_uncertainty": (
+        lambda net: net.mean_availability_uncertainty(
+            uncertain_repair(net), n_draws=3, seed=1
+        )
+    ),
     # Simulated, and the first loss.
     "availability": lambda net: net.availability(X, mc_samples=200, seed=1),
     "first_failure_sf": lambda net: net.first_failure_sf(X),
@@ -565,6 +652,7 @@ NETWORK_CALLS = {
     ),
     "point_capacity": lambda net: net.point_capacity(X),
     "mission_capacity": lambda net: net.mission_capacity(X),
+    "capacity_importance": lambda net: net.capacity_importance(2, X),
 }
 
 BRIDGE_LINKS = {
@@ -582,7 +670,8 @@ def networks():
     terminals, with every node a terminal, and with its links one way;
     and the bridge with repaired links and a repaired node, between two
     terminals and between them all; and the bridge with capacities on
-    its links, of lifetimes, repaired, and one way; and the bridge one
+    its links, of lifetimes, repaired, and one way; and with links and a
+    node at several levels, of lifetimes and repaired; and the bridge one
     way with three terminals, with all, and with a link back (a cycle)."""
     capacity = {"a": 3, "b": 2, "c": 1, "d": 2}
     lifetimes = {
@@ -601,7 +690,40 @@ def networks():
         for i, (name, (u, v)) in enumerate(BRIDGE_LINKS.items())
     }
     hub = {"reliability": E([0.001]), "repairability": W([5.0, 2.0])}
+    wears = DegradingNode([(3, E([0.02])), (1, E([0.05]))])
+    pump = MarkovComponent(
+        ["new", "worn", "failed"],
+        {
+            ("new", "worn"): 0.03,
+            ("worn", "new"): 0.2,
+            ("worn", "failed"): 0.06,
+            ("failed", "new"): 0.5,
+        },
+        capacity={"new": 2, "worn": 1, "failed": 0},
+    )
     return {
+        "bridge with levels": Network(
+            {
+                **lifetimes,
+                "b": ("s", "y", {2: 0.7, 1: 0.2, 0: 0.1}),
+                "e": ("y", "t", wears),
+            },
+            "s",
+            "t",
+            nodes={"x": E([0.01])},
+            capacity={"a": 3, "x": {2: 0.6, 4: 0.4}},
+        ),
+        "repaired bridge with levels": Network(
+            {
+                **repaired,
+                "b": ("s", "y", pump),
+                "e": ("y", "t", {**repaired["e"][2], "reliability": wears}),
+            },
+            "s",
+            "t",
+            nodes={"x": hub},
+            capacity={"a": 3, "x": {2: 0.6, 4: 0.4}},
+        ),
         "capacity bridge": Network(
             lifetimes, "s", "t", nodes={"x": E([0.01])}, capacity=capacity
         ),
@@ -745,11 +867,14 @@ def test_the_report_covers_every_public_analysis(cls):
         "core_structure",
         "junctions",
         "crew_jobs",
+        "crews_couple",
         "get_non_analytic_nodes",
+        "held_probabilities",
         "is_analytically_solvable",
         "is_system_working",
         "levers",
         "node_names",
+        "spec",
         "system_timeline",
         "with_intervals",
         "with_levers",
@@ -769,6 +894,14 @@ def test_the_report_covers_every_public_analysis(cls):
         )
     )
     assert set(rbd.analysis_routes()) == public - not_analyses
+
+
+def uncertain_block(mission):
+    """A block's life known to within 5%: the first of its parameters,
+    outside the common-cause groups."""
+    lever = next(v for v in mission.levers() if v.key in mission.components)
+    spread = st.uniform(0.95 * lever.value, 0.1 * lever.value)
+    return {lever.key: {lever.name: spread}}
 
 
 PHASED_CALLS = {
@@ -791,8 +924,13 @@ PHASED_CALLS = {
             "barlow_proschan_importance",
             "parameter_sensitivity",
             "importances",
+            "mean_time_to_failure",
+            "tornado",
+            "structural_importance",
         )
     },
+    "df": lambda mission: mission.df([0.0, mission.duration]),
+    "bx_life": lambda mission: mission.bx_life(1e-9),
     "reliability_interval": (
         lambda mission: mission.reliability_interval(200, seed=1)
     ),
@@ -810,6 +948,32 @@ PHASED_CALLS = {
     "summary": lambda mission: mission.summary(mc_samples=200, seed=1),
     "compare": lambda mission: mission.compare(
         mission, mc_samples=2000, seed=1
+    ),
+    "sf_uncertainty": lambda mission: mission.sf_uncertainty(
+        None, uncertain_block(mission), n_draws=2, seed=1
+    ),
+    "phase_failure_probabilities_uncertainty": (
+        lambda mission: mission.phase_failure_probabilities_uncertainty(
+            uncertain_block(mission), n_draws=2, seed=1
+        )
+    ),
+    "bx_life_uncertainty": lambda mission: mission.bx_life_uncertainty(
+        1e-9, uncertain_block(mission), n_draws=2, seed=1
+    ),
+    "mean_time_to_failure_uncertainty": (
+        lambda mission: mission.mean_time_to_failure_uncertainty(
+            uncertain_block(mission), n_draws=2, seed=1
+        )
+    ),
+    "expected_mission_time_uncertainty": (
+        lambda mission: mission.expected_mission_time_uncertainty(
+            uncertain_block(mission), n_draws=2, seed=1
+        )
+    ),
+    "uncertainty_importance": (
+        lambda mission: mission.uncertainty_importance(
+            None, uncertain_block(mission)
+        )
     ),
 }
 
@@ -876,11 +1040,24 @@ def test_the_mission_report_covers_every_public_analysis():
     }
 
 
+#: The rate of the campaigns' component c, known to within 5%.
+KNOWN_RATE = {"c": {"failure_rate": st.uniform(0.00105, 0.00012)}}
+
 CAMPAIGN_CALLS = {
     "completion": lambda campaign: campaign.completion(),
     "failures": lambda campaign: campaign.failures(),
     "states": lambda campaign: campaign.states(),
+    "missions_completed": lambda campaign: campaign.missions_completed(),
     "hand_off": lambda campaign: campaign.hand_off(campaign.legs[0].name),
+    "completion_uncertainty": lambda campaign: (
+        campaign.completion_uncertainty(KNOWN_RATE, n_draws=2, seed=1)
+    ),
+    "missions_completed_uncertainty": lambda campaign: (
+        campaign.missions_completed_uncertainty(KNOWN_RATE, n_draws=2, seed=1)
+    ),
+    "failures_uncertainty": lambda campaign: (
+        campaign.failures_uncertainty(KNOWN_RATE, n_draws=2, seed=1)
+    ),
 }
 
 
@@ -909,15 +1086,73 @@ def test_a_campaign_s_routes_follow_its_stock():
         name: {m: route.route for m, route in kind.analysis_routes().items()}
         for name, kind in kinds.items()
     }
-    exact = dict.fromkeys(CAMPAIGN_CALLS, "exact")
-    assert found["no stock"] == found["periods"] == exact
-    assert found["a part of its own in stock"] == {
-        **exact,
-        "completion": "refused",
+    # A range over the lives' uncertainty is drawn where the value itself
+    # is exact, and refused where that is.
+    exact = {
+        name: "simulated" if name.endswith("_uncertainty") else "exact"
+        for name in CAMPAIGN_CALLS
     }
+    uncompleted = {
+        "completion": "refused",
+        "completion_uncertainty": "refused",
+    }
+    assert found["no stock"] == found["periods"] == exact
+    assert found["a part of its own in stock"] == {**exact, **uncompleted}
     assert found["a kit for several places"] == {
         **dict.fromkeys(CAMPAIGN_CALLS, "refused"),
         "hand_off": "exact",
+    }
+    assert found["repairs in their window"] == {**exact, **uncompleted}
+    assert (
+        found["repairs that can overrun"] == found["a kit for several places"]
+    )
+
+
+PROGRAMME_CALLS = {
+    "spares_demand": lambda programme: programme.spares_demand(96.0),
+    "simulate": lambda programme: (
+        programme.simulate(96.0, mc_samples=4, seed=1)
+    ),
+    "spares_stock": lambda programme: (
+        programme.spares_stock(96.0, flown=0.5, mc_samples=4, seed=1)
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(programme_kinds()))
+def test_every_programme_method_does_what_the_report_says(name):
+    programme = programme_kinds()[name]
+    report = programme.analysis_routes()
+    for method, call in PROGRAMME_CALLS.items():
+        behaves_as_reported(report[method], lambda: call(programme))
+    assert set(PROGRAMME_CALLS) == set(report)
+
+
+def test_the_programme_report_covers_every_public_analysis():
+    public = {
+        name
+        for name, _ in inspect.getmembers(MissionProgramme, callable)
+        if not name.startswith("_")
+    }
+    assert set(PROGRAMME_CALLS) == public - {"analysis_routes"}
+
+
+def test_a_programme_s_routes_follow_what_hides_and_what_is_held():
+    found = {
+        name: tuple(
+            kind.analysis_routes()[method].route for method in PROGRAMME_CALLS
+        )
+        for name, kind in programme_kinds().items()
+    }
+    unheld = ("exact", "simulated", "refused")
+    held = ("refused", "simulated", "simulated")
+    assert found == {
+        "nothing lacking": unheld,
+        "scheduled work": unheld,
+        "hidden, checked each time": unheld,
+        "crews and a shelf": ("exact", "simulated", "simulated"),
+        "hidden, checked now and then": held,
+        "standby": held,
     }
 
 
@@ -1072,6 +1307,17 @@ def test_the_guide_s_table_agrees_with_the_report():
         ),
     }
     reports = {cls: rbd.analysis_routes() for cls, rbd in plain.items()}
+    # Refused where downtime is priced and a system can do without a part,
+    # as the table says: the route of a system that needs them all.
+    series = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {"a": {"reliability": life, "repairability": repair}},
+        downtime_cost_rate=1.0,
+    )
+    assert reports[RepairableRBD]["repair_levels"].route == routes.REFUSED
+    reports[RepairableRBD]["repair_levels"] = series.analysis_routes()[
+        "repair_levels"
+    ]
     checked = 0
     for line in table.splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
@@ -1092,6 +1338,7 @@ def test_the_readme_says_what_is_simulated():
     readme = source("README.md").read_text()
     nonrepairable, repairable = nonrepairable_kinds(), repairable_kinds()
     missions, campaigns = mission_kinds(), campaign_kinds()
+    programmes, trees = programme_kinds(), fault_tree_kinds()
 
     def alone(node):
         return NonRepairableRBD([("s", "a"), ("a", "t")], {"a": node})
@@ -1126,6 +1373,18 @@ def test_the_readme_says_what_is_simulated():
             }
         },
     )
+    # Six units that wear, each in its own way, side by side.
+    crowd = RepairableRBD(
+        [("s", unit) for unit in "abcdef"]
+        + [(unit, "t") for unit in "abcdef"],
+        {
+            unit: {
+                "reliability": W([100.0 + i, 2.0]),
+                "repairability": W([10.0 + i, 2.0]),
+            }
+            for i, unit in enumerate("abcdef")
+        },
+    )
     claims = {
         "Sampled lifetimes or histories, and distributions or percentiles "
         "of an outcome over a window": [
@@ -1142,12 +1401,11 @@ def test_the_readme_says_what_is_simulated():
         "or standby groups of units that are not exponential, or with too "
         "many lives and repairs that are not exponential in one redundant "
         "part": [
-            (repairable[name], analysis, route)
-            for name in (
-                "maintained",
-                "inspected",
-                "instrument air",
-                "koon",
+            (rbd, analysis, route)
+            for rbd in (
+                repairable["maintained"],
+                repairable["inspected"],
+                crowd,
             )
             for analysis, route in (
                 ("first_failure_sf", "refused"),
@@ -1163,6 +1421,8 @@ def test_the_readme_says_what_is_simulated():
                 "common cause, revealed",
                 "standby group",
                 "fitted life",
+                "koon",
+                "instrument air",
             )
             for analysis in ("first_failure_sf", "mean_time_to_first_failure")
         ],
@@ -1172,12 +1432,23 @@ def test_the_readme_says_what_is_simulated():
             (nonrepairable["simulated standby"], "compare", "simulated"),
             (repairable["imperfect repair"], "compare", "simulated"),
         ],
+        "What is delivered against a demand that varies over time "
+        "(`delivery`)": [
+            (repairable["capacities"], "delivery", "numerical"),
+            (repairable["repair crews on shifts"], "delivery", "simulated"),
+            (repairable["maintained"], "delivery", "refused"),
+        ],
         "The uncertainty from fitted component parameters "
         "(`sf_uncertainty`, `mean_uncertainty`, `bx_life_uncertainty`, "
         "`time_to_reliability_uncertainty`; for a repairable system "
         "`mean_availability_uncertainty`, `point_availability_uncertainty`, "
         "`mission_availability_uncertainty`, "
-        "`expected_cost_rate_uncertainty`)": [
+        "`expected_cost_rate_uncertainty`; for a mission `sf_uncertainty`, "
+        "`phase_failure_probabilities_uncertainty`, `bx_life_uncertainty`, "
+        "`mean_time_to_failure_uncertainty`, "
+        "`expected_mission_time_uncertainty`; for a campaign "
+        "`completion_uncertainty`, `missions_completed_uncertainty`, "
+        "`failures_uncertainty`)": [
             (plain, name, "simulated")
             for name in (
                 "sf_uncertainty",
@@ -1193,6 +1464,32 @@ def test_the_readme_says_what_is_simulated():
                 "point_availability_uncertainty",
                 "mission_availability_uncertainty",
                 "expected_cost_rate_uncertainty",
+            )
+        ]
+        + [
+            (missions[kind], name, route)
+            for kind, route in (
+                ("standby_repair_exact", "simulated"),
+                ("standby_repair", "refused"),
+            )
+            for name in (
+                "sf_uncertainty",
+                "phase_failure_probabilities_uncertainty",
+                "bx_life_uncertainty",
+                "mean_time_to_failure_uncertainty",
+                "expected_mission_time_uncertainty",
+            )
+        ]
+        + [
+            (campaigns[kind], name, route)
+            for kind, route in (
+                ("no stock", "simulated"),
+                ("a kit for several places", "refused"),
+            )
+            for name in (
+                "completion_uncertainty",
+                "missions_completed_uncertainty",
+                "failures_uncertainty",
             )
         ],
         "Small failure probabilities, with a node only simulations take": [
@@ -1219,18 +1516,27 @@ def test_the_readme_says_what_is_simulated():
                 "exact",
             ),
         ],
-        "Cold standby with three or more different units operating, and "
-        "load sharing of different units": [
+        "Cold standby with three or more units operating and spares that "
+        "differ, and load sharing of different units": [
             (
                 alone(
-                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=3)
+                    StandbyModel([unit] * 3 + [W([80, 1.5]), W([90, 3])], k=3)
                 ),
                 "sf",
                 "refused",
             ),
             (alone(StandbyModel([unit] * 3, k=2)), "sf", "numerical"),
             (
-                alone(StandbyModel([unit, W([80, 1.5]), unit], k=2)),
+                alone(
+                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=3)
+                ),
+                "sf",
+                "numerical",
+            ),
+            (
+                alone(
+                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=2)
+                ),
                 "sf",
                 "numerical",
             ),
@@ -1282,7 +1588,8 @@ def test_the_readme_says_what_is_simulated():
             (missions["standby"], "reliability", "refused"),
             (missions["standby"], "summary", "simulated"),
         ],
-        "Campaigns: legs that swap failed components from a stock": [
+        "Campaigns: legs that swap failed components from a stock or "
+        "repair them between missions": [
             (campaigns["no stock"], "completion", "exact"),
             (campaigns["no stock"], "failures", "exact"),
             (campaigns["no stock"], "states", "exact"),
@@ -1293,6 +1600,49 @@ def test_the_readme_says_what_is_simulated():
             (campaigns["a kit for several places"], "completion", "refused"),
             (campaigns["a kit for several places"], "failures", "refused"),
             (campaigns["a kit for several places"], "states", "refused"),
+            (campaigns["repairs in their window"], "completion", "refused"),
+            (campaigns["repairs in their window"], "failures", "exact"),
+            (
+                campaigns["repairs in their window"],
+                "missions_completed",
+                "exact",
+            ),
+            (campaigns["repairs that can overrun"], "failures", "refused"),
+        ],
+        "Mission programmes: a fleet's missions over time, its ground work "
+        "and its spares": [
+            (programmes["nothing lacking"], "spares_demand", "exact"),
+            (programmes["scheduled work"], "spares_demand", "exact"),
+            (
+                programmes["hidden, checked each time"],
+                "spares_demand",
+                "exact",
+            ),
+            (
+                programmes["hidden, checked now and then"],
+                "spares_demand",
+                "refused",
+            ),
+            (programmes["standby"], "spares_demand", "refused"),
+            (programmes["nothing lacking"], "simulate", "simulated"),
+            (programmes["crews and a shelf"], "simulate", "simulated"),
+            (programmes["crews and a shelf"], "spares_stock", "simulated"),
+        ],
+        "Fault trees whose repaired events are under dynamic gates, or wait "
+        "for a repair crew": [
+            (trees["repaired, dynamic"], "point_unavailability", "numerical"),
+            (trees["repaired, dynamic"], "system_failure_frequency", "exact"),
+            (trees["repaired, dynamic"], "availability", "simulated"),
+            (trees["repaired, one crew"], "expected_failures", "numerical"),
+            (trees["repaired, one crew"], "system_failure_frequency", "exact"),
+            *(
+                (trees["repaired, dynamic, other lives"], analysis, route)
+                for analysis, route in (
+                    ("point_unavailability", "refused"),
+                    ("system_failure_frequency", "refused"),
+                    ("availability", "simulated"),
+                )
+            ),
         ],
         "Block diagrams too meshed for their decision diagrams": [
             (nonrepairable["too meshed"], "random", "simulated"),
@@ -1349,6 +1699,32 @@ def test_the_readme_says_what_is_simulated():
             (crew, "allocate_redundancy", "exact"),
             (crew, "availability_allocation", "refused"),
             (repairable["one repair crew"], "mean_availability", "refused"),
+            *(
+                (repairable["a repair crew with a delay"], analysis, route)
+                for analysis, route in (
+                    ("mean_availability", "exact"),
+                    ("birnbaum_importance", "exact"),
+                    ("point_availability", "numerical"),
+                )
+            ),
+            *(
+                (repairable["repair crews on shifts"], analysis, route)
+                for analysis, route in (
+                    ("mean_availability", "refused"),
+                    ("point_availability", "refused"),
+                    ("availability", "simulated"),
+                )
+            ),
+            (
+                repairable["a delay before a limited crew"],
+                "mean_availability",
+                "refused",
+            ),
+            (
+                repairable["a delay before a limited crew"],
+                "availability",
+                "simulated",
+            ),
             (
                 repairable["common cause, one repair crew"],
                 "mean_availability",
@@ -1373,6 +1749,11 @@ def test_the_readme_says_what_is_simulated():
             (
                 repairable["standby group, Weibull"],
                 "point_availability",
+                "numerical",
+            ),
+            (
+                repairable["warm standby pair, Weibull, failing switch"],
+                "point_availability",
                 "refused",
             ),
         ],
@@ -1388,8 +1769,8 @@ def test_the_readme_says_what_is_simulated():
                 ("availability", "simulated"),
                 ("first_failure_sf", "numerical"),
                 ("first_failure_bounds", "numerical"),
-                ("spares_demand", "refused"),
-                ("spares_stock", "refused"),
+                ("spares_demand", "numerical"),
+                ("spares_stock", "numerical"),
             )
         ]
         + [
@@ -1412,6 +1793,57 @@ def test_the_readme_says_what_is_simulated():
                 ("point_availability", "numerical"),
                 ("first_failure_sf", "numerical"),
                 ("availability", "simulated"),
+            )
+        ],
+        "Components that stop or fail for want of others "
+        "(`FunctionalDependency`), or wear faster without them "
+        "(`Cascade`)": [
+            (repairable[kind], name, route)
+            for kind in (
+                "dependents that stop",
+                "dependents that fail, one repair crew",
+                "failures that load others",
+                "failures that load others, one repair crew",
+            )
+            for name, route in (
+                ("mean_availability", "exact"),
+                ("birnbaum_importance", "exact"),
+                ("system_failure_frequency", "exact"),
+                ("point_availability", "numerical"),
+                ("expected_events", "numerical"),
+                ("expected_cost", "numerical"),
+                ("first_failure_sf", "numerical"),
+                ("availability", "simulated"),
+            )
+        ]
+        + [
+            (repairable[kind], name, route)
+            for kind in (
+                "dependents that fail, Weibull",
+                "failures that load others, Weibull",
+            )
+            for name, route in (
+                ("mean_availability", "refused"),
+                ("point_availability", "refused"),
+                ("first_failure_sf", "numerical"),
+                ("availability", "simulated"),
+                ("cost", "simulated"),
+            )
+        ]
+        + [
+            (repairable["dependents that run on"], name, route)
+            for name, route in (
+                ("mean_availability", "exact"),
+                ("point_availability", "numerical"),
+                ("availability", "simulated"),
+            )
+        ]
+        + [
+            (nonrepairable["dependencies"], name, route)
+            for name, route in (
+                ("sf", "exact"),
+                ("mean", "numerical"),
+                ("birnbaum_importance", "exact"),
             )
         ],
         "Opportunistic maintenance (renewals at a group's stops)": [
@@ -1701,6 +2133,8 @@ def test_the_readme_says_what_is_simulated():
         for rbd, analysis, route in checks:
             found = rbd.analysis_routes()[analysis].route
             assert found == route, (situation, analysis, found)
+    first_failure = repairable["koon"].analysis_routes()["first_failure_sf"]
+    assert "NotSettled" in first_failure.may_refuse
     assert phased_mission.MAX_STATES == 200_000
     assert network.MAX_PATHS == 100_000
     assert network.MAX_STATES == 5_000_000
@@ -1712,12 +2146,13 @@ def test_the_readme_says_what_is_simulated():
 def uncertain_event(tree):
     """An event's model parameter known to within 5%: the first event,
     outside the common-cause groups, whose model has parameters (a
-    probability's is ``p``; a repaired event's, its life's)."""
+    probability's is ``p``; a repaired event's, its life's; the
+    probabilities of a component's levels are none)."""
     members = {m for g in tree.ccf_groups for m in g.members}
     for event in tree.events:
         model = tree._event_model(event)
         if isinstance(model, dict):
-            model = model["reliability"]
+            model = model.get("reliability")
         spec = parametric_spec(model)
         if spec is not None and event not in members:
             name, value = spec[2][0], spec[1][0]
@@ -1730,6 +2165,7 @@ FAULT_TREE_CALLS = {
         name: (lambda name: lambda tree: getattr(tree, name)(X))(name)
         for name in (
             "top_event_probability",
+            "gate_probabilities",
             "sf",
             "ff",
             "Hf",
@@ -1752,9 +2188,13 @@ FAULT_TREE_CALLS = {
             "mean_unavailability",
             "failure_frequency",
             "expected_failures",
+            "vesely_rate",
         )
     },
     "system_failure_frequency": lambda tree: tree.system_failure_frequency(),
+    "availability": lambda tree: tree.availability(
+        50.0, mc_samples=20, seed=1
+    ),
     "time_to_reliability": lambda tree: tree.time_to_reliability(0.5),
     "bx_life": lambda tree: tree.bx_life(10),
     "mean": lambda tree: tree.mean(),
@@ -1764,6 +2204,11 @@ FAULT_TREE_CALLS = {
     "importances": lambda tree: tree.importances(X),
     "sf_uncertainty": lambda tree: tree.sf_uncertainty(
         X, uncertain_event(tree), n_draws=2, seed=1
+    ),
+    "top_event_probability_uncertainty": (
+        lambda tree: tree.top_event_probability_uncertainty(
+            X, uncertain_event(tree), n_draws=2, seed=1
+        )
     ),
     "mean_uncertainty": lambda tree: tree.mean_uncertainty(
         uncertain_event(tree), n_draws=2, seed=1
@@ -1836,13 +2281,16 @@ def test_a_fault_tree_s_routes_follow_its_events_and_groups():
     timed = kinds["lifetimes"].analysis_routes()
     assert timed["mean"].route == routes.NUMERICAL
     assert timed["bx_life"].route == routes.NUMERICAL
-    assert timed["df"].route == routes.NUMERICAL
+    assert timed["df"].route == routes.EXACT  # the lives' own densities
+    assert "its failure density, its model's own" in timed["df"].reason
     assert timed["structural_importance"].route == routes.EXACT
     assert timed["barlow_proschan_importance"].route == routes.NUMERICAL
     assert timed["mean_uncertainty"].route == routes.SIMULATED
     grouped = kinds["common cause"].analysis_routes()
     assert grouped["sf"].route == routes.EXACT
     assert "common-cause" in grouped["sf"].reason
+    assert grouped["df"].route == routes.EXACT  # through each cause
+    assert "a common-cause group's part" in grouped["df"].reason
     assert grouped["mean"].route == routes.REFUSED
     assert "split a failure probability" in grouped["mean"].reason
     assert grouped["mean_uncertainty"].route == routes.REFUSED

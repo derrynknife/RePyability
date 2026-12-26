@@ -71,7 +71,8 @@ def _require_cif(unit) -> None:
             "model gives (a cumulative intensity, cif: Crow-AMSAA, Duane "
             "or a homogeneous Poisson process). An imperfect-repair "
             "model's mean cumulative function counts failures from new "
-            "only."
+            "only: optimal_overhaul_policy and optimal_failure_limit_policy "
+            "take it, by simulation."
         )
 
 

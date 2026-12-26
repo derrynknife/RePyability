@@ -11,7 +11,7 @@ import math
 
 import numpy as np
 import pytest
-from surpyval import Exponential, Weibull
+from surpyval import ExactEventTime, Exponential, Weibull
 
 from repyability import NodeState, PerfectReliability, RepairableRBD
 from repyability.rbd import routes as r
@@ -143,7 +143,7 @@ def test_a_module_changing_with_an_exact_node(parallel):
     assert run.conditional.modules == ("x",)
     # Each replacement before the end takes the system down if it is up
     # just before: always in parallel, if y is in series.
-    before = np.nextafter(250.0 * np.arange(1, 13), -math.inf)
+    before = 250.0 * np.arange(1, 13) * (1.0 - 1e-11)
     y_before = rbd.point_availability(before, working_nodes=["x"])
     if parallel:
         assert run.system_planned_outages / n == pytest.approx(11.0)
@@ -161,6 +161,57 @@ def test_a_module_changing_with_an_exact_node(parallel):
     assert run.system_restorations / n == pytest.approx(
         restored / n - down_at_end
     )
+
+
+@pytest.mark.parametrize("hours", [1.0, 24.0, 168.0, 730.5, 8766.0])
+@pytest.mark.parametrize("arranged", ["in parallel", "in series"])
+@pytest.mark.parametrize("other", ["tested", "off line too"])
+def test_a_module_and_the_rest_at_one_time_in_any_unit(other, arranged, hours):
+    # The module goes off line for 24 h every 3,000 h; y is tested every
+    # 1,000 h (exponential, renewed in no time), or goes off line for 5 h
+    # every 1,500 h. In most units of time their dates that fall together
+    # are a rounding apart. Until 30,000 h, that last date outside, the
+    # module's 9 outages come before what y does at the same time.
+    hour = 1.0 / hours
+
+    def off(every, time):
+        return {
+            "interval": every * hour,
+            "policy": "block",
+            "duration": ExactEventTime.from_params([time * hour]),
+        }
+
+    never = W([1e12 * hour, 1.0])
+    x = imperfect(reliability=never, preventive=off(3000.0, 24.0))
+    if other == "tested":
+        y = {
+            "reliability": E([1e-4 / hour]),
+            "repairability": "instant",
+            "inspection": {"interval": 1000.0 * hour},
+        }
+    else:
+        y = {
+            "reliability": never,
+            "repairability": E([1.0 / hour]),
+            "preventive": off(1500.0, 5.0),
+        }
+    edges = [("s", "x"), ("x", "y"), ("y", "t")]
+    if arranged == "in parallel":
+        edges = [("s", "x"), ("x", "t"), ("s", "y"), ("y", "t")]
+    run = RepairableRBD(edges, {"x": x, "y": y}).availability(
+        30_000.0 * hour, mc_samples=2, seed=1, conditional=True
+    )
+    assert run.conditional.modules == ("x",)
+    failed = 1.0 - math.exp(-0.1)
+    down, up_before = 9 * failed, 9 * (1.0 - failed)
+    outages = {
+        ("in parallel", "tested"): down,
+        ("in series", "tested"): up_before,
+        ("in parallel", "off line too"): 9.0,
+        # y's outages between them too, at 1,500 h and so on.
+        ("in series", "off line too"): 19.0,
+    }[arranged, other]
+    assert run.system_planned_outages / 2 == pytest.approx(outages, rel=1e-6)
 
 
 def test_a_failure_comes_before_the_stop_it_opens():
@@ -253,6 +304,16 @@ def test_modules_and_exact_nodes_dead_on_arrival():
     )
 
 
+#: A pair whose values over time only a simulation gives, as these tests
+#: need of a module: its spare ages while it waits, and its switch can fail
+#: (without either, they are worked out).
+SIMULATED_PAIR = {
+    "units": 2,
+    "dormancy_factor": 0.5,
+    "switching_probability": 0.99,
+}
+
+
 def plant(**more):
     """A Weibull standby pair and a 2-out-of-3 group with one repair crew
     (both modules), among independent units."""
@@ -280,7 +341,7 @@ def plant(**more):
     pair = {
         "reliability": W([500.0, 2.0]),
         "repairability": W([30.0, 1.5]),
-        "standby": {"units": 2},
+        "standby": SIMULATED_PAIR,
         "repair_cost": 50.0,
     }
     edges = [("s", "u0"), ("u0", "u1"), ("u1", "pair"), ("s", "u2")]
@@ -618,6 +679,35 @@ def uptimes_given(timelines, inner_integral, n):
     return np.array(out)
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside x"])
+def test_a_standby_group_keeps_the_crew_it_has_to_itself(beside):
+    """A crew that repairs one standby group's units alone ties no nodes
+    together: the group is worked out given the modules, with that one crew."""
+    spare = {"units": 2, "k": 1, "dormancy_factor": 0.5}
+    p = exponential(0.001, 1.0 / 800.0, standby=spare)
+    # (x, a system within it repaired at once, has crews of its own.)
+    x = RepairableRBD(
+        [("s", "x"), ("x", "t")],
+        {"x": {**imperfect(), "repairability": "instant"}},
+    )
+    pair = [("s", "p"), ("p", "t")]
+    alone = RepairableRBD(pair, {"p": p}, repair_crews=1)
+    right = alone.mission_availability(5000.0)
+    # (A crew for each of them would be another answer.)
+    assert RepairableRBD(pair, {"p": p}).mission_availability(
+        5000.0
+    ) == pytest.approx(1.13 * right, rel=0.02)
+    rbd = alone
+    if beside:
+        edges = [("s", "x"), ("x", "p"), ("p", "t")]
+        rbd = RepairableRBD(edges, {"x": x, "p": p}, repair_crews=1)
+    for conditional in (True, None):
+        run = rbd.availability(
+            5000.0, mc_samples=20, seed=1, conditional=conditional
+        )
+        assert run.mean_availability == pytest.approx(right, rel=1e-6)
+
+
 def test_crews_tie_the_components_into_one_module():
     # One crew for the two pumps: every node it serves is a module, and
     # the nested RBD, with crews of its own, is taken exactly.
@@ -829,7 +919,10 @@ def test_the_routes_say_when_it_applies():
 
 def standby_and_valve(scale: float = 500.0) -> RepairableRBD:
     """The issue's plant: a pair of pumps on standby (the module) before a
-    valve; the pair rarely goes down in a window of 500."""
+    valve; the pair rarely goes down in a window of 500. (Its spare
+    ages a thousandth as fast while it waits, and its switch next to never
+    fails: next to a cold pair's histories, but simulated, as
+    ``SIMULATED_PAIR`` is.)"""
     from surpyval import LogNormal
 
     def unit(life):
@@ -838,9 +931,17 @@ def standby_and_valve(scale: float = 500.0) -> RepairableRBD:
             "repairability": LogNormal.from_params([2.5, 0.5]),
         }
 
+    pair = {
+        **unit(scale),
+        "standby": {
+            **SIMULATED_PAIR,
+            "dormancy_factor": 1e-3,
+            "switching_probability": 1.0 - 1e-9,
+        },
+    }
     return RepairableRBD(
         [("s", "pp"), ("pp", "v"), ("v", "t")],
-        {"pp": {**unit(scale), "standby": {"units": 2}}, "v": unit(2000.0)},
+        {"pp": pair, "v": unit(2000.0)},
         downtime_cost_rate=10000.0,
     )
 
@@ -940,7 +1041,7 @@ def test_the_delivered_fraction_is_taken_given_the_modules():
     pumps = {
         "reliability": W([8.0, 2.0]),
         "repairability": E([0.5]),
-        "standby": {"units": 2},
+        "standby": SIMULATED_PAIR,
     }
     names = [*line, "pumps"]
     rbd = RepairableRBD(

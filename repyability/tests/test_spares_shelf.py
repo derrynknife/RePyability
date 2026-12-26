@@ -931,12 +931,15 @@ def test_a_sub_system_component_shelf_in_its_spec():
 MODEL_FREE = {
     "structural_importance",
     "system_probability",
+    "importance",
     "path_set_probabilities",
     "improvement_allocation",
     "equal_allocation",
     "simple_allocation",
     "cost_based_allocation",
     "minimum_effort_allocation",
+    "agree_allocation",
+    "feasibility_allocation",
 }
 
 #: The methods that gather other methods' results, with what they gather.

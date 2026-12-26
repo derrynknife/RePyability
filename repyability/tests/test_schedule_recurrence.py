@@ -459,6 +459,26 @@ def test_the_missing_months_are_the_cycle_months_with_no_date():
         assert set(missing) == cycle - months_with
 
 
+def test_the_missing_years_of_a_yearly_rule_from_an_anchor():
+    # 29 February is in 2028 and 2032 alone, and January has a fifth
+    # Saturday in 2028 and 2032, wherever in 2027 the years count from.
+    leap = Recurrence.yearly(
+        month=2, day=29, short_months="skip", anchor="2027-09-14"
+    )
+    fifth = Recurrence.yearly(
+        month=1, weekday="Saturday", nth=5, anchor="2027-09-14"
+    )
+    for rule, month in ((leap, "02"), (fifth, "01")):
+        assert [d.year for d in rule.dates("2028-01-01", "2032-12-31")] == [
+            2028,
+            2032,
+        ]
+        notes = rule.notes("2027-01-01", "2032-12-31")
+        assert notes.missing_months == tuple(
+            f"{year}-{month}" for year in (2029, 2030, 2031)
+        )
+
+
 # ---------------------------------------------------------------- words
 
 
@@ -659,6 +679,25 @@ def test_to_rrule_writes_icalendar_text():
         RULES[5].to_rrule()
 
 
+def test_a_rule_in_a_season_as_icalendar_text():
+    # A yearly rule's month is in its season: 1 June, not the 1st of every
+    # month of the season.
+    season = Season(months=[4, 5, 6, 7, 8, 9])
+    for rule in (
+        Recurrence.yearly(month=6, day=1, season=season),
+        Recurrence.yearly(month=6, weekday="Tue", nth=1, season=season),
+        Recurrence.every(1, "years", "2027-06-01", season=season),
+        Recurrence.every(2, "years", "2027-06-01", season=season),
+        Recurrence.every(1, "months", "2027-01-31", season=season),
+        Recurrence.every(10, "days", "2027-01-31", season=season),
+        Recurrence.monthly(day=30, season=season),
+        Recurrence.weekly("Tue", season=season),
+    ):
+        text = rule.to_rrule(start="2027-01-01")
+        dates = rule.dates("2027-01-01", "2030-12-31")
+        assert _read_rrule(text, "2027-01-01", "2030-12-31") == dates, text
+
+
 # ---------------------------------------------------------------- refusals
 
 
@@ -754,7 +793,7 @@ def test_to_rrule_writes_icalendar_text():
         ),
         (
             lambda: Recurrence.weekly(
-                "Mon", excluding=["2027-01-01"], moved="nearest"
+                "Mon", excluding=["2027-01-01"], moved="closest"
             ),
             ValueError,
             "moved",
@@ -774,3 +813,13 @@ def test_inputs_are_checked(make, error, match):
 def test_a_period_cannot_end_before_it_starts():
     with pytest.raises(ValueError, match="before it starts"):
         Recurrence.weekly("Mon").dates("2026-12-31", "2026-10-11")
+
+
+def test_given_dates_out_of_season_are_not_written():
+    # Nor was one given in June left out of a season of January.
+    winter = {"months": [1]}
+    given = Recurrence.on(["2027-01-10", "2027-06-10"], season=winter)
+    text = given.to_rrule()
+    assert text == "DTSTART:20270110T000000\nRDATE:20270110T000000"
+    given = Recurrence.on(["2027-06-10"], season=winter)
+    assert _read_rrule(given.to_rrule(), "2027-01-01", "2027-12-31") == ()

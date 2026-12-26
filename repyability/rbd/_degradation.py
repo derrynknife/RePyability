@@ -26,7 +26,7 @@ time). The tests check it against surpyval's.
 import sys
 
 import numpy as np
-from scipy.special import gammainc, log_ndtr, ndtr
+from scipy.special import gammainc, gammaincc, log_ndtr, ndtr
 
 
 def _kinds():
@@ -92,6 +92,21 @@ def _gamma_below(alpha, beta, y, t, z):
     monotone, so unfailed at a level at most ``z`` is an increment of at
     most ``z - y``."""
     return gammainc(alpha * t, beta * np.maximum(z - y, 0.0))
+
+
+def failed_within(model, y, t):
+    """The probability that a unit at level ``y`` now fails (reaches
+    ``model.threshold``) within a time ``t > 0``: one less
+    :func:`level_below` at the threshold, worked out as itself so that a
+    small one keeps its digits. Arrays broadcast."""
+    gap = float(model.threshold) - y
+    a, b = (float(p) for p in model.params)
+    wiener, _ = _kinds()
+    if isinstance(model, wiener):
+        spread = b * np.sqrt(t)
+        image = 2.0 * a * gap / b**2 + log_ndtr((-gap - a * t) / spread)
+        return ndtr((a * t - gap) / spread) + np.exp(image)
+    return gammaincc(a * t, b * np.maximum(gap, 0.0))
 
 
 def level_after(model, y: float, t: float, u: float) -> float:

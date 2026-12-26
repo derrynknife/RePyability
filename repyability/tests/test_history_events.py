@@ -26,6 +26,7 @@ from repyability.schedule import (
     UsageForecast,
     events_by_period,
 )
+from repyability.tests import catalogue
 
 ONE = [("s", "a"), ("a", "t")]
 W = surv.Weibull.from_params([400.0, 2.0])
@@ -56,6 +57,22 @@ CASES = {
     "tests that can miss": {
         "repairability": E([0.2]),
         "inspection": {"interval": 100.0, "coverage": 0.7, "full_test": 300.0},
+    },
+    # A group's failures are its own, its corrective actions each unit's.
+    "a standby pair": {
+        "reliability": E([1.0 / 400.0]),
+        "repairability": E([0.02]),
+        "standby": {"units": 2, "k": 1},
+    },
+    "a load-sharing pair": {
+        "reliability": catalogue.aft(),
+        "repairability": E([0.2]),
+        "load_sharing": {"units": 2, "load": 2.0},
+    },
+    "identical units, two of three": {
+        "reliability": E([1.0 / 400.0]),
+        "repairability": E([0.02]),
+        "identical": {"units": 3, "k": 2},
     },
 }
 

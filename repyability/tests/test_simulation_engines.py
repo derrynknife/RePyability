@@ -24,7 +24,12 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NodeState, PerfectReliability, RepairableRBD
+from repyability import (
+    MarkovComponent,
+    NodeState,
+    PerfectReliability,
+    RepairableRBD,
+)
 from repyability.non_repairable import NonRepairable
 from repyability.rbd import (
     _compiled,
@@ -84,6 +89,10 @@ def identical(a, b, path="result"):
         assert np.array_equal(
             np.asarray(a), np.asarray(b), equal_nan=True
         ), path
+    elif isinstance(a, (list, tuple)):
+        assert type(a) is type(b) and len(a) == len(b), path
+        for i, (one, other) in enumerate(zip(a, b)):
+            identical(one, other, f"{path}[{i}]")
     elif isinstance(a, float) and np.isnan(a):
         assert isinstance(b, float) and np.isnan(b), path
     else:
@@ -804,6 +813,12 @@ def unit_spec(scale, shape):
     }
 
 
+def dead_spec(scale, shape):
+    """The same, three in ten of the units dead on arrival."""
+    spec = unit_spec(scale, shape)
+    return {**spec, "reliability": W([scale, shape], f0=0.3)}
+
+
 #: The runs on which the engines are compared under maintenance and
 #: inspections.
 UPKEEP_RUNS = pytest.mark.parametrize(
@@ -916,11 +931,14 @@ def test_what_numbas_loop_runs_besides_plain_components():
         *crewed_rbds().values(),
         *standby_rbds().values(),
         *nested_rbds().values(),
+        *markov_rbds().values(),
     ]:
         plan, _ = _event_loop._stream_plan(rbd, 100.0, 1, False)
         # Not given to an engine of the interface's version.
         if _crews._crews_limited(rbd):
             reason = "repair crews"
+        elif any(a.key == "markov" for a in rbd._standby.values()):
+            reason = "Markov components"
         elif rbd._standby:
             reason = "standby groups"
         elif rbd._preventive:
@@ -967,6 +985,7 @@ def inspected_rbds():
     staggered, and partial (which can miss a failure, found by a full
     test); inspection and corrective costs fixed and drawn (charged when a
     test finds the failure); fixed lives that fail on a test (found by it);
+    units dead on arrival, put in at a test (found by the next);
     inspections beside age and block replacement; and more components than
     the loop tabulates."""
     instant = {"interval": 30.0, "cost": 2.0}
@@ -1061,6 +1080,30 @@ def inspected_rbds():
                     "replace_cost": 1.0,
                 },
             },
+        ),
+        "dead on arrival": RepairableRBD(
+            BRIDGE,
+            {
+                "a": {**dead_spec(70, 2.5), "inspection": instant},
+                "b": {
+                    **dead_spec(80, 2.0),
+                    "repairability": "instant",
+                    "inspection": instant,
+                    "replace_cost": 2.0,
+                },
+                "c": {**dead_spec(90, 1.5), "inspection": partial_timed},
+                "d": {
+                    **dead_spec(60, 3.0),
+                    "repairability": "instant",
+                    "inspection": {**partial, "duration": X(1.0)},
+                },
+                "e": {
+                    "reliability": X(30.0),
+                    "repairability": "instant",
+                    "inspection": instant,
+                },
+            },
+            downtime_cost_rate=2.0,
         ),
         "beside maintenance": RepairableRBD(
             BRIDGE,
@@ -1346,6 +1389,142 @@ def standby_rbds():
 @pytest.mark.parametrize("name", sorted(standby_rbds()))
 def test_the_engines_agree_on_standby_groups(name, options):
     engines_agree(standby_rbds()[name], options)
+
+
+PUMP_RATES = {
+    ("on", "worn"): 0.05,
+    ("worn", "on"): 0.1,
+    ("on", "off"): 0.01,
+    ("worn", "off"): 0.08,
+    ("worn", "stuck"): 0.02,
+    ("off", "on"): 0.4,
+    ("stuck", "off"): 0.2,
+}
+
+
+def markov_pump(**more):
+    """A pump of four states: two working, one worn, and two failed, one
+    after the other."""
+    if "capacity" not in more:
+        more["up"] = ["on", "worn"]
+    return MarkovComponent(["on", "worn", "off", "stuck"], PUMP_RATES, **more)
+
+
+def markov_rbds():
+    """Systems with Markov components, which numba's own loop simulates:
+    beside plain units and priced; starting in one of two states by chance;
+    beside a crew that serves the others; inside a nested RBD, beside
+    maintenance; and beside a standby group and tests."""
+    either = {"on": 0.6, "worn": 0.4}
+    return {
+        "priced": RepairableRBD(
+            BRIDGE,
+            {
+                **{n: unit_spec(60, 1.8) for n in "bcd"},
+                "a": {
+                    "reliability": markov_pump(),
+                    "repair_cost": L([1.0, 0.5]),
+                    "replace_cost": 3.0,
+                    "downtime_cost": 2.0,
+                },
+                "e": markov_pump(),
+            },
+            downtime_cost_rate=4.0,
+        ),
+        "either state": RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")],
+            {"a": markov_pump(start=either), "b": markov_pump()},
+        ),
+        "beside a crew": RepairableRBD(
+            BRIDGE,
+            {
+                **{n: unit_spec(20, 1.8) for n in "bcd"},
+                "a": markov_pump(),
+                "e": markov_pump(start=either),
+            },
+            repair_crews=1,
+        ),
+        "inside, beside maintenance": RepairableRBD(
+            [("s", "n"), ("s", "b"), ("n", "t"), ("b", "t")],
+            {
+                "n": RepairableRBD(
+                    [("s", "m"), ("m", "x"), ("x", "t")],
+                    {
+                        "m": markov_pump(start=either),
+                        "x": {
+                            **unit_spec(50, 2.0),
+                            "preventive": {
+                                "interval": 20.0,
+                                "duration": X(1.0),
+                            },
+                        },
+                    },
+                ),
+                "b": markov_pump(),
+            },
+        ),
+        "beside a group and tests": RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "c"), ("c", "t")],
+            {
+                "a": markov_pump(),
+                "b": {**unit_spec(40, 1.5), "standby": {"units": 2}},
+                "c": {
+                    **unit_spec(90, 1.5),
+                    "inspection": {"interval": 15.0, "duration": X(0.5)},
+                },
+            },
+        ),
+    }
+
+
+@needs_numba
+@UPKEEP_RUNS
+@pytest.mark.parametrize("name", sorted(markov_rbds()))
+def test_the_engines_agree_on_markov_components(name, options):
+    engines_agree(markov_rbds()[name], options)
+
+
+@needs_numba
+def test_a_markov_component_s_histories_are_the_same_on_both_engines():
+    for rbd in markov_rbds().values():
+        python, compiled = (
+            rbd.simulate_timelines(150.0, mc_samples=60, seed=8, engine=engine)
+            for engine in ("python", "numba")
+        )
+        assert compiled.engine == "numba"
+        assert python.system == compiled.system
+        for node in rbd.components:
+            assert python.components[node] == compiled.components[node]
+
+
+@needs_numba
+def test_a_move_is_ordered_at_its_instant_as_the_change_it_makes():
+    from repyability.rbd import _events, _kernel
+
+    order = _kernel._TIE_CLASS
+    assert order[_kernel._MOVE_DOWN] == _events.FAILURE
+    assert order[_kernel._MOVE_UP] == _events.RESTORATION
+
+
+def test_the_markov_components_left_to_the_python_loop():
+    line = [("s", "a"), ("a", "t")]
+    fails = RepairableRBD(
+        line, {"a": markov_pump(start={"on": 0.9, "off": 0.1})}
+    )
+    plan, _ = _event_loop._stream_plan(fails, 100.0, 1, False)
+    reason = _compiled.unsupported(fails, plan, None, numba=True)
+    assert reason == "a Markov component that may start failed"
+    rbd = RepairableRBD(line, {"a": markov_pump()})
+    now = {"a": NodeState(state="worn")}
+    with pytest.raises(NotImplementedError, match="started from a state"):
+        rbd.availability(
+            100.0, mc_samples=5, seed=2, state=now, engine="numba"
+        )
+    # Held working, it draws nothing, and any engine may take it.
+    held = rbd.availability(
+        100.0, mc_samples=5, seed=2, working_nodes=["a"], engine="python"
+    )
+    assert held.system_uptime == 500.0
 
 
 def nested_rbds():
@@ -1676,6 +1855,29 @@ def capacity_rbds():
             ),
             {},
         ),
+        "Markov states": (
+            RepairableRBD(
+                three,
+                {
+                    "a": markov_pump(
+                        capacity={"on": 70, "worn": 30, "off": 0, "stuck": 0},
+                        start={"on": 0.6, "worn": 0.4},
+                    ),
+                    # Its states' levels, one unlimited; and its own.
+                    "b": markov_pump(
+                        capacity={
+                            "on": np.inf,
+                            "worn": 20,
+                            "off": 0,
+                            "stuck": 0,
+                        }
+                    ),
+                    "c": markov_pump(),
+                },
+                capacity={"c": {60: 0.5, 30: 0.5}},
+            ),
+            {"demand": 90.0},
+        ),
         "large": (
             RepairableRBD(
                 [tuple(e) for e in big._init_args["edges"]],
@@ -1715,6 +1917,21 @@ def test_capacities_numba_does_not_follow():
     assert "more than 63" in _compiled.unsupported(
         wide, plan, object(), numba=True
     )
+    # A Markov component of 4 states takes 2 bits more.
+    pumps = {
+        f"p{i}": markov_pump(
+            capacity={"on": 7, "worn": 3, "off": 0, "stuck": 0}
+        )
+        for i in range(22)
+    }
+    for count, taken in ((21, True), (22, False)):
+        some = dict(list(pumps.items())[:count])
+        rbd = RepairableRBD(
+            [("s", p) for p in some] + [(p, "t") for p in some], some
+        )
+        plan, _ = _event_loop._stream_plan(rbd, 100.0, 1, False)
+        reason = _compiled.unsupported(rbd, plan, object(), numba=True)
+        assert (reason is None) == taken
 
 
 @needs_numba
@@ -1861,11 +2078,170 @@ def test_auto_compiles_long_runs(monkeypatch):
 
     monkeypatch.setattr(_compiled, "Runner", spy)
     monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    # (The loop in numba's cache on disk: loaded, not compiled.)
+    monkeypatch.setattr(_compiled, "cached", lambda: True)
     rbd.availability(100.0, mc_samples=10, seed=1)
     assert not chosen
     monkeypatch.setattr(_compiled, "AUTO_DRAWS", 1)
     rbd.availability(100.0, mc_samples=10, seed=1)
     assert chosen
+
+
+def _auto_runs(monkeypatch, rbd) -> list:
+    """The warnings of two long runs with ``engine="auto"`` in a process
+    that has not said yet that the loop is not compiled; the compiled
+    engine must not run."""
+
+    def compiled(*args, **kwargs):
+        raise AssertionError("compiled")
+
+    monkeypatch.setattr(_compiled, "Runner", compiled)
+    monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    monkeypatch.setattr(_compiled, "AUTO_DRAWS", 1)
+    monkeypatch.setattr(_compiled, "_warned", False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        first = rbd.availability(100.0, mc_samples=10, seed=1)
+        again = rbd.availability(100.0, mc_samples=10, seed=1)
+    identical(first, again)
+    return caught
+
+
+@needs_numba
+def test_auto_does_not_compile_the_loop(monkeypatch):
+    # The loop is not in numba's cache: compiling it takes minutes, so
+    # a run long enough for it stays in Python, with a warning that says
+    # how to compile it, once in a process, pointing at the caller.
+    monkeypatch.setattr(_compiled, "cached", lambda: False)
+    caught = _auto_runs(monkeypatch, plain_rbds()["bridge"])
+    assert [w.category for w in caught] == [RuntimeWarning]
+    assert "repyability.warm_up()" in str(caught[0].message)
+    assert caught[0].filename == __file__
+
+
+def test_auto_says_nothing_without_numba(monkeypatch):
+    # Without numba there is nothing to compile: no warning, and the
+    # cache is not looked for.
+    def cached():
+        raise AssertionError("looked for the cache")
+
+    monkeypatch.setattr(_compiled, "available", lambda: False)
+    monkeypatch.setattr(_compiled, "cached", cached)
+    assert not _auto_runs(monkeypatch, plain_rbds()["bridge"])
+
+
+def test_a_short_run_does_not_look_for_the_cache(monkeypatch):
+    # Looking imports numba: only a run long enough to repay loading the
+    # loop does.
+    def cached():
+        raise AssertionError("looked for the cache")
+
+    monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    monkeypatch.setattr(_compiled, "cached", cached)
+    monkeypatch.setattr(_compiled, "_warned", False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        plain_rbds()["bridge"].availability(100.0, mc_samples=10, seed=1)
+
+
+def test_warm_up_needs_numba(monkeypatch):
+    import repyability
+
+    monkeypatch.setattr(_compiled, "available", lambda: False)
+    with pytest.raises(ImportError, match=r"repyability\[fast\]"):
+        repyability.warm_up()
+
+
+@needs_numba
+def test_warm_up_compiles_the_loop_into_numbas_cache():
+    # After it the loop is ready in this process and numba's cache on
+    # disk holds it (which is asked of numba's dispatcher by names that
+    # are not public: this fails if a numba no longer has them), so
+    # that "auto" loads it in another process.
+    import repyability
+    from repyability.rbd import _kernel
+
+    repyability.warm_up()
+    assert _compiled.compiled()
+    assert _kernel.cached()
+    assert _compiled.cached()
+    for compiled in (
+        _kernel.run_serial,
+        _kernel.group_records,
+        _kernel.trace_capacity,
+    ):
+        assert compiled.signatures
+
+
+@needs_numba
+def test_a_cache_that_cannot_be_read_is_no_cache(monkeypatch, tmp_path):
+    # numba without the names asked, or an index that cannot be read:
+    # the loop is taken as not compiled, whatever reading it raises, and
+    # a run left to "auto" stays in Python.
+    import pickle
+
+    import numba
+
+    import repyability
+    from repyability.rbd import _kernel
+
+    repyability.warm_up()
+    assert _kernel.cached()
+    # An index of this numba's version whose pickle names a module that
+    # is not there: numba's own reading of it raises ModuleNotFoundError.
+    index = tmp_path / "broken.nbi"
+    index.write_bytes(
+        pickle.dumps(numba.__version__, protocol=-1)
+        + b"cno_such_module_of_a_broken_index\nThing\n."
+    )
+    file = _kernel.run_serial._cache._cache_file
+    with monkeypatch.context() as patch:
+        patch.setattr(file, "_index_path", str(index))
+        with pytest.raises(ModuleNotFoundError):
+            file._load_index()
+        assert not _kernel.cached()
+        caught = _auto_runs(patch, plain_rbds()["bridge"])
+        assert [w.category for w in caught] == [RuntimeWarning]
+    assert _kernel.cached()
+    with monkeypatch.context() as patch:
+        patch.setattr(_kernel, "run_serial", object())
+        assert not _kernel.cached()
+
+
+@needs_numba
+@pytest.mark.parametrize("missing", ["group_records", "trace_capacity"])
+def test_the_cache_holds_all_a_run_compiles(monkeypatch, missing):
+    # The loop alone in the cache is not enough: what makes histories
+    # and capacities of its records would still be compiled in a run.
+    import repyability
+    from repyability.rbd import _kernel
+
+    repyability.warm_up()
+    assert _kernel.cached()
+    held = _kernel._in_cache
+    monkeypatch.setattr(
+        _kernel,
+        "_in_cache",
+        lambda compiled: (
+            compiled is not getattr(_kernel, missing) and held(compiled)
+        ),
+    )
+    assert not _kernel.cached()
+
+
+def test_threads_are_told_once(monkeypatch):
+    # Runs on several threads that each find the loop not compiled: one
+    # warning in the process.
+    from concurrent.futures import ThreadPoolExecutor
+
+    said = []
+    monkeypatch.setattr(_compiled, "_warned", False)
+    monkeypatch.setattr(
+        _compiled.warnings, "warn", lambda *args, **more: said.append(args)
+    )
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: _compiled._not_compiled(), range(64)))
+    assert len(said) == 1
 
 
 def random_repairable(seed):

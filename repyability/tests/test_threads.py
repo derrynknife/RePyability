@@ -14,6 +14,7 @@ import pytest
 import surpyval as surv
 
 from repyability import RepairableRBD
+from repyability.rbd.results import plain
 from repyability.tests.catalogue import (
     campaign_kinds,
     nonrepairable_kinds,
@@ -151,3 +152,95 @@ def test_shards_on_threads():
             300.0, shard_map=pool.map, shard_size=10, **options
         )
     np.testing.assert_array_equal(sharded.uptimes, alone.uptimes)
+
+
+def test_lever_analyses_from_threads():
+    # An analysis that rebuilds the diagram keeps its curves on it while
+    # it runs (``RepairableRBD._keeping_curves``) and hands them to each
+    # diagram it rebuilds: from several threads on one diagram, each
+    # call gives what it gives alone, and no error (the exact methods
+    # do not take turns).
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {
+            node: {
+                "reliability": surv.Weibull.from_params(
+                    [100.0 + 20.0 * i, 1.6]
+                ),
+                "repairability": surv.LogNormal.from_params(
+                    [0.5 + 0.1 * i, 0.6]
+                ),
+            }
+            for i, node in enumerate("abc")
+        },
+    )
+
+    def job(i):
+        x = 20.0 + 10.0 * (i % 3)
+        if i % 2:
+            return plain(rbd.tornado(x=x))
+        return plain(rbd.parameter_sensitivity(x=x))
+
+    alone = [job(i) for i in range(8)]
+    for _ in range(3):
+        with ThreadPoolExecutor(4) as pool:
+            assert list(pool.map(job, range(8))) == alone
+
+
+def test_uncertainty_from_threads():
+    # Seeded draws of fitted models' parameters, and the delta method,
+    # from several threads on one diagram give what they give alone.
+    from repyability import NonRepairableRBD
+
+    rng = np.random.default_rng(2)
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            "a": surv.Weibull.fit(1000.0 * rng.weibull(1.5, 40)),
+            "b": surv.Exponential.fit(800.0 * rng.exponential(size=30)),
+        },
+    )
+
+    def job(i):
+        if i % 2:
+            return plain(rbd.uncertainty_importance(400.0, method="delta"))
+        return rbd.sf_uncertainty(400.0, n_draws=50, seed=i).samples
+
+    together(job)
+
+
+def test_a_call_gathers_only_its_own_threads_fits():
+    # A call under way on one thread gathers the offset fits with no
+    # finite maximum that its own draws take, for its one warning; a fit
+    # drawn on another thread meanwhile, outside any call, is warned of
+    # there and then, not gathered into the first thread's call.
+    import threading
+    import warnings
+
+    from repyability.rbd import uncertainty
+
+    class NoMaximum:
+        maximum = uncertainty.NO_FINITE_MAXIMUM
+
+    inside, outside = threading.Event(), threading.Event()
+    found = []
+
+    def call():
+        def run():
+            inside.set()
+            outside.wait(10.0)
+            found.extend(uncertainty._NO_ESTIMATE.get() or [])
+
+        uncertainty.gathered(run)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        thread = threading.Thread(target=call)
+        thread.start()
+        assert inside.wait(10.0)
+        uncertainty._warn_no_estimate(NoMaximum(), "elsewhere")
+        outside.set()
+        thread.join(10.0)
+    assert found == []
+    said = [str(w.message) for w in caught]
+    assert len(said) == 1 and said[0].startswith("elsewhere: ")

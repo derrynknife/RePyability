@@ -70,50 +70,45 @@ def test_a_threshold_of_0_renews_at_every_outage():
 
 
 def test_an_age_past_the_horizon_renews_nothing(monkeypatch):
-    """An age the unit never reaches: the same as no task, to the
-    recursion's own discretisation error, which is first order in the
-    grid step and is bounded from it.
+    """An age the unit never reaches: the same as no task, to the grids'
+    errors.
 
-    Each stretch is worked out on a grid of ``N`` steps (here every
-    stretch is short beside the life's spread, so ``N`` is
-    ``_block_replacement._MIN_STEPS``, 2,000, and the step ``h`` of each
-    stretch is its length over ``N``). The kept side follows the units it
-    keeps through the condition recursion, which carries their failures
-    and the starts after them in cells of one step, a first-order rule;
-    so the two sides differ by ``C / N + O(1 / N**2)``.
+    The two are worked out on grids of their own. The kept side's has
+    ``N`` steps to a stretch (here every stretch is short beside the life's
+    spread, so ``N`` is ``_block_replacement._MIN_STEPS``, 2,000), and its
+    error is second order in the step. It is measured where the two differ
+    most, at 115, against the unit's renewal equations solved apart from
+    the package (by the trapezoidal rule, on steps of 0.04, 0.02 and 0.01
+    extrapolated: 0.0091877387768 down): 4.8e-10 at ``N`` = 1,000, 1.2e-10
+    at 2,000, 3.1e-11 at 4,000 and 8.6e-12 at 8,000, so ``N**2`` times it
+    is 5e-4. The bound is that rounded up to its next power of ten, 1e-3.
+    What is left between the two is the error of the unit with no task,
+    whose grid is not ``N``'s: 3.1e-9 at most over the times, bounded in
+    the same way.
 
-    The order and the constant were measured before this bound was set,
-    as the largest difference over the times checked: 2.17e-7 at
-    ``N`` = 2,000, 1.09e-7 at 4,000 and 5.5e-8 at 8,000. It halves each
-    time ``N`` doubles (ratios 1.99 and 1.98), so it is first order, and
-    ``N`` times it, the constant ``C``, is 4.35e-4, 4.36e-4 and 4.41e-4.
-    (The same holds on a period: an age past the horizon against no task
-    with a shut every 120 differs by 2.7e-7, 1.4e-7 and 7.0e-8 at the
-    same ``N``.) The bound is ``C / N`` with ``C`` rounded up to its next
-    power of ten, 1e-3: 5e-7 at ``N`` = 2,000.
-
-    The test checks the order too, from the values at ``N`` and ``2 N``:
-    the difference shrinks by a factor between sqrt(2) and 2 sqrt(2) (an
-    order between 1/2 and 3/2), so it is the grid's error, which vanishes
-    as the grid is refined, not a fixed one."""
+    The order is checked too, from the errors at ``N`` and ``2 N``: a
+    factor between 2 sqrt(2) and 4 sqrt(2) (an order between 3/2 and
+    5/2)."""
     from repyability.rbd import _block_replacement
 
-    T, C = 300.0, 1e-3
+    T, C, at_115 = 300.0, 1e-3, 0.0091877387768135
     t = np.linspace(0.0, T, 61)
+    never = {"older_than": 1e6}
 
-    def difference():
-        kept = unit({"older_than": 1e6}).point_availability(t)
-        return float(np.max(np.abs(kept - unit().point_availability(t))))
+    def error():
+        return abs(unit(never).point_unavailability(115.0) - at_115)
 
     N = _block_replacement._MIN_STEPS
-    coarse = difference()
-    assert coarse <= C / N
-    assert unit({"older_than": 1e6}).expected_events(T).node_preventive[
+    kept, alone = (unit(task).point_availability(t) for task in (never, None))
+    assert np.max(np.abs(kept - alone)) <= 1e-8
+    coarse = error()
+    assert coarse <= C / N**2
+    assert unit(never).expected_events(T).node_preventive[
         "a"
     ] == pytest.approx(0.0, abs=1e-9)
     monkeypatch.setattr(_block_replacement, "_MIN_STEPS", 2 * N)
-    fine = difference()
-    assert np.sqrt(2.0) * fine <= coarse <= 2.0 * np.sqrt(2.0) * fine
+    fine = error()
+    assert 2.0 * np.sqrt(2.0) * fine <= coarse <= 4.0 * np.sqrt(2.0) * fine
 
 
 @pytest.mark.parametrize(

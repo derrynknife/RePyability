@@ -6,10 +6,13 @@ import math
 
 import numpy as np
 import pytest
+import scipy.stats
 import surpyval as surv
 
 from repyability import NodeState, RepairableRBD
 from repyability.rbd import _curves, _standby_cycle
+from repyability.tests.accuracy import waves
+from repyability.tests.accuracy.transform import Shape
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -34,8 +37,8 @@ def pair(life, repair, crews=1, **standby):
 def test_exponential_units_are_the_chain(lam, mu):
     # The chain of exponential units, followed by uniformization, against
     # the cycle's renewal equation with the same laws: at the grid's
-    # points to 1e-9. Between them the curve is linear, so it is off by
-    # up to an eighth of the chain's second difference over a step.
+    # points to 1e-9. Between them the curve is off by less than a
+    # line would be: an eighth of the chain's second difference over a step.
     chain = _curves._standby_curve(pair(E([lam]), E([mu])), "p")
     step, n = 1 / (1000 * lam), 8000
     curve = _standby_cycle.over_time(E([lam]), E([mu]), step, n)
@@ -227,12 +230,21 @@ def test_the_unit_of_time_does_not_matter():
     "words, rbd",
     [
         (
-            "repair_crews=1",
-            pair(W([1000.0, 2.5]), W([300.0, 1.5]), crews=None),
+            "its repair takes a fixed time",
+            pair(
+                W([1000.0, 2.5]),
+                surv.ExactEventTime.from_params([300.0]),
+                crews=None,
+            ),
         ),
         (
-            "warm spare",
-            pair(W([1000.0, 2.5]), E([0.01]), dormancy_factor=0.5),
+            "a sure switch",
+            pair(
+                W([1000.0, 2.5]),
+                E([0.01]),
+                dormancy_factor=0.5,
+                switching_probability=0.9,
+            ),
         ),
     ],
 )
@@ -243,3 +255,46 @@ def test_what_is_not_followed_over_time_is_refused(words, rbd):
     assert route.route == "refused" and route.reason == str(error.value)
     with pytest.raises(NotImplementedError, match=words):
         rbd.expected_failures([10.0])
+
+
+def test_a_steep_tail_is_read_between_the_grid_s_points():
+    # Between its waves of failures, the pair's probability of being down
+    # rises by e in some 80 hours, and a line between the points of its grid
+    # was 0.13% above it. The right value is by Laplace transforms.
+    life = LN([7.65, 0.125], gamma=2300.0, f0=0.1)
+    repair = surv.Gamma.from_params([1.2, 1.0])
+    lives = Shape(scipy.stats.lognorm(0.125, scale=math.exp(7.65)), 2300, 0.1)
+    repairs = Shape(scipy.stats.gamma(1.2), 0.0)
+    t = np.array([4660.0, 7150.0, 7160.0, 7170.0])
+    right = [waves.values(lives, repairs, 0.6, x)[0] for x in t]
+    rbd = pair(life, repair, switching_probability=0.6)
+    found = rbd.point_unavailability(t)
+    assert found == pytest.approx(right, rel=5e-4, abs=0)
+
+
+@pytest.mark.parametrize("unit", [1.0, 1e-6])
+@pytest.mark.parametrize("shape", [0.3, 0.7, 1.0, 2.0])
+@pytest.mark.parametrize("switch", [1.0, 0.999, 0.95])
+def test_the_first_instants_asked_for_with_a_late_time(switch, shape, unit):
+    # So soon after 0 no repair is over, and the lives are a power of the
+    # time: one unit has failed by then with probability F, both with F^2
+    # times a ratio of gamma functions. Asked for with a late time, the
+    # curve read these on a line from 0 to its finest grid's first point:
+    # 3.8e-11 failures for 1.0e-10 at 4e-12 h.
+    life, repair = W([1000.0 * unit, shape]), LN([math.log(300 * unit), 0.5])
+    rbd = pair(life, repair, switching_probability=switch)
+    t = np.array([1e-14, 4e-12, 1e-9, 1e-5]) * unit
+    first = -np.expm1(-((t / (1000.0 * unit)) ** shape))
+    if shape < 1.0:
+        assert first[-1] < 1e-2
+    both = math.gamma(1 + shape) ** 2 / math.gamma(1 + 2 * shape) * first**2
+    events = rbd.expected_events(np.append(t, 5000.0 * unit))
+    units = events.node_corrective["p"][:-1]
+    near = first < 1e-3  # where a third failure is next to nothing
+    assert units[near] == pytest.approx(
+        (first + switch * both)[near], rel=1e-3, abs=0
+    )
+    down = rbd.point_unavailability(np.append(t, 5000.0 * unit))[:-1]
+    seen = near & (both > 1e-30)
+    right = (1.0 - switch) * first + switch * both
+    assert down[seen] == pytest.approx(right[seen], rel=1e-3, abs=0)

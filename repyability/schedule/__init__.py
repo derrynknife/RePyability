@@ -26,16 +26,28 @@ ends.
 - ``task_value``: what a task is worth against not doing it (with
   ``Replaces(part)``: block replacement on its dates against running to
   failure; with ``Finds(device, ...)``: tests of a hidden failure on its
-  dates against never testing; with ``Services(plan, effect=)``: a
-  service, by default an accepted cost with no effect on the life, or
-  with a stated ``Restoration`` or fitted ``Condition``, simulated), by
-  calendar period, as present values with a ``discount``.
+  dates against never testing; with ``Inspects(part, pf_interval=)``:
+  inspections for a warning on its dates against running to failure; with
+  ``Services(plan, effect=)``: a service, by default an accepted cost with no
+  effect on the life; one that keeps the unit on its life, with a
+  ``HazardRatio`` while it is overdue; or with a stated ``Restoration`` or
+  fitted ``Condition``, simulated), by calendar period, as present values
+  with a ``discount``.
+- ``Package`` and ``Strategy``: packages of tasks done together on one
+  visit, and what happens when visits of different packages meet (a
+  bigger visit covers a smaller one); ``Strategy.visits`` gives the stops,
+  their costs, hours and downtime, against each package on its own.
+- ``best_packages``: which tasks to do together, and how often: of the
+  packages offered, those with the least cost or downtime over a period,
+  each ``TaskChoice`` saying where a task may go and what it does.
 
 ``README.md`` in this package records the use cases, the question each
 answers and how it is solved.
 """
 
 from repyability.schedule._calendar import CalendarContext
+from repyability.schedule._changes import Change
+from repyability.schedule._does import Finds, Inspects, Replaces
 from repyability.schedule._duty import (
     Continuous,
     DutyPlan,
@@ -51,11 +63,30 @@ from repyability.schedule._forecast import (
     failures_by_period,
     shutdown_spec,
 )
+from repyability.schedule._package_search import (
+    BestPackages,
+    TaskChoice,
+    best_packages,
+)
+from repyability.schedule._packages import (
+    Alignment,
+    Package,
+    PackageSummary,
+    PackageTask,
+    PairAlignment,
+    Stop,
+    Strategy,
+    StrategyByPeriod,
+    StrategyTotals,
+    StrategyVisits,
+    Visit,
+)
 from repyability.schedule._recurrence import (
     Recurrence,
     RecurrenceNotes,
     Season,
 )
+from repyability.schedule._service import Condition, HazardRatio, Services
 from repyability.schedule._task import (
     LongRunValue,
     Task,
@@ -73,14 +104,7 @@ from repyability.schedule._usage import (
     UsageDue,
     UsageForecast,
 )
-from repyability.schedule._value import (
-    Condition,
-    Finds,
-    Replaces,
-    Services,
-    TaskValue,
-    task_value,
-)
+from repyability.schedule._value import TaskValue, task_value
 
 __all__ = [
     "CalendarContext",
@@ -106,8 +130,25 @@ __all__ = [
     "Task",
     "TaskDue",
     "LongRunValue",
+    "Package",
+    "Alignment",
+    "BestPackages",
+    "Change",
+    "PackageSummary",
+    "PackageTask",
+    "PairAlignment",
+    "Stop",
+    "Strategy",
+    "StrategyByPeriod",
+    "StrategyTotals",
+    "StrategyVisits",
+    "TaskChoice",
+    "Visit",
+    "best_packages",
     "Condition",
     "Finds",
+    "HazardRatio",
+    "Inspects",
     "Replaces",
     "Services",
     "TaskValue",

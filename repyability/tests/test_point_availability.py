@@ -17,11 +17,14 @@ import pytest
 import scipy.stats as st
 import surpyval as surv
 from scipy.integrate import quad
+from scipy.linalg import expm
+from scipy.special import comb
 from scipy.special import gamma as gamma_function
 
 import repyability.rbd._point_availability as point_availability
-from repyability import NodeState, RepairableRBD
+from repyability import DegradingNode, NodeState, RepairableRBD, StandbyModel
 from repyability.rbd import _curves
+from repyability.rbd._point_availability import since_start
 from repyability.tests.test_performance_equivalence import (
     instrument_air,
     repairable_rbds,
@@ -575,6 +578,51 @@ def test_units_dead_on_arrival_and_units_that_never_fail():
     assert values[3] == pytest.approx(1.0, abs=1e-6)
 
 
+@pytest.mark.parametrize("repairs", [0.1, 0.25, 1.0])
+@pytest.mark.parametrize("t", [1e-4, 1e-3, 1.0])
+def test_the_first_moments_of_units_dead_on_arrival(repairs, t):
+    """One in five is dead on arrival, and none that works fails so soon: it
+    is down from 0 for a repair, and for another with each that is dead. (The
+    law of so long a time, cut into even parts at the middles of those that
+    were not, was cut without end where a part ended just past a bend: at
+    0.1 and 0.25 repairs an hour, over 1e-3 hours.)"""
+    dead = 0.2
+    rbd = alone(unit(W([9e5, 2.0], f0=dead), E([repairs])))
+    out = 1.0 - math.exp(-repairs * (1.0 - dead) * t)
+    failures = dead + dead**2 / (1.0 - dead) * out
+    assert rbd.expected_failures(t) == pytest.approx(failures, rel=1e-8)
+    down = dead * (1.0 - out)
+    assert rbd.point_unavailability(t) == pytest.approx(down, rel=1e-8)
+
+
+@pytest.mark.parametrize(
+    "dead, repairs", [(0.5, 10.0), (0.2, 7.0), (0.35, 30.0)]
+)
+def test_the_last_of_the_units_dead_on_arrival_are_back(dead, repairs):
+    # Down since 0 are those dead on arrival, and again each time one is put
+    # in: fewer and fewer, by a rate less than the repairs'. Here they are
+    # next to all that are down for over ten repairs, the last few of them on
+    # the grid's own steps once (0.13% too many).
+    rbd = alone(unit(W([3e3, 6.0], f0=dead), E([repairs])))
+    t = np.array([4.0, 8.0, 12.0, 16.0]) / (repairs * (1.0 - dead))
+    right = dead * np.exp(-repairs * (1.0 - dead) * t)
+    down = rbd.point_unavailability(np.append(t, 3e4))[:-1]
+    np.testing.assert_allclose(down, right, rtol=1e-4)
+
+
+@pytest.mark.parametrize("shape", [0.5, 0.7, 1.5])
+def test_the_first_moments_of_a_unit_replaced_at_an_age(shape):
+    # As one never replaced has them, and whatever else is asked for: down
+    # are those that have failed. (Asked for with a later time, half of them
+    # were missing at 1e-9 h, or there were many times as many.)
+    life = W([1000.0, shape])
+    replaced = {"interval": 500.0}
+    rbd = alone(unit(life, E([0.05]), preventive=replaced))
+    t = np.array([1e-10, 1e-8, 1e-6, 1e-4])
+    down = rbd.point_unavailability(np.append(t, 5000.0))[:-1]
+    np.testing.assert_allclose(down, life.ff(t), rtol=1e-4, atol=1e-18)
+
+
 def test_a_lifetime_known_exactly():
     # Failing at exactly 10 and repaired at rate 1: up to 10, then down
     # until the first repair ends (the next unit fails after 20).
@@ -607,9 +655,18 @@ def test_the_error_falls_as_the_square_of_the_step(monkeypatch):
     # the grid's own (the coarsest was 1.5e-7 off at 3 h without them),
     # and so does the start of a mission.
     assert np.abs(points[0] - points[2])[~late].max() < 5e-9
-    assert np.abs(missions[0] - missions[2]).max() < 5e-9
+    coarsest = np.abs(missions[0] - missions[2])
+    assert coarsest[[0, 2]].max() < 5e-9
     assert np.abs(points[1] - points[2]).max() < 5e-8
     assert np.abs(missions[1] - missions[2]).max() < 5e-9
+    # Over 300 h the coarsest grid's mission is as far off as its points
+    # are, as the unit's own downtime on that grid is: 5.4e-9, falling as
+    # the square of the step too. (Read on a line between the points it was
+    # 1.3e-9, the line's own error there being of the other sign.)
+    assert coarsest[1] / np.abs(missions[1] - missions[2])[1] > 8.0
+    monkeypatch.setattr(_curves, "_POINT_STEPS", 500)
+    down = rbd.expected_events(300.0).node_downtime["c"] / 300.0
+    assert 1.0 - missions[0][1] == pytest.approx(down, rel=1e-9, abs=0.0)
 
 
 def _on_one_grid(rbd, horizon, steps, **state):
@@ -739,8 +796,10 @@ def test_the_last_point_of_a_grid_is_as_the_others():
 
 
 def test_later_maintenance_on_a_grid_of_its_own(monkeypatch):
-    # The fine grid of ``ChainDips`` at half and double its resolution:
-    # the error falls as the fourth power of its step.
+    # The grid of ``ChainDips`` at half and double its resolution: the error
+    # falls as the fourth power of its step. (Without the finer ones on which
+    # each maintenance starts, which cover these times too.)
+    monkeypatch.setattr(point_availability, "_CHAIN_GRIDS", 0)
     rbd = alone(
         unit(
             FIXED([20.0]),
@@ -748,7 +807,7 @@ def test_later_maintenance_on_a_grid_of_its_own(monkeypatch):
             preventive=age(10.0, GAMMA([3.0, 2.0])),
         )
     )
-    t = 10.0 * np.arange(2, 7)[:, None] + np.linspace(0.0, 8.0, 33)[None, :]
+    t = 10.0 * np.arange(2, 7)[:, None] + np.linspace(5.6, 9.0, 33)[None, :]
     values = []
     for steps in [10, 20, 40]:
         monkeypatch.setattr(point_availability, "_CHAIN_STEPS", steps)
@@ -758,6 +817,161 @@ def test_later_maintenance_on_a_grid_of_its_own(monkeypatch):
         / np.abs(values[2] - values[1]).max()
     )
     assert ratio > 10.0
+
+
+@pytest.mark.parametrize("shape, rate", [(1.0, 5.0), (3.0, 2.0), (0.5, 1.0)])
+def test_later_maintenance_from_its_start(shape, rate):
+    # Units that never fail before they are replaced, at an age of 10, in
+    # gamma times: the n-th maintenance starts at 10 n + T, T the sum of n -
+    # 1 of them, a gamma time too. The curve bends at each due time, and its
+    # values soon after were read across the bend: 36% off a thousandth of
+    # an hour after the second.
+    rbd = alone(
+        unit(
+            FIXED([20.0]),
+            E([1.0]),
+            preventive=age(10.0, GAMMA([shape, rate])),
+        )
+    )
+    after = np.array([1e-6, 1e-4, 1e-2, 0.1, 0.3, 1.0, 3.0, 9.0])
+    for n in (2, 3, 6):
+        down = np.zeros(len(after))
+        for m in range(1, n + 1):
+            since = 10.0 * (n - m) + after
+            started = st.gamma.cdf(since, shape * (m - 1), scale=1.0 / rate)
+            if m == 1:
+                started = np.ones(len(after))
+            over = st.gamma.cdf(since, shape * m, scale=1.0 / rate)
+            waiting = st.gamma.sf(since, shape * (m - 1), scale=1.0 / rate)
+            going = st.gamma.sf(since, shape * m, scale=1.0 / rate)
+            # From the smaller chances, to keep their digits.
+            down += np.where(
+                (started < 0.5) | (m == 1), started - over, going - waiting
+            )
+        # The chances of a sum of times add to 1, each to its rounding.
+        np.testing.assert_allclose(
+            rbd.point_unavailability(10.0 * n + after),
+            down,
+            rtol=1e-6,
+            atol=1e-15,
+        )
+
+
+@pytest.mark.parametrize("shape", [0.2, 0.4, 1.0, 30.0])
+def test_the_two_hundredth_maintenance(shape):
+    # The same units, replaced at an age of 100 for 0.2 on average: while the
+    # n-th has hardly ever begun yet, and once it is all but over. The grid of
+    # a sum of so many times grew too coarse for how each of a small shape
+    # begins: 0.02% off by the twentieth, and a chance of 3.7e-9 of the
+    # sixtieth was given as none.
+    rbd = alone(
+        unit(
+            FIXED([1000.0]),
+            E([1.0]),
+            preventive=age(100.0, GAMMA([shape, shape / 0.2])),
+        )
+    )
+    chances = np.array([1e-8, 1e-5, 0.01, 0.5])
+    for n in (20, 60, 200):
+        late = st.gamma.ppf(chances, shape * (n - 1), scale=0.2 / shape)
+        over = st.gamma.isf(chances, shape * n, scale=0.2 / shape)
+        t = 100.0 * n + np.sort(np.concatenate([late, over]))
+        down = np.zeros(len(t))
+        for m in range(1, int(t[-1] // 100.0) + 1):
+            since = np.maximum(t - 100.0 * m, 0.0)
+            begun = [np.ones(len(t)), np.zeros(len(t))]
+            if m > 1:
+                law = st.gamma(shape * (m - 1), scale=0.2 / shape)
+                begun = [law.cdf(since), law.sf(since)]
+            law = st.gamma(shape * m, scale=0.2 / shape)
+            early = law.cdf(since) < 0.5
+            down += (t > 100.0 * m) * np.where(
+                early, begun[0] - law.cdf(since), law.sf(since) - begun[1]
+            )
+        np.testing.assert_allclose(
+            rbd.point_unavailability(t), down, rtol=1e-4
+        )
+
+
+def test_later_maintenance_that_ends_abruptly():
+    # As above, in times uniform over [0, 2], whose sums' distribution is
+    # Irwin and Hall's. A time that is as likely to be at its longest as at
+    # any other is over up to a cell after that for the units that come late
+    # in a cell, without which 0.4% of them were lost each time.
+    def over(n, s):
+        """The chance that ``n`` such times come to ``s`` or less."""
+        x, k = np.clip(0.5 * s, 0.0, n)[:, None], np.arange(n + 1)
+        terms = (-1.0) ** k * comb(n, k) * np.maximum(x - k, 0.0) ** n
+        return terms.sum(axis=1) / math.factorial(n)
+
+    uniform = surv.Uniform.from_params([0.0, 2.0])
+    rbd = alone(unit(FIXED([20.0]), E([1.0]), preventive=age(10.0, uniform)))
+    after = np.array([0.1, 0.7, 1.3, 1.9, 2.5, 4.1, 5.9])
+    for n in (2, 3, 6):
+        down = np.zeros(len(after))
+        for m in range(1, n + 1):
+            since = 10.0 * (n - m) + after
+            before = over(m - 1, since) if m > 1 else 1.0
+            down += before - over(m, since)
+        np.testing.assert_allclose(
+            rbd.point_unavailability(10.0 * n + after), down, atol=1e-8
+        )
+
+
+@pytest.mark.parametrize("rate", [235.8, 23.58, 2.358])
+def test_maintenance_far_shorter_than_the_repair_at_first(rate):
+    # A unit under repair at 0, for an exponential time, and never failing
+    # before it is replaced, at an age of 500, in a gamma time: the n-th
+    # replacement starts once the repair, n ages and n - 1 of those times are
+    # over. The grid that follows the repair is wider than a time of a
+    # hundredth of an hour, which lost 8% of the units at each replacement.
+    mu, x = 0.0115, np.array([600.0, 1100.0, 1700.0, 2600.0])
+    rbd = alone(
+        unit(FIXED([1000.0]), E([mu]), preventive=age(500.0, GAMMA([2, rate])))
+    )
+    started = np.zeros(len(x))
+    for n in range(1, 6):
+        since, k = np.maximum(x - 500.0 * n, 0.0), 2 * (n - 1)
+        if n == 1:
+            started += -np.expm1(-mu * since)
+            continue
+        started += st.gamma.cdf(since, k, scale=1.0 / rate)
+        started -= (
+            (rate / (rate - mu)) ** k
+            * np.exp(-mu * since)
+            * st.gamma.cdf(since, k, scale=1.0 / (rate - mu))
+        )
+    state = {"c": NodeState(alive=False)}
+    given = [
+        rbd.expected_events(end, state=state).node_preventive["c"] for end in x
+    ]
+    np.testing.assert_allclose(given, started, rtol=1e-7)
+
+
+def test_the_instant_that_two_dates_a_rounding_apart_are():
+    # 518 is 45 after 473, and so is a date a rounding before 45: what
+    # happens at either has happened by then, whichever is the nearer.
+    a, b = np.nextafter(45.0, 0.0), 45.0
+    given = since_start(np.array([517.0, 518.0, 519.0]), 473.0, [a, b])
+    np.testing.assert_array_equal(given, [44.0, 45.0, 46.0])
+    # A unit upgraded at 473 as it is replaced, in 45 hours, is back at 518,
+    # and so is one whose replacement was under way: neither is down then.
+    rbd = alone(
+        unit(
+            W([1000.0, 4.257], f0=0.4),
+            FIXED([4.0]),
+            preventive=age(428.0, FIXED([45.0])),
+            upgrade={
+                "at": 473.0,
+                "reliability": W([1500.0, 1.45]),
+                "replace_in_service": True,
+            },
+        )
+    )
+    just_after = 518.0 * (1.0 + 1e-9)
+    at, after = rbd.point_unavailability([518.0, just_after])
+    np.testing.assert_allclose(at, after, rtol=1e-6)
+    assert at < 1e-3
 
 
 # -- Arguments ----------------------------------------------------------------
@@ -841,14 +1055,180 @@ def test_identical_components_share_one_curve(monkeypatch):
     assert shared[1:] == apart[1:]
 
 
+def test_identical_units_replaced_at_an_age_share_one_curve(monkeypatch):
+    # The same life, repair, age and time that a replacement takes: one curve,
+    # giving what a curve each gives. Another age, or time, is another curve.
+    def spec(age=60.0, takes=0.3, **more):
+        return dict(
+            unit(W([100.0, 2.5]), LN([0.5, 0.6])),
+            preventive={
+                "policy": "age",
+                "interval": age,
+                "duration": takes and LN([takes, 0.3]),
+            },
+            **more,
+        )
+
+    upgrade = {"reliability": W([200.0, 2.5]), "at": 90.0, "cost": 0.0}
+    specs = {
+        "a": spec(),
+        "b": spec(),
+        "older": spec(70.0),
+        "slower": spec(takes=0.4),
+        "at once": spec(takes=None),
+        "at once too": spec(takes=None),
+        "upgraded": spec(upgrade=upgrade),
+    }
+    nodes = ["s", *specs, "t"]
+    rbd = RepairableRBD(list(zip(nodes[:-1], nodes[1:])), specs)
+    x = np.array([0.0, 30.0, 62.0, 300.0])
+    curves = _curves._availability_curves(rbd, 300.0, (), True)
+    assert curves["a"] is curves["b"]
+    assert curves["at once"] is curves["at once too"]
+    assert len({id(curve) for curve in curves.values()}) == 5
+    monkeypatch.setattr(_curves, "_curve_twin", lambda *a: None)
+    for node, curve in _curves._availability_curves(
+        rbd, 300.0, (), True
+    ).items():
+        np.testing.assert_array_equal(
+            curves[node].down_at(x), curve.down_at(x)
+        )
+        for ours, own in zip(curves[node].events(x), curve.events(x)):
+            np.testing.assert_array_equal(ours, own)
+
+
+def test_a_curve_components_share_is_asked_once(monkeypatch):
+    # Over a window, the integrals ask each node's curve for its values
+    # and its counts at their points: a curve two components share is
+    # asked once for both, as often as a curve of one component, and
+    # the values are those of asking it for each.
+    class Counted:
+        def __init__(self, curve, calls):
+            self.curve, self.calls = curve, calls
+
+        def at(self, x):
+            self.calls.append("at")
+            return self.curve.at(x)
+
+        def events(self, x):
+            self.calls.append("events")
+            return self.curve.events(x)
+
+        def __getattr__(self, name):
+            return getattr(self.curve, name)
+
+    def spec(scale=100.0):
+        return unit(W([scale, 1.6]), LN([0.5, 0.6]))
+
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {"a": spec(), "b": spec(), "c": spec(120.0)},
+        downtime_cost_rate=5.0,
+    )
+    asked: dict = {}
+    plain = _curves._unit_curve
+
+    def counted(rbd, node, *args, **kwargs):
+        return Counted(
+            plain(rbd, node, *args, **kwargs), asked.setdefault(node, [])
+        )
+
+    monkeypatch.setattr(_curves, "_unit_curve", counted)
+    shared = (rbd.expected_failures(1000.0), rbd.expected_cost(1000.0))
+    assert set(asked) == {"a", "c"}
+    assert asked["a"] == asked["c"]
+    once = len(asked["a"])
+    asked.clear()
+    monkeypatch.setattr(_curves, "_curve_twin", lambda *a: None)
+    apart = (rbd.expected_failures(1000.0), rbd.expected_cost(1000.0))
+    assert [len(asked[node]) for node in "abc"] == [once] * 3
+    assert shared == apart
+
+
+def test_components_that_share_a_curve_have_results_of_their_own():
+    # The curve's counts serve both components, but each one's arrays
+    # in the result are its own: writing into one leaves the other's.
+    def spec():
+        return unit(W([100.0, 1.6]), LN([0.5, 0.6]))
+
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": spec(), "b": spec()},
+    )
+    events = rbd.expected_events(np.array([100.0, 1000.0]))
+    for name in (
+        "node_failures",
+        "node_corrective",
+        "node_preventive",
+        "node_inspections",
+        "node_downtime",
+    ):
+        by_node = getattr(events, name)
+        np.testing.assert_array_equal(by_node["a"], by_node["b"])
+        assert not np.shares_memory(by_node["a"], by_node["b"])
+
+
 def test_a_curve_is_followed_about_as_far_as_it_takes_to_settle():
     # Its distance from the long-run value falls cycle by cycle: the curve
     # is followed until it has kept within 1e-10 for a quarter of its
     # length, not four times as far (as before) when it has not yet.
     rbd = alone(unit(W([80.0, 1.6]), LN([0.5, 0.6])))
     curve = _curves._unit_curve(rbd, "c", 5000.0)
-    off = np.abs(curve.at(curve.times) - curve.long_run)
+    off = np.abs(curve.down_at(curve.times) - curve.long_run_down)
     settled = curve.times[np.flatnonzero(off >= 1e-10)[-1]]
     tail = curve.times[len(curve.times) - len(curve.times) // 4 :]
-    assert np.all(np.abs(curve.at(tail) - curve.long_run) < 1e-10)
+    assert np.all(np.abs(curve.down_at(tail) - curve.long_run_down) < 1e-10)
     assert curve.times[-1] < 2.0 * settled
+
+
+@pytest.mark.parametrize(
+    "repair",
+    [
+        surv.LogNormal.from_params([2.0, 0.5]),
+        surv.ExactEventTime.from_params(8.0),
+        "instant",
+    ],
+    ids=["lognormal", "fixed", "instant"],
+)
+def test_a_time_however_short(repair):
+    # Those dead on arrival alone have failed: down for a repair that takes
+    # time, and for one that takes none replaced until one works.
+    dead = 0.1
+    life = surv.Weibull.from_params([5000.0, 3.0], f0=dead)
+    spec = {"reliability": life, "repairability": repair}
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    instant = repair == "instant"
+    for t in (1e-300, 1e-200, 1e-160, 1e-100, 1e-20, 1e-13, 1e-11, 1e-10):
+        down = rbd.point_unavailability(np.array([t]))[0]
+        assert down == pytest.approx(0.0 if instant else dead, rel=1e-12)
+        failures = rbd.expected_events(t).node_failures["a"]
+        right = dead / (1.0 - dead) if instant else dead
+        assert failures == pytest.approx(right, rel=1e-12)
+
+
+@pytest.mark.parametrize("kind", ["degrading", "standby"])
+def test_a_life_of_several_that_may_never_end_a_hundred_lives_on(kind):
+    # Two exponential lives in turn, of which three in twenty of the second
+    # never end: the unit fails ever less often as those that will not come
+    # in, by a chain of four states (the last for good).
+    first, second, mended = 0.01, 0.005, 0.05
+    lives = [
+        surv.Exponential.from_params([first]),
+        surv.Exponential.from_params([second], lfp_p=0.85),
+    ]
+    rates = np.zeros((4, 4))
+    rates[0, 1], rates[0, 3] = 0.85 * first, 0.15 * first
+    rates[1, 2], rates[2, 0] = second, mended
+    rates -= np.diag(rates.sum(axis=1))
+    if kind == "degrading":
+        life = DegradingNode([(2.0, lives[0]), (1.0, lives[1])])
+    else:
+        life = StandbyModel(lives, k=1)
+    spec = {
+        "reliability": life,
+        "repairability": surv.Exponential.from_params([mended]),
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    t = 300.0 * np.array([1.0, 20.0, 60.0, 100.0])
+    right = [expm(rates * x)[0, 2] for x in t]
+    np.testing.assert_allclose(rbd.point_unavailability(t), right, rtol=1e-5)

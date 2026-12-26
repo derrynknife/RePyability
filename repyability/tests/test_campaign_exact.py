@@ -4,19 +4,25 @@ place at a time, against closed forms, ``PhasedMission``, the use case's
 hand-worked numbers and a simulation written out here."""
 
 import json
+import re
 
 import numpy as np
 import pytest
 import surpyval as surv
 
 from repyability import (
+    BlockSetting,
     Campaign,
     Leg,
+    MissionPhase,
     NodeState,
     NonRepairableRBD,
+    PerfectReliability,
     PhasedMission,
+    RegressionNode,
 )
 from repyability.rbd import _campaign_exact
+from repyability.tests import catalogue
 from repyability.tests.test_campaign import (
     AGES,
     ENGINE,
@@ -187,6 +193,140 @@ def test_a_leg_of_one_mission_is_the_mission_and_a_period_the_diagram():
     )
 
 
+def test_a_leg_flies_a_mission_as_it_is_or_refuses_it():
+    # Every kind of mission drawn as one diagram: a campaign that flies it
+    # once completes with its reliability, or the leg does not take it.
+    pair = NonRepairableRBD(
+        [("s", "g1"), ("s", "g2"), ("g1", "v"), ("g2", "v"), ("v", "t")],
+        {"g1": GENERATOR, "g2": ENGINE, "v": PerfectReliability},
+        k={"v": 1},
+    )
+    kinds = {
+        **catalogue.mission_kinds(),
+        "votes": PhasedMission.from_diagram(
+            pair,
+            [
+                MissionPhase("up", 50.0, k={"v": 2}),
+                MissionPhase("on", 70.0, blocks={"g2": "not_needed"}),
+                MissionPhase("down", 30.0),
+            ],
+        ),
+    }
+    taken = {}
+    for kind, mission in kinds.items():
+        try:
+            leg = Leg("one", mission)
+        except ValueError:
+            continue
+        done = Campaign([leg], {"new": {}}).completion()
+        taken[kind] = done.campaign["new"], mission.reliability()
+    assert list(taken) == ["votes"]
+    for found, own in taken.values():
+        assert found == pytest.approx(own, rel=1e-13)
+
+
+@pytest.mark.parametrize("given", ["model", "covariates"])
+def test_a_life_every_phase_sets_alike_is_the_component_s(given):
+    # A pump run at load 2 in both phases (125 on average, not its node's
+    # 500 at load 1), or on a model of the phases' own as short.
+    node = RegressionNode(catalogue.ph(), covariates=[1.0])
+    line = NonRepairableRBD([("s", "pump"), ("pump", "t")], {"pump": node})
+    hard = RegressionNode(catalogue.ph(), covariates=[2.0])
+    rate = -np.log(float(np.ravel(hard.sf(100.0))[0])) / 100.0
+    assert rate == pytest.approx(1 / 125.0, rel=1e-6)
+    setting = (
+        BlockSetting(covariates=[2.0])
+        if given == "covariates"
+        else BlockSetting(model=surv.Exponential.from_params([rate]))
+    )
+    mission = PhasedMission.from_diagram(
+        line,
+        [
+            MissionPhase("up", 4.0, blocks={"pump": setting}),
+            MissionPhase("on", 6.0, blocks={"pump": setting}),
+        ],
+    )
+    # Three missions of 10 h each.
+    campaign = Campaign([Leg("fly", mission, count=3)], {"A": {"pump": 70.0}})
+    works = np.exp(-30.0 * rate)
+    assert campaign.completion().campaign["A"] == pytest.approx(works, 1e-12)
+    found = campaign.failures()
+    assert found.demands["pump"][0] == pytest.approx(1.0 - works, 1e-12)
+    # The simulation draws the same life.
+    if given == "model":
+        drawn = campaign.completion(
+            method="simulate", mc_samples=20_000, seed=5
+        )
+        error = np.sqrt(works * (1.0 - works) / 20_000)
+        assert abs(drawn.campaign["A"] - works) < 4.0 * error
+
+
+def test_missions_whose_lives_change_by_phase_are_one_mission():
+    # What a leg's refusal says to do: every mission's phases, one after
+    # another, are one mission, its chance that they all succeed.
+    line = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": GENERATOR})
+    hard = BlockSetting(model=surv.Exponential.from_params([0.05]))
+
+    def flights(count):
+        return PhasedMission.from_diagram(
+            line,
+            [
+                phase
+                for k in range(count)
+                for phase in (
+                    MissionPhase((k, "up"), 2.0, blocks={"a": hard}),
+                    MissionPhase((k, "on"), 8.0),
+                )
+            ],
+        )
+
+    with pytest.raises(ValueError, match="make one mission of them all"):
+        Leg("fly", flights(1), count=5)
+    assert flights(5).reliability() == pytest.approx(
+        np.exp(-5 * (2.0 * 0.05 + 8.0 / 600.0)), rel=1e-12
+    )
+
+
+@pytest.mark.parametrize("family", ["ph", "weibull_aft"])
+def test_legs_at_other_covariates_are_campaigns_handed_on(family):
+    # As the refusal says: the state after the first leg starts a campaign
+    # of the second, the pump's age times the factor given where the load
+    # rescales its time. Together they are the mission of both.
+    fit = getattr(catalogue, family)()
+
+    def line(load):
+        return NonRepairableRBD(
+            [("s", "pump"), ("pump", "t")],
+            {"pump": RegressionNode(fit, covariates=[load])},
+        )
+
+    easy = Leg("easy", line(1.0), duration=60.0)
+    hard = Leg("hard", line(2.0), duration=10.0)
+    with pytest.raises(ValueError, match="make the legs separate") as refused:
+        Campaign([easy, hard], {"A": {}})
+    given = re.search(r"ages of 'pump' times ([\d.e+-]+),", str(refused.value))
+    assert (given is None) == (family == "ph")
+    factor = 1.0 if given is None else float(given[1])
+
+    first = Campaign([easy], {"A": {}})
+    state = first.hand_off("easy", failed={})
+    age = state.members["A"]["pump"].age
+    assert age == 60.0
+    second = Campaign([hard], {"A": {"pump": age * factor}})
+    both = PhasedMission.from_diagram(
+        line(1.0),
+        [
+            MissionPhase("easy", 60.0),
+            MissionPhase(
+                "hard", 10.0, blocks={"pump": BlockSetting(covariates=[2.0])}
+            ),
+        ],
+    )
+    assert first.completion().campaign["A"] * second.completion().campaign[
+        "A"
+    ] == pytest.approx(both.reliability(), rel=1e-5)
+
+
 def test_a_component_failed_at_the_start_fails_what_needs_it():
     campaign = Campaign(
         legs(), {"A": {**AGES["A"], "g1": NodeState(age=90.0, alive=False)}}
@@ -267,6 +407,115 @@ def test_with_nothing_swapped_the_failures_and_states_are_closed_forms():
     np.testing.assert_array_equal(at.age["B"]["e1"], [1218.0, 1398.0, 1416.0])
     assert "'deployed' 2.03207" in repr(found)
     assert "CampaignStates(exact" in repr(at)
+
+
+def followed(life, legs, stock):
+    """A new unit flown through ``legs`` (each its missions' count, their
+    hours, whether it swaps and whether it repairs) with ``stock`` spares, by
+    the chance of each state it can be in: its age, whether it works, and the
+    spares left. By leg, the expected missions completed, failures and units
+    issued, and the chance it is failed at the end; and at the campaign's end
+    the mean age of a unit that works."""
+    alive = float(np.ravel(life.sf(0.0))[0])
+    states = {(0.0, True, stock): alive, (0.0, False, stock): 1.0 - alive}
+    completed, failures, issued, failed = np.zeros((4, len(legs)))
+    failures[0] = 1.0 - alive
+
+    def after(leg, outcomes):
+        reached = {}
+        for state, chance in states.items():
+            for share, to in outcomes(leg, *state, chance):
+                reached[to] = reached.get(to, 0.0) + chance * share
+        return reached
+
+    def fly(leg, age, works, spares, chance):
+        hours = legs[leg][1]
+        lasts = float(left(life, age, hours)[0]) if works else 0.0
+        completed[leg] += chance * lasts
+        failures[leg] += chance * (works - lasts)
+        yield lasts, (age + hours, True, spares)
+        yield 1.0 - lasts, (0.0, False, spares)
+
+    def swap(leg, age, works, spares, chance):
+        if works or not spares:
+            yield 1.0, (age, works, spares)
+            return
+        issued[leg] += chance
+        yield from repair(leg, age, works, spares - 1, chance)
+
+    def repair(leg, age, works, spares, chance):
+        if works:
+            yield 1.0, (age, works, spares)
+            return
+        failures[leg] += chance * (1.0 - alive)
+        yield alive, (0.0, True, spares)
+        yield 1.0 - alive, (0.0, False, spares)
+
+    for leg, (count, _, swaps, repairs) in enumerate(legs):
+        done = [swap] * swaps + [repair] * repairs
+        for step in [swap] * swaps + [fly, *done] * count:
+            states = after(leg, step)
+        failed[leg] = sum(p for (_, up, _), p in states.items() if not up)
+    works = {age: 0.0 for age, up, _ in states if up}
+    for (age, up, _), chance in states.items():
+        if up:
+            works[age] += chance
+    mean = sum(a * p for a, p in works.items()) / sum(works.values())
+    return completed, failures, issued, failed, mean
+
+
+@pytest.mark.parametrize(
+    "swaps, repairs, stock",
+    [(False, False, 0), (True, False, 2), (True, True, 1), (False, True, 0)],
+)
+def test_a_new_unit_may_be_dead_on_arrival(swaps, repairs, stock):
+    # 1 in 10 is. One found so gives way at the next swap or repair, to one
+    # that may be too.
+    life = surv.Weibull.from_params([400.0, 2.0], f0=0.1)
+    one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life})
+    campaign = Campaign(
+        [
+            Leg(
+                name,
+                PhasedMission([("run", hours, one)]),
+                count=count,
+                spares=swaps,
+                **({"every": 200.0, "repair_time": 5.0} if repairs else {}),
+            )
+            for name, count, hours in (("out", 3, 100.0), ("back", 2, 50.0))
+        ],
+        members={"m": {}},
+        stock={"a": stock},
+    )
+    legs = [(3, 100.0, swaps, repairs), (2, 50.0, swaps, repairs)]
+    completed, failures, issued, failed, age = followed(life, legs, stock)
+    found, at = campaign.failures(), campaign.states()
+    np.testing.assert_allclose(
+        campaign.missions_completed().completed["m"], completed, rtol=1e-12
+    )
+    np.testing.assert_allclose(found.failures["m"]["a"], failures, rtol=1e-12)
+    np.testing.assert_allclose(found.issued["a"], issued, rtol=1e-12)
+    np.testing.assert_allclose(at.failed["m"]["a"], failed, rtol=1e-12)
+    assert at.age["m"]["a"][-1] == pytest.approx(age, rel=1e-12)
+    if not swaps and not repairs:
+        np.testing.assert_allclose(
+            campaign.completion().through["m"],
+            np.ravel(life.sf(np.array([300.0, 400.0]))),
+            rtol=1e-12,
+        )
+
+
+def test_a_unit_that_has_run_has_not_been_dead_on_arrival():
+    life = surv.Weibull.from_params([400.0, 2.0], f0=0.1)
+    one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life})
+    campaign = Campaign(
+        [Leg("out", PhasedMission([("run", 100.0, one)]), count=2)],
+        members={"m": {"a": 50.0}},
+    )
+    lasts = np.exp((50.0 / 400.0) ** 2 - (250.0 / 400.0) ** 2)
+    done, at = campaign.completion(), campaign.states()
+    assert done.through["m"][0] == pytest.approx(lasts, rel=1e-12)
+    assert at.failed["m"]["a"][0] == pytest.approx(1.0 - lasts, rel=1e-12)
 
 
 def test_a_failed_component_with_no_stock_stays_failed():
