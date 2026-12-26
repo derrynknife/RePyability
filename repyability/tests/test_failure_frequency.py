@@ -930,7 +930,7 @@ def test_new_units_that_fail_early_after_a_test(shape, least):
     since = np.array([0.0, 1e-6, 1e-3, 0.01, 0.03, 0.1, 1.0])
     times = 1000.0 + least + since
     right = [
-        life.pdf(t) + failing(t - 1000.0 - least if after else 0.0)
+        life.pdf(t) + (failing(t - 1000.0 - least) if after else 0.0)
         for t, after in zip(times, since)
     ]
     np.testing.assert_allclose(tested.failure_frequency(times), right, 2e-5)
