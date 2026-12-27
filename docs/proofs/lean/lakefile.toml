@@ -1,0 +1,15 @@
+name = "repyability-proofs"
+defaultTargets = ["RepyabilityProofs", "calculator"]
+allowNonModules = true
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.37.1"
+
+[[lean_lib]]
+name = "RepyabilityProofs"
+
+[[lean_exe]]
+name = "calculator"
+root = "Calculator"

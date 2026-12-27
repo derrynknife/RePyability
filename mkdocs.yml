@@ -70,6 +70,10 @@ extra_javascript:
   - javascripts/mathjax.js
   - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
 
+# The Lean files and their README are read on GitHub, not on the site.
+exclude_docs: |
+  proofs/
+
 # Broken links and anchors fail the (strict) build.
 validation:
   omitted_files: warn
