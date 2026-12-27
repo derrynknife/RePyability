@@ -253,7 +253,10 @@ class PlannedLife(ClockLife):
     def run_on(self, t0: float, life: float) -> float:
         """The time on the diagram's clock from ``t0`` until the plan has
         run ``life`` of operating time on from ``D(t0)``: none for a life of
-        none, though ``D`` stands still then and got there before."""
+        none, though ``D`` stands still then and got there before, or
+        rounding would put it just after."""
+        if life == 0.0:
+            return 0.0
         return max(self.inverse(self.operating(t0) + life) - t0, 0.0)
 
     def next_due(self, due: Callable[[float], float], t: float) -> float:
@@ -278,7 +281,10 @@ class PlannedLife(ClockLife):
     def back_by(self, t: float, x: float) -> float:
         """The time from which the plan has run ``x`` of operating time
         by ``t``: ``D⁻¹(D(t) - x)``, the first such (0 for ``x`` at least
-        ``D(t)``)."""
+        ``D(t)``); ``t`` itself for none, though ``D`` stands still then
+        and got there before."""
+        if x == 0.0:
+            return t
         return self.inverse(float(self.operating(t)) - x)
 
     def sf(self, x):

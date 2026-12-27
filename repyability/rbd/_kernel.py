@@ -388,6 +388,8 @@ def _after(p, t, x, upkeep):
     or on plan ``p`` (``p >= 0``), ``t + PlannedLife.run_on(t, x)``."""
     if p < 0:
         return t + x
+    if x == 0.0:
+        return t
     at = _inverse(p, _operating(p, t, upkeep) + x, upkeep)
     return t + max(at - t, 0.0)
 
@@ -554,11 +556,12 @@ def _tested_next(c, t, upkeep, pending):
 def _tested_new(c, t, life, upkeep, pending):
     """``RepairableRBD._inspected_renewal``: the first event of a unit put
     into service as new at ``t``, of this ``life``: its failure then if it
-    is dead on arrival, with none pending."""
-    if life == 0.0:
+    fails at that instant (dead on arrival), with none pending."""
+    failure = _after(upkeep[_PLAN_OF][c], t, life, upkeep)
+    if failure <= t * WITHIN:
         pending[c] = np.nan
         return t, _FAIL
-    pending[c] = _after(upkeep[_PLAN_OF][c], t, life, upkeep)
+    pending[c] = failure
     return _tested_next(c, t, upkeep, pending)
 
 

@@ -28,6 +28,28 @@ release between minors that only adds (0.19.1).
   crew now. A pump down for 173 h of a year was given as 613 h beside such a
   spare, with one crew. Only the Python simulation was wrong, since 0.21;
   every other seeded result is the same.
+- **A tested unit dead on arrival, on a duty plan that changes over time,
+  counted too little downtime** in a simulation by the Python loop (since
+  0.20): put in at a test, it was often found by that very test instead of the
+  next. A valve of Weibull life (3.5 h, shape 2), 1 in 4 dead on arrival,
+  tested every 0.7 h and renewed in no time, on a plan of 0.9 of the time and
+  then 0.3, was down 1.77 h of 14 (2,000 simulations), for 2.02 h by hand.
+  numba's loop had it right, and the two now give the same results to the last
+  bit. So too where a repair of a fixed length ends at a test. Repaired
+  imperfectly (from 0.21), such a unit is as new after its repair there as off
+  a plan: it was sometimes given a tiny age, and so was never dead again.
+- The same of a tested unit that fails so soon after it is put in that only
+  rounding tells it from then, on a plan or off one, in both loops and in
+  every version so far. It takes a very small shape for that: of 0.05 (scale
+  50 h, tested as above), 0.80 h down of 14 where the exact value is 0.99 h.
+- **A simulation that never ended** (since 0.21): a unit repaired imperfectly
+  and replaced at an age counted on the calendar, on a duty plan that stands
+  still for a time (nights, weekends). A unit put in while the plan stood
+  still had its age counted from when it stopped, and so was replaced too
+  soon, or again and again at one instant.
+- Seeded results on a duty plan that changes over time move for units dead on
+  arrival: tested ones as above, and others by a rounding of the time of their
+  failures (some 1e-14 of an hour in 300 h).
 
 ## [0.22] - 2026-12-26
 
