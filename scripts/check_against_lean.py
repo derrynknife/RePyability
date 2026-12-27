@@ -16,13 +16,14 @@ steps made from the graph (``"bdd"``) and, where there are not too many of
 them, from the path sets (``"paths"``); and, with numba installed, with the
 search and the replay compiled as well as in Python. Then once more with
 some of its parts always working and folded out (``modular.fold``, as a
-``RepairableRBD`` does with its junctions). It also makes sure of the one
-thing that the proof takes as given of the order in which the rules are
-used: that no bypass is left, nor any rule at all once one vertex is.
+``RepairableRBD`` does with its junctions). It also makes sure that no rule
+is left to use when the reduction stops. The proof takes that as given where
+one vertex is left; elsewhere a rule left over changes no answer, but leaves
+the core larger than it need be.
 
 It needs Lean (``lake`` on the path; see docs/proofs/lean/README.md). It
 ends with an error if there is no Lean, if any two answers differ, or if a
-diagram could not be compared (but for ``REFUSED``).
+diagram could not be compared (as one refused as too meshed).
 """
 
 import argparse
@@ -56,17 +57,6 @@ TOLERANCE = Fraction(1, 10**12)
 MOST_PATHS = 1500
 #: How many diagrams of each kind, each from a seed of its own.
 COUNTS = {"small": 4000, "near": 1200, "layers": 400, "nested": 1600}
-
-#: The large diagrams that RePyability refuses as too meshed to work out
-#: exactly (``bdd.STEP_LIMIT``), so that there is no answer to compare. The
-#: check says how many, and fails if it refuses any other.
-REFUSED = {
-    f"nested {seed}"
-    for seed in (
-        *(119, 164, 203, 264, 546, 648, 676, 797, 816),
-        *(825, 853, 1043, 1376, 1383, 1477, 1558, 1567, 1576),
-    )
-}
 
 
 class Diagram:
@@ -319,16 +309,13 @@ def reduced(d):
     return reduction
 
 
-def rules_left(reduction):
-    """The rules that still apply somewhere, and whether that matters: a
-    bypass anywhere, or any rule with one vertex left, could change an
-    answer. Any other only leaves the core larger than it need be."""
-    alive = sorted(reduction.alive)
+def rule_left(reduction):
+    """A rule that still applies somewhere, if one does."""
     for rule in ("_bypass", "_series", "_parallel", "_koon"):
-        for v in [modular._SINK, *alive]:
+        for v in [modular._SINK, *sorted(reduction.alive)]:
             if getattr(reduction, rule)(v):
-                return rule, rule == "_bypass" or len(alive) == 1
-    return None, False
+                return rule
+    return None
 
 
 def compare(jobs):
@@ -353,7 +340,6 @@ def compare(jobs):
         "largest": Counter(),
         "wrong": [],
         "skipped": [],
-        "refused": [],
     }
     for i, d in enumerate(diagrams):
         said = " ".join(lines[2 * i : 2 * i + 2])
@@ -380,15 +366,14 @@ def few_paths(d, found):
     try:
         reduction = reduced(d)
         few = modular._path_count(reduction) <= MOST_PATHS
-        rule, matters = rules_left(reduction)
-        found["met"]["a rule left that changes no answer"] += bool(rule)
+        rule = rule_left(reduction)
     except Exception as error:
-        rule, matters, few = f"{type(error).__name__}: {error}", True, False
-    if matters:
+        rule = f"{type(error).__name__}: {error}"
+    if rule:
         found["wrong"].append(
             (len(d.pred), d.name, "the rules", f"left: {rule}")
         )
-    return few and not matters
+    return not rule and few
 
 
 def compare_one(d, exact, whole, numba, found):
@@ -408,8 +393,7 @@ def compare_one(d, exact, whole, numba, found):
                 meet(d, rbd, found["met"])
         except Exception as error:  # Any error at all is a difference.
             if "too meshed" in str(error):
-                known = d.name in REFUSED
-                found["refused" if known else "skipped"].append(
+                found["skipped"].append(
                     (d.name, f"{type(error).__name__}: {error}")
                 )
                 return
@@ -526,7 +510,6 @@ def main():
         seconds.update(r["seconds"])
     wrong = sorted(w for r in results for w in r["wrong"])
     skipped = [s for r in results for s in r["skipped"]]
-    refused = [s for r in results for s in r["refused"]]
     diagrams = compared.pop("diagrams", 0)
     print(f"{diagrams:,} of {len(jobs):,} diagrams compared, each by:")
     for way, count in compared.items():
@@ -570,13 +553,10 @@ def main():
         else:
             edges, lives, k = smallest.arguments()
             print(f"  edges = {edges}\n  fails = {lives}\n  k = {k}")
-    known = (
-        f"{diagrams:,} of {len(jobs):,} diagrams compared; {len(refused):,} "
-        "refused by RePyability as too meshed, as it is known to (REFUSED)"
-    )
-    if wrong or skipped or diagrams + len(refused) != len(jobs):
-        sys.exit(f"FAILED. {known}, and {len(skipped):,} more skipped.")
-    print(f"Every answer agrees. {known}.")
+    said = f"{diagrams:,} of {len(jobs):,} diagrams compared"
+    if wrong or skipped or diagrams != len(jobs):
+        sys.exit(f"FAILED. {said}, and {len(skipped):,} skipped.")
+    print(f"Every answer agrees. {said}.")
 
 
 if __name__ == "__main__":

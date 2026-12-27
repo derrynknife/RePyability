@@ -102,7 +102,7 @@ python scripts/check_against_lean.py --quick    # a tenth of the diagrams
 ```
 
 Lean is needed for this check alone, not for the package or its tests. The script ends with an error if Lean is missing, if any two
-answers differ by more than 1e-12 of the right one, or if a diagram was not compared (but for the 18 below).
+answers differ by more than 1e-12 of the right one, or if a diagram was not compared.
 
 ## What the check does
 
@@ -116,38 +116,38 @@ Each time some parts are also taken to always work and folded out of the structu
 The run of 27 December 2026:
 
 ```
-7,182 of 7,200 diagrams compared, each by:
-   7,182  graph
+7,200 of 7,200 diagrams compared, each by:
+   7,200  graph
    4,076  path sets
-   7,182  graph, compiled
+   7,200  graph, compiled
    4,076  path sets, compiled
 with, among them:
-   3,537  a series group
-   1,913  a parallel group
-   1,149  a voting group
-   6,838  a core
-   2,169  a core of 100 steps or more
-   3,363  a part drawn in several places
-     391  an edge from input to output
-   4,743  more than 9 parts
-   2,191  more than 50 parts
-       4  a rule left that changes no answer
+   3,555  a series group
+   1,931  a parallel group
+   1,165  a voting group
+   6,856  a core
+   2,107  a core of 100 steps or more
+   3,380  a part drawn in several places
+     392  an edge from input to output
+   4,761  more than 9 parts
+   2,209  more than 50 parts
 The largest: 310 vertices, 306 different parts.
 The worst difference within 1e-12: 2.1e-15 (in nested 409).
-88 s (Lean 82 s, graph 157 s, path sets 15 s, graph, compiled 56 s, path sets, compiled 15 s, over all cores).
-Every answer agrees. 7,182 of 7,200 diagrams compared; 18 refused by RePyability as too meshed, as it is known to (REFUSED).
+Every answer agrees. 7,200 of 7,200 diagrams compared.
 ```
 
-So 7,182 of the 7,200 were compared. RePyability refuses the other 18, of 152 to 305 vertices, as too meshed to work out exactly,
-and there is no answer to compare. The script names them (`REFUSED`), counts them, and fails if any other diagram is refused.
+RePyability refuses a diagram that is too meshed to work out exactly, and then there is no answer to compare. It refuses none of
+these, and the script fails if it does. (The first run found it refusing 18 of them, of 152 to 305 vertices, which it has worked out
+since it tries one more order for a core's vertices.)
 
 The proof takes one thing as given of the order in which the Python uses its rules: that no rule is left to use once a single vertex
-is. The script makes sure of that, and that no bypass is left anywhere. In 4 of the diagrams the Python stopped with a voting group
-that it could still have made. This changes no answer, as the theorems hold for any rules used, but the core is larger than it need be.
+is. The script makes sure that none is left whatever the number of vertices. (In 4 of the diagrams of the first run a voting group
+could still have been made. That changes no answer, as the theorems hold for any rules used, but leaves the core larger than it need
+be. It has been put right.)
 
 **It notices faults.** We broke a copy of the Python in 24 ways, one at a time, and ran the short check (`--quick`) on each. It noticed
 all 24. In 22 of them some answer was a wrong number. In the two marked with a star none was: there it noticed an error that the engine
-raised, or a rule left to use.
+raised, or a rule left to use. A reviewer then broke it in seven other ways, and it noticed all seven.
 
 | Part of the engine | What was broken |
 | --- | --- |
