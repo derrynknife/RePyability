@@ -414,7 +414,8 @@ front[-1].availability               # -> 0.7217
   `spares_stock` slows it (a system waiting makes no demand): the two
   agree where backorders are few, which is where a target puts the stock.
   With one base that repairs everything itself, the base's pipeline is
-  `spares_stock`'s `on_order` for a constant failure rate.
+  `spares_stock`'s `on_order` for a constant failure rate. To slow it here
+  too, see [below](#demand-while-systems-wait).
 
 ### A base's own times
 
@@ -470,6 +471,59 @@ more = system.spares_allocation(bases, harder, target_availability=0.95)
 more.spend                           # -> 332000.0
 more.base_stock["south"]             # {'pump': 2, 'valve': 1, 'controller': 2}
 ```
+
+### Demand while systems wait
+
+A system that waits for a pump fails no more pumps. Where a fleet is small or
+spares are few that matters: the demand taken as going on is more than there
+is. `waiting_demand` says what a system goes on asking for while it waits:
+every part (`"full"`, the default), every part but those it waits for
+(`"part"`), or, being down, nothing (`"system"`):
+
+```python
+stock = {"depot_stock": held.depot_stock, "base_stock": held.base_stock}
+for said in ("full", "part", "system"):
+    print(system.spares_allocation(bases, parts, waiting_demand=said, **stock)
+          .availability)             # 0.9578, 0.9618, 0.9648
+system.spares_front(bases, parts, budget=0.0)[0].availability   # -> 0.5631
+system.spares_front(bases, parts, budget=0.0,
+                    waiting_demand="system")[0].availability     # -> 0.6565
+fewer = system.spares_allocation(
+    bases, parts, target_availability=0.95, waiting_demand="system")
+fewer.spend                          # -> 218000.0
+```
+
+At a stock for 95% the demand going on hides 0.4 to 0.7 of a percent of
+availability, and here the last 28,000 of the spend. With nothing held it
+hides 9 percent.
+
+- **How it is worked out.** With `k` of a part in a base's pipeline and `s`
+  held, `(k − s)+` of the base's `P` places wait, and the other `P − (k − s)+`
+  ask. Where parts come back independently of one another, the chance of `k` is
+  then that at the full demand times `1 − (j − s)+ / P` for every `j` below
+  `k`, scaled to add up to 1, whatever the times' distributions. That is exact
+  for a constant failure rate where nothing is held at the depot or a base
+  repairs all of its own (a machine repairman's formula, `spares_stock`'s at
+  one site). Behind a depot with stock it is taken of VARI-METRIC's pipeline
+  as well, and the depot is asked for the less that the bases ask for on
+  average.
+- **`"system"`** is for a system that needs every part. One that waits is then
+  down and fails nothing else, so it waits for one part alone, and the
+  availability is one less the systems that wait, not a product over the
+  parts. Each part's demand comes from the systems that wait for no other.
+- **How far off it is.** Behind a depot with stock, the availability of 12
+  single bases was off by 0.002 on average and 0.011 at most, against the chain
+  of every state of each (with the demand going on, by up to 0.19). Where a
+  grounded system asks for nothing, two parts at 12 bases were off by 0.0003
+  and 0.001. For 20 bases in 10 simulated fleets it was off by 0.002 on average
+  for `"part"` and 0.004 for `"system"`, the simulations' own error in that.
+- **The front** adds one spare at a time to the base where it leaves the
+  fewest waiting, for each stock at the depot, which is not a proof of the
+  fewest. For `"system"` its stocks are those that `"part"` chooses, valued as
+  `"system"`. The results' `models` say that the demand was slowed.
+- Not with parts within parts, emergency orders, spares sent between bases or
+  `cannibalise=True` (refused). An emergency order is there so that no system
+  waits for long.
 
 ### Redundant parts
 

@@ -1075,3 +1075,68 @@ def bases_worked_harder(rng):
         lambda: [ask().base_availability[base] for base in bases],
         up,
     )
+
+
+@drawn("the machine repairman's closed form (Palm's theorem)")
+def bases_that_ask_for_less_as_they_wait(rng):
+    """Bases whose systems ask for no more of a part they wait for, each
+    part back after a time of its own (with nothing held at the depot): how
+    many wait, and the availability."""
+    count = int(rng.integers(1, 4))
+    systems = rng.integers(1, 31, count)
+    bases = {f"base {i}": int(n) for i, n in enumerate(systems)}
+    scale = float(1000 * 10 ** rng.uniform(-1, 2))
+    up, late = np.ones(count), np.zeros(count)
+    parts, stocks = {}, {}
+    for number in range(int(rng.integers(1, 4))):
+        has = int(rng.integers(1, 4))
+        load = float(10 ** rng.uniform(-2, 0.7))  # of one place
+        here = float(rng.choice([0.0, rng.uniform(0, 1), 1.0]))
+        mended, depot = scale * rng.uniform(0.02, 1, 2)
+        sent = scale * float(rng.uniform(0.02, 0.5))
+        time = here * mended + (1 - here) * (depot + sent)
+        name = f"part {number}"
+        parts[name] = {
+            "price": 1.0,
+            "quantity": has,
+            "demand_rate": has * load / time,
+            "base_repair_fraction": here,
+            "base_repair_time": mended,
+            "depot_repair_time": depot,
+            "ship_time": sent,
+        }
+        stocks[name] = rng.integers(0, 5, count)
+        for i, held in enumerate(stocks[name]):
+            places = systems[i] * has
+            waits = np.maximum(np.arange(held + places + 1) - held, 0)
+            logs = np.log((places - waits[:-1]) * load)
+            logs = np.r_[
+                0.0, np.cumsum(logs - np.log(1 + np.arange(waits.size - 1)))
+            ]
+            chance = np.exp(logs - logs.max())
+            mean = float(chance @ waits / chance.sum())
+            late[i] += mean
+            up[i] *= (1 - mean / places) ** has
+    rbd = in_series({"unit": swapped(exponential(scale).model())})
+    ask = functools.cache(
+        lambda: rbd.spares_allocation(
+            bases,
+            parts,
+            waiting_demand="part",
+            base_stock={
+                base: {name: int(held[i]) for name, held in stocks.items()}
+                for i, base in enumerate(bases)
+            },
+        )
+    )
+    said = "RepairableRBD.spares_allocation "
+    yield Answer(
+        said + "base_backorders of systems that ask for less",
+        lambda: [sum(ask().base_backorders[base].values()) for base in bases],
+        late,
+    )
+    yield Answer(
+        said + "base_availability of systems that ask for less",
+        lambda: [ask().base_availability[base] for base in bases],
+        up,
+    )

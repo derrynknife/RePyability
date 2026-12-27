@@ -1403,6 +1403,13 @@ and tested against).
   closer answer. At one site an emergency order is exact, or the
   simulation's shelf (`_shelves._Stock`). Holes gathered into few systems
   (`cannibalise`) are `_Fleet.gathered`'s.
+- **What a system that waits goes on asking for** (UC-232,
+  `_echelons._Slowed`): `_thinned` is the one statement of a pipeline whose
+  demand falls with the places that wait. A base's own demand is the full
+  one there, and the slowed one only as the other bases see it at the depot;
+  slowed in both it is slowed twice. `_settle` takes the parts together where
+  a grounded system asks for nothing. `test_spares_waiting_demand.py` holds
+  them to closed forms, whole chains and a simulated fleet.
 - **A repair-level analysis (`_repair_levels.py`, UC-144) stocks nothing of
   its own**: each way to handle a part is a part as `spares_front` has it
   (`_stocked_as`), and its spares are that model's, held while they save more

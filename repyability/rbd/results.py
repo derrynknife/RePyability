@@ -5723,7 +5723,8 @@ class SparesAllocation(_ResultMapping):
         system. Where every part is needed (a series system), the
         product over parts of ``(1 - EBO / (N Z))^Z``. With
         ``cannibalise=True``, the mean number of its systems that the
-        parts it has can make up, over ``N``.
+        parts it has can make up, over ``N``. With
+        ``waiting_demand="system"``, one less the ``EBO / N`` of every part.
     base_backorders : dict
         Each base's expected backorders of each part, ``{base: {part:
         backorders}}``.
@@ -5748,9 +5749,11 @@ class SparesAllocation(_ResultMapping):
         van Houtum and Serin 2015), ``"lateral supply"`` (a pool of bases
         as one shelf, how often each has a spare of its own by Axsäter
         1990 as adapted by Kranenburg 2006) or ``"lateral supply and
-        emergency orders"``.
+        emergency orders"``; and ``", waiting demand slowed"`` after it with
+        a ``waiting_demand`` other than ``"full"``.
     met_from : dict
-        For a part with emergency orders or sent from base to base, the
+        For a part with emergency orders or sent from base to base, or with
+        a ``waiting_demand`` other than ``"full"``, the
         share of each base's demands met from its own ``"shelf"``, by
         another base of its ``"pool"``, by an emergency order from the
         ``"depot"`` and by one from ``"outside"``, and the share that has

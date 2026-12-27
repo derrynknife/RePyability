@@ -727,7 +727,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "Axsäter's approximation; with cannibalise=True, the "
                 "systems that "
                 "a base's parts can make up, from the chances of each "
-                "part's holes"
+                "part's holes; with waiting_demand, each pipeline slowed as "
+                "a machine repairman's is"
                 + (
                     "."
                     if _echelons._every_part_needed(rbd)

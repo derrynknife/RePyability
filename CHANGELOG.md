@@ -17,6 +17,12 @@ release between minors that only adds (0.19.1).
   `"demand_factor"` (one number or by base) multiplies the demand that the
   diagram's lives give. With the south base of the guide's fleet flying twice
   as much, the stock for 95% costs 332,000 and not 246,000.
+- **Demand that falls while systems wait.** `spares_front` and
+  `spares_allocation` take `waiting_demand`: `"part"`, where a system asks for
+  no more of a part it waits for, or `"system"`, where one that waits for any
+  part is down and asks for nothing. By default (`"full"`) the demand goes on,
+  as before. The guide's stock for 95% gives 0.9578 so, 0.9618 with `"part"`
+  and 0.9648 with `"system"`.
 - **The first spares for a base that is never up.** Where a base waits for two
   parts in every system it has, no one part's spares bring one back, and the
   front by availability ended with an error. It now takes a step of several

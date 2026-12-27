@@ -2493,6 +2493,7 @@ class RepairableRBD(RBD):
         objective: str = "auto",
         cannibalise: bool = False,
         pools: Optional[Sequence[Sequence[Hashable]]] = None,
+        waiting_demand: str = "full",
     ) -> List[SparesAllocation]:
         """The spend on repairable spares against a fleet's availability,
         over two echelons: the bases the systems run from, and a depot
@@ -2511,7 +2512,8 @@ class RepairableRBD(RBD):
         that stand in for each other are taken together, the base's
         backorders being holes in places drawn evenly, so a pair is
         missing both more often than two places on their own would be.
-        The demand is taken as going on while a system waits.
+        The demand is taken as going on while a system waits, unless
+        ``waiting_demand`` says otherwise.
 
         Parameters
         ----------
@@ -2579,7 +2581,8 @@ class RepairableRBD(RBD):
             What a step of the front removes per unit of spend.
             ``"backorders"``: the bases' expected backorders, so that
             each point has the fewest of any stock at its spend or
-            less (with ``"modules"``, the fewest found: see the guide).
+            less (with ``"modules"`` or a ``waiting_demand``, the
+            fewest found: see the guide).
             ``"availability"``: the fleet availability lost to
             holes, each step the best from the stock reached (with one
             part, the most available stock at its spend or less; with
@@ -2605,6 +2608,15 @@ class RepairableRBD(RBD):
             (or an emergency order is placed). A base in no pool is on its
             own (see the
             [guide](../guide/spares.md#spares-sent-from-base-to-base)).
+        waiting_demand : str, optional
+            What a system goes on asking for while it waits for a part.
+            ``"full"`` (the default): every part, as METRIC takes it.
+            ``"part"``: every part but those it waits for, so that a base
+            asks for less as it waits for more. ``"system"``: nothing, as a
+            system that needs every part is down and fails no more. Not with
+            ``"modules"``, emergency orders, ``pools`` or ``cannibalise``
+            (see the
+            [guide](../guide/spares.md#demand-while-systems-wait)).
 
         Returns
         -------
@@ -2623,6 +2635,7 @@ class RepairableRBD(RBD):
             taken from its components (as ``spares_stock`` refuses
             them): give its ``"demand_rate"``. For a part with
             ``"modules"`` and emergency orders or a ``"transfer_time"``.
+            For what ``waiting_demand`` does not take.
             With ``cannibalise=True``,
             for a system that can run on more of one part and fewer of
             another, or fewer and more.
@@ -2695,6 +2708,7 @@ class RepairableRBD(RBD):
             objective=objective,
             cannibalise=cannibalise,
             pools=pools,
+            waiting_demand=waiting_demand,
         )
 
     def spares_allocation(
@@ -2710,6 +2724,7 @@ class RepairableRBD(RBD):
         objective: str = "auto",
         cannibalise: bool = False,
         pools: Optional[Sequence[Sequence[Hashable]]] = None,
+        waiting_demand: str = "full",
     ) -> SparesAllocation:
         """The stock of repairable spares at each base and the depot for
         a fleet availability target at the least spend, or the best
@@ -2752,6 +2767,10 @@ class RepairableRBD(RBD):
             availability that gives. By default False.
         pools : list of lists, optional
             The groups of bases that send each other spares, as for
+            ``spares_front``.
+        waiting_demand : str, optional
+            ``"full"`` (the default), ``"part"`` or ``"system"``: what a
+            system goes on asking for while it waits, as for
             ``spares_front``.
 
         Returns
@@ -2818,6 +2837,7 @@ class RepairableRBD(RBD):
             base_stock=base_stock,
             cannibalise=cannibalise,
             pools=pools,
+            waiting_demand=waiting_demand,
         )
 
     def repair_levels(

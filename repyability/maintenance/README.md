@@ -156,6 +156,7 @@ Not yet single:
 | UC-215 | Long runs of a line with a pump known by its states: the spread of its costs, in seconds and not minutes | **Built**: numba's loop takes a `MarkovComponent` |
 | UC-230 | A base that works its systems harder than the others: the stock when each base asks for spares at a rate of its own | **Built**: `"demand_rate"` by base, `"demand_factor"` |
 | UC-231 | A base that waits for two parts in every system it has: the first spares to send it, by availability | **Built**: `spares_front` takes a step of several parts at once |
+| UC-232 | A small fleet, or few spares: the stock when a system that waits for a part asks for no more | **Built**: `spares_front(waiting_demand=)`, `spares_allocation(waiting_demand=)` |
 
 ## How a use case is added
 
@@ -8366,3 +8367,43 @@ coarsest grid's refusal.
     spares of one part must not be shared out one at a time between bases:
     every split is now weighed. Fronts by availability of one part, which are
     promised to be the best, were up to 0.015 short for want of it.
+
+### UC-232: "We have four aircraft. When one is down for a pump it is not wearing out another. Is your stock counting pumps for aircraft that are not flying?"
+
+- **Status.** Built: `waiting_demand="part"` or `"system"`, by default
+  `"full"`.
+- **Who asks, and why.** UC-74's planner with a small fleet or few spares.
+  METRIC's demand goes on however many systems wait, which overstates it.
+- **What they know, and want back.** As in UC-74.
+- **How it is solved.** A base's demand for a part is that of its places that
+  do not wait. Where parts come back independently, a pipeline's chances are
+  then the old ones, each times the share of places still asking at every
+  smaller number: `p(k) c(0) ... c(k - 1)`, `c(j) = 1 - (j - s)+ / P`. That is
+  a machine repairman's formula, exact whatever the repair times'
+  distributions. Behind a depot with stock the same is taken of VARI-METRIC's
+  pipeline. The depot's demand rests on how much less every base asks for, and
+  that on the depot: repeated until it stays. For a system that asks for
+  nothing while it is down, each part's demand is also that of the systems that
+  wait for no other part, which is found the same way.
+- **Today** (by hand). UC-74's north with nothing held, for pumps alone: 12
+  systems and a load of `(0.3 x 48 + 0.7 x 672) / 2000 = 0.2424` each. A
+  system is up `1 / 1.2424 = 0.8049` of the time, where METRIC has `1 - 0.2424
+  = 0.7576`.
+- **Checks.** `test_spares_waiting_demand.py`: the machine repairman's closed
+  form; `spares_stock`'s shelf at one site; nothing at the depot, every base
+  by its closed form; a pair by hand; twelve bases behind a depot with stock
+  and twelve with two parts against every state of their chains; ten finite
+  fleets of each kind simulated. `accuracy/spares.py`,
+  `bases_that_ask_for_less_as_they_wait`.
+- **Learned / open questions.**
+  - At UC-74's stock for 95%, 0.9578, it is 0.9618 with `"part"` and 0.9648
+    with `"system"`: the backorders are 10% and 18% fewer. For 95% `"system"`
+    needs 218,000, not 246,000. With nothing held 0.5631 becomes 0.6161 and
+    0.6565.
+  - A fixed point on each base's mean demand alone (its pipeline then as
+    METRIC has it) was tried first. It was off by 0.002 on average and 0.010 at
+    most in 67 bases behind a depot with stock, where the pipelines slowed
+    number by number are off by 0.001 and 0.005; and it is not exact where they
+    are.
+  - A base's own demand on the depot must be the full one in its own pipeline:
+    slowed there as well it was slowed twice, by up to 0.022.

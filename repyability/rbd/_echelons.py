@@ -100,6 +100,9 @@ from repyability.utils.wrappers import outside_level
 METHODS = ("vari-metric", "metric")
 #: A pipeline's distribution is kept to a tail of ``_TAIL``.
 _TAIL = 1e-18
+#: What systems that wait for a part go on asking for: every part, every
+#: one but those they wait for, or (a system being down) none.
+WAITING_DEMANDS = ("full", "part", "system")
 #: What the front removes per unit of spend.
 OBJECTIVES = ("auto", "backorders", "availability")
 #: A sum's rounding: a loss of availability within it is none, and one
@@ -960,6 +963,186 @@ class _Joint(_Curve):
         return _Law(self._joint, each, holes[[0, -1]])
 
 
+class _Slowed(_Joint):
+    """The curve of a part whose waiting places ask for no more of it, so
+    that a base's demand falls as it waits for more (a place is one of a
+    system's, or with ``alone`` a system: one that waits for a part asks for
+    nothing).
+
+    With ``c(k) = 1 - (k - s)+ / P`` of a base's ``P`` places not waiting
+    when ``k`` are in its pipeline, its demand is ``c(k)`` of the full one.
+    Where parts come back independently of one another, a pipeline whose
+    chances are ``p(k)`` at the full demand then has chances in proportion to
+    ``p(k) c(0) c(1) ... c(k - 1)``, whatever the times' distributions (a
+    machine repairman's, with ample repairers). That is taken of METRIC's and
+    VARI-METRIC's pipelines too, whose parts wait for each other at the
+    depot.
+
+    The depot is asked for less by each base as it waits. How much less is
+    its mean, but a base's own demand is the full one in its own pipeline,
+    which the ``c(k)`` slow already. The bases' means rest on one another, and
+    are repeated until they stay as they are.
+
+    ``free`` is the share of each base's systems that wait for no other part,
+    where those that do ask for nothing (``_settle``)."""
+
+    def __init__(self, part: _Part, method: str, fleets, alone: bool = False):
+        super().__init__(part, method)
+        self.groups = [list(range(len(fleets)))]
+        self._places = {base: (0, base) for base in range(len(fleets))}
+        self.systems = fleets
+        self.places = fleets if alone else fleets * part.quantity
+        self.free = np.ones(len(fleets))
+
+    def met(
+        self, depot_stock: int, group: int, stocks: Tuple[int, ...]
+    ) -> _supply.Met:
+        at = depot_stock, group, stocks
+        if at not in self._met:
+            self._met[at] = self._slowed(depot_stock, stocks)
+        return self._met[at]
+
+    def _slowed(self, depot_stock: int, stocks: Tuple[int, ...]):
+        bases = range(len(stocks))
+        full = self.part._replace(demand=self.part.demand * self.free)
+
+        def waiting(base: int, asks: np.ndarray) -> np.ndarray:
+            """The chances of ``0, 1, ...`` in a base's pipeline."""
+            before = asks.copy()
+            before[base] = 1.0
+            depot = _depot(full._replace(demand=full.demand * before))
+            mean, variance = _base_pipeline(
+                full, depot, base, depot_stock, self.method
+            )
+            return _thinned(mean, variance, stocks[base], self.places[base])
+
+        def asked(asks: np.ndarray) -> Tuple[np.ndarray, List[np.ndarray]]:
+            """The share of its demand that each base still asks for, and its
+            pipeline, with each other base's ``asks``."""
+            laws = [waiting(base, asks) for base in bases]
+            return (
+                np.array(
+                    [
+                        law @ _still(len(law), stock, places)
+                        for law, stock, places in zip(
+                            laws, stocks, self.places
+                        )
+                    ]
+                ),
+                laws,
+            )
+
+        asks, laws = _until_it_stays(asked, np.ones(len(stocks)))
+        depot = _depot(full._replace(demand=full.demand * asks))
+        beyond = [
+            np.append(np.cumsum(law[:0:-1])[::-1], 0.0)[stock:]
+            for law, stock in zip(laws, stocks)
+        ]
+        shelf = np.array(
+            [
+                float(law[:stock].sum()) / ask if ask > 0.0 else 0.0
+                for law, stock, ask in zip(laws, stocks, asks)
+            ]
+        )
+        nothing = np.zeros(len(stocks))
+        return _supply.Met(
+            *_at_depot(depot, depot_stock),
+            {
+                "shelf": shelf,
+                "pool": nothing,
+                "depot": nothing,
+                "outside": nothing,
+                "wait": 1.0 - shelf,
+            },
+            nothing,
+            np.array([float(more.sum()) for more in beyond]),
+            beyond.__getitem__,
+        )
+
+
+def _still(count: int, stock: int, places: float) -> np.ndarray:
+    """The share of a base's places that do not wait, with ``0, 1, ...,
+    count - 1`` in its pipeline."""
+    return 1.0 - np.maximum(np.arange(count) - stock, 0) / places
+
+
+def _thinned(
+    mean: float, variance: float, stock: int, places: float
+) -> np.ndarray:
+    """The chances of ``0, 1, ...`` in a pipeline of that mean and variance
+    at a full demand (``_pipeline``), where the demand falls with the places
+    that wait (``_Slowed``): there are no more than ``stock + places``.
+
+    A Poisson's or a negative binomial's chances are each the one before
+    times ``(a + b k) / (k + 1)``."""
+    if mean <= 0.0:
+        return np.eye(1, stock + int(places) + 1)[0]
+    a, b = mean, 0.0
+    if variance > mean * (1.0 + 1e-12):
+        a, b = mean * (mean / variance), 1.0 - mean / variance
+    k = np.arange(stock + int(places))
+    each = np.log((a + b * k) / (k + 1.0) * _still(len(k), stock, places))
+    logs = np.append(0.0, np.cumsum(each))
+    law = np.exp(logs - logs.max())
+    return law / law.sum()
+
+
+def _until_it_stays(step, start: np.ndarray):
+    """``step(x)`` (its first value the next ``x``) where ``x`` stays as it
+    is: repeated from ``start``, half way each time once the change has not
+    fallen, and where that is slow by a root finder from there."""
+    from scipy.optimize import root
+
+    def change(x: np.ndarray) -> np.ndarray:
+        return (
+            step(x.reshape(start.shape))[0] - x.reshape(start.shape)
+        ).ravel()
+
+    x, last, share = start, math.inf, 1.0
+    for _ in range(100):
+        found = step(x)
+        now = float(np.max(np.abs(found[0] - x)))
+        if now <= 1e-13:
+            return found
+        if now >= last:
+            share = 0.5
+        x, last = x + share * (found[0] - x), now
+    x = root(change, x.ravel(), options={"xtol": 1e-13}).x
+    last = float(np.max(np.abs(change(x))))
+    if not last <= 1e-10:
+        warnings.warn(
+            "How much less the systems ask for while they wait has not "
+            f"settled: it still changes by {last:.2g} of the full demand. "
+            "Leave waiting_demand out (the demand then goes on).",
+            stacklevel=outside_level(),
+        )
+    return step(x.reshape(start.shape))
+
+
+def _settle(curves: Sequence["_Slowed"]) -> None:
+    """Take each part's demand from the systems that wait for no other, at
+    the stocks the curves have reached. A system that waits asks for nothing,
+    so it waits for one part alone.
+
+    Of a base's ``N`` systems ``H`` then wait for a part for every ``l`` that
+    are up, and ``N - H`` do not wait for it, a share ``f`` of them up: ``l =
+    H / ((N - H) f)``, and ``f`` is ``1 / (1 + the others' l)``. Where none
+    is held an ``l`` does not depend on ``f`` at all."""
+    systems = curves[0].systems
+
+    def free(now: np.ndarray) -> Tuple[np.ndarray]:
+        for curve, share in zip(curves, now):
+            curve.free = share
+            curve._met.clear()
+        short = np.array(
+            [[c.short(base) for base in range(len(systems))] for c in curves]
+        )
+        each = short / ((systems - short) * now)
+        return (1.0 / (1.0 + each.sum(axis=0) - each),)
+
+    _until_it_stays(free, np.ones((len(curves), len(systems))))
+
+
 def _curve(part: _Part, method: str) -> "_Stock":
     """A part's curve."""
     if part.modules:
@@ -1292,7 +1475,10 @@ class _Fleet:
     With ``logs``, a weight for each base, what a part's holes cost is not
     the availability but its logarithm, weighed so over the bases: a sum
     over the parts where every one is needed. A base never up costs
-    ``_DOWN``."""
+    ``_DOWN``.
+
+    With ``one_each`` no system waits for two parts, as one that waits asks
+    for nothing (``_settle``)."""
 
     def __init__(
         self,
@@ -1301,12 +1487,14 @@ class _Fleet:
         curves: Sequence[_Stock],
         needed: Optional[Sequence[int]] = None,
         logs: Optional[np.ndarray] = None,
+        one_each: bool = False,
     ):
         self.fleets = fleets
         self.drawn = drawn
         self.curves = curves
         self.needed = needed
         self.logs = logs
+        self.one_each = one_each
         self.parts = [curve.part for curve in curves]
 
     def in_place(self, base: int, name: Hashable = None, short=None, law=None):
@@ -1315,6 +1503,9 @@ class _Fleet:
         the other parts at the stocks they have reached (``law``: the
         holes among its places that stand in for each other, a row for
         each)."""
+        if self.one_each:
+            waiting = math.fsum(curve.short(base) for curve in self.curves)
+            return 1.0 - waiting / self.fleets[base]
         working = [
             _working(
                 curve.part,
@@ -1519,9 +1710,10 @@ def _allocation(
     drawn=None,
     objective: str = "backorders",
     needed: Optional[Sequence[int]] = None,
+    one_each: bool = False,
 ) -> SparesAllocation:
     """The result for the stock each part's curve has reached
-    (``needed``: with holes gathered, see ``_Fleet``)."""
+    (``needed``: with holes gathered, and ``one_each``: see ``_Fleet``)."""
     spend = 0.0
     depot_stock: Dict[Hashable, int] = {}
     depot_backorders: Dict[Hashable, float] = {}
@@ -1565,7 +1757,7 @@ def _allocation(
                     )
                 if part.transfer is not None:
                     transfers[site][part.name] = demand * moved
-    fleet = _Fleet(fleets, drawn, curves, needed)
+    fleet = _Fleet(fleets, drawn, curves, needed, one_each=one_each)
     up = fleet.up()
     in_place = up if needed is None else _Fleet(fleets, drawn, curves).up()
     return SparesAllocation(
@@ -1582,7 +1774,11 @@ def _allocation(
         depot_delay=depot_delay,
         method=method,
         objective=objective,
-        models={part.name: _model(part, method) for part in fleet.parts},
+        models={
+            curve.part.name: _model(curve.part, method)
+            + (", waiting demand slowed" if isinstance(curve, _Slowed) else "")
+            for curve in curves
+        },
         met_from=met_from,
         emergency_rate=emergencies,
         transfer_rate=transfers,
@@ -1590,6 +1786,34 @@ def _allocation(
         availability_in_place=(
             None if needed is None else float(fleets @ in_place / fleets.sum())
         ),
+    )
+
+
+def _reached(
+    sites,
+    fleets,
+    curves: Sequence[_Stock],
+    valued: Sequence[_Slowed],
+    method: str,
+    drawn,
+    objective: str,
+    needed: Optional[Sequence[int]],
+) -> SparesAllocation:
+    """As ``_allocation``, by the curves they are ``valued`` by together,
+    where there are any (``_waiting``)."""
+    if valued:
+        for curve, slowed in zip(curves, valued):
+            slowed.hold({curve.part.name: curve.held()})
+        _settle(valued)
+    return _allocation(
+        sites,
+        fleets,
+        valued or curves,
+        method,
+        drawn,
+        objective,
+        needed,
+        bool(valued),
     )
 
 
@@ -2174,17 +2398,18 @@ def spares_front(
     objective: str,
     cannibalise: bool = False,
     pools=None,
+    waiting_demand: str = "full",
 ) -> List[SparesAllocation]:
     """See ``RepairableRBD.spares_front``."""
     one_of("method", method, METHODS)
     one_of("objective", objective, OBJECTIVES)
     sites, fleets = _fleets(bases)
     most, target = _limits(budget, target_availability)
-    curves = [
-        _curve(part, method)
-        for part in _parts(rbd, fleets, parts, sites, _pools(pools, sites))
-    ]
+    given = _parts(rbd, fleets, parts, sites, _pools(pools, sites))
     drawn = None if _every_part_needed(rbd) else rbd
+    curves, valued = _waiting(
+        waiting_demand, given, method, fleets, drawn, cannibalise
+    )
     needed = _gathering(rbd, curves, cannibalise)
     if objective == "auto":
         plain = drawn is None and needed is None
@@ -2197,8 +2422,8 @@ def spares_front(
             curve._hull()
 
     def point() -> SparesAllocation:
-        return _allocation(
-            sites, fleets, curves, method, drawn, objective, needed
+        return _reached(
+            sites, fleets, curves, valued, method, drawn, objective, needed
         )
 
     front, stuck = [point()], False
@@ -2226,6 +2451,47 @@ def spares_front(
             break
         front.append(reached)
     return front
+
+
+def _waiting(
+    waiting_demand, parts: Sequence[_Part], method: str, fleets, drawn, gather
+) -> Tuple[List[_Stock], List[_Slowed]]:
+    """Each part's curve, with the demand that goes on while systems wait;
+    and where a system that waits asks for nothing, the curves by which the
+    stocks chosen on the first are valued, the parts together."""
+    one_of("waiting_demand", waiting_demand, WAITING_DEMANDS)
+    if waiting_demand == "full":
+        return [_curve(part, method) for part in parts], []
+    for part in parts:
+        for given, said in (
+            (part.modules, "'modules'"),
+            (part.emergency, "'emergency_time'"),
+            (part.transfer, "'transfer_time'"),
+        ):
+            if given:
+                raise NotImplementedError(
+                    f"Part {part.name!r}: waiting_demand={waiting_demand!r} "
+                    f"is not worked out for a part with {said}. Leave "
+                    "waiting_demand out: the demand then goes on while a "
+                    "system waits, which asks for more spares and not fewer."
+                )
+    if gather is True:
+        raise NotImplementedError(
+            f"waiting_demand={waiting_demand!r} is not worked out with "
+            "cannibalise=True, which moves the parts that a system waits "
+            "for to another: leave one of them out."
+        )
+    if waiting_demand == "system" and drawn is not None:
+        raise NotImplementedError(
+            "waiting_demand='system' is for a system that needs every part, "
+            "and is down while it waits for any: this one can run without "
+            "some. Take waiting_demand='part', where it goes on asking for "
+            "the parts it does not wait for."
+        )
+    curves: List[_Stock] = [_Slowed(part, method, fleets) for part in parts]
+    if waiting_demand == "part":
+        return curves, []
+    return curves, [_Slowed(part, method, fleets, True) for part in parts]
 
 
 def _gathering(
@@ -2269,6 +2535,7 @@ def _valued(
     method: str,
     cannibalise,
     pools,
+    waiting_demand,
 ) -> SparesAllocation:
     """What a stock already held gives."""
     one_of("method", method, METHODS)
@@ -2305,12 +2572,16 @@ def _valued(
         )
         for name in names
     }
-    curves = [_curve(part, method) for part in given]
+    drawn = None if _every_part_needed(rbd) else rbd
+    curves, valued = _waiting(
+        waiting_demand, given, method, fleets, drawn, cannibalise
+    )
     for curve in curves:
         curve.hold(stocks)
-    drawn = None if _every_part_needed(rbd) else rbd
     needed = _gathering(rbd, curves, cannibalise)
-    return _allocation(sites, fleets, curves, method, drawn, "given", needed)
+    return _reached(
+        sites, fleets, curves, valued, method, drawn, "given", needed
+    )
 
 
 def spares_allocation(
@@ -2326,6 +2597,7 @@ def spares_allocation(
     base_stock=None,
     cannibalise: bool = False,
     pools=None,
+    waiting_demand: str = "full",
 ) -> SparesAllocation:
     """See ``RepairableRBD.spares_allocation``."""
     if depot_stock is not None or base_stock is not None:
@@ -2344,6 +2616,7 @@ def spares_allocation(
             method,
             cannibalise,
             pools,
+            waiting_demand,
         )
     front = spares_front(
         rbd,
@@ -2355,6 +2628,7 @@ def spares_allocation(
         objective=objective,
         cannibalise=cannibalise,
         pools=pools,
+        waiting_demand=waiting_demand,
     )
     chosen = front[-1]
     if (
