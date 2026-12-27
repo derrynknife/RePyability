@@ -777,3 +777,39 @@ def test_the_mean_beside_a_part_that_nothing_replaces():
     kept = short.sf(100.0) ** np.floor(x / 100.0) * short.sf(x % 100.0)
     right = float(np.sum(kept * long.sf(x))) / 20.0
     assert rbd.mean_time_to_first_failure() == pytest.approx(right, rel=1e-4)
+
+
+def test_a_tiny_chance_of_lasting_keeps_its_digits():
+    # A part that fails the system by itself, long after most have: by its own
+    # survival function, and not by one less the chance that it has failed,
+    # which goes in steps there.
+    life = W([4000.0, 1.7])
+    rbd = beside([spec(life, E([0.05]), **checked(500.0))])
+    x = np.array([2.0e4, 2.8e4, 3.4e4])
+    right = np.exp(-((x / 4000.0) ** 1.7))
+    assert right.max() < 1e-6 and right.min() < 1e-16
+    np.testing.assert_allclose(rbd.first_failure_sf(x), right, rtol=1e-12)
+
+
+def test_the_mean_of_a_wearing_part_beside_a_group_is_quick():
+    # Its chance of lasting went in steps far out, which an integral halved
+    # its pieces for, for minutes.
+    rbd = RepairableRBD(
+        [("s", "g"), ("g", "v"), ("v", "t")],
+        {
+            "g": spec(W([8000.0, 2.5]), LN([math.log(120.0), 0.7]))
+            | {
+                "standby": {
+                    "units": 2,
+                    "dormancy_factor": 0.2,
+                    "switching_probability": 0.95,
+                }
+            },
+            "v": spec(W([4000.0, 1.7]), E([0.02])),
+        },
+    )
+    mean = rbd.mean_time_to_first_failure()
+    x = np.linspace(0.0, 4.0e4, 1201)
+    lasts = rbd.first_failure_sf(x)
+    assert mean == pytest.approx(np.trapezoid(lasts, x), rel=1e-3)
+    assert lasts[-1] < 1e-12
