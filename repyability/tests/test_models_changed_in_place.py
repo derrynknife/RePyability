@@ -19,6 +19,7 @@ import weakref
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy import stats
 
 import repyability
 import repyability.schedule
@@ -847,7 +848,15 @@ def test_what_counts_as_a_change():
 
 
 def test_what_is_no_model_is_left_as_it_is():
-    for value in (None, 3.0, "instant", surv.Weibull, Mine, np.zeros(2)):
+    for value in (
+        None,
+        3.0,
+        "instant",
+        surv.Weibull,
+        Mine,
+        np.zeros(2),
+        stats.beta(2, 5),
+    ):
         assert own(value) is value
     rbd = NonRepairableRBD(ONE, {"a": E([0.01])})
     assert own(rbd) is rbd

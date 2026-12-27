@@ -84,13 +84,14 @@ def _from_repyability(value: Any) -> bool:
 def _is_model(value: Any) -> bool:
     """Whether ``value`` is a model to copy: one of surpyval's (but not a
     distribution or a fitter, which hold no parameters), or an object of a
-    user's own class with a survival function."""
+    user's own class with ``sf`` and ``ff`` (SciPy's distributions, which
+    say how uncertain a parameter is, have no ``ff``)."""
     if isinstance(value, type) or not hasattr(value, "__dict__"):
         return False
     if _from_surpyval(value):
         return hasattr(value, "params") or not hasattr(value, "fit")
-    return not _from_repyability(value) and callable(
-        getattr(value, "sf", None)
+    return not _from_repyability(value) and all(
+        callable(getattr(value, name, None)) for name in ("sf", "ff")
     )
 
 
