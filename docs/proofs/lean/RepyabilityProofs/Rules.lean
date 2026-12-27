@@ -108,11 +108,4 @@ structure Diagram.Separate (D : Diagram V (Term P)) : Prop where
   apart : ∀ u ∈ D.vertices, ∀ v ∈ D.vertices,
     D.part u = D.part v ∨ ∀ i ∈ (D.part u).parts, i ∉ (D.part v).parts
 
-/-- **The rules change nothing.** Whatever rules are applied to a valid diagram, in any order, the
-system works in exactly the same combinations. What is left is a valid diagram too, and its terms
-are separate. -/
-theorem rules_change_nothing {D : Diagram V P} (hD : D.Valid) {D' : Diagram V (Term P)}
-    (h : Rules D.asTerms D') :
-    (∀ works, D'.TermsWork works ↔ D.Works works) ∧ D'.Valid ∧ D'.Separate := sorry
-
 end Repyability
