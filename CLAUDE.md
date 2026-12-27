@@ -1417,8 +1417,10 @@ and tested against).
   listed on the way there, or the spends between are worse off), along the sum of the
   logarithms of the parts' own availabilities (`_Fleet.logs`), which is
   also the loss of `objective="log-availability"` (UC-234): sure at one
-  base, and refused wherever it is not a sum over the parts. A diagram's
-  sub-systems are taken apart in one place (`_echelons._Apart`): what asks
+  base, and refused wherever it is not a sum over the parts. A front's
+  points do not depend on its budget; `spares_allocation` goes on from it
+  with what is left (UC-238, the same loop with every step `within` it). A
+  diagram's sub-systems are taken apart in one place (`_echelons._Apart`): what asks
   for its components, their rates, its path sets or its probability here
   asks that, never the `rbd`.
   `test_spares_echelons.py` checks it against the model written out term

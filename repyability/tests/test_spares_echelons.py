@@ -562,9 +562,12 @@ def test_the_front_does_not_depend_on_how_far_counts_are_worked_out(
 def test_a_budget_and_a_target():
     rbd = fleet()
     within = rbd.spares_allocation(BASES, PARTS, budget=100000.0)
-    assert within.spend == 94000.0
     front = rbd.spares_front(BASES, PARTS, budget=100000.0)
-    assert front[-1].to_dict() == within.to_dict()
+    # The front's next step costs more than the 6,000 left, which buy a
+    # cheaper one.
+    assert front[-1].spend == 94000.0
+    assert within.spend == 100000.0
+    assert within.backorders < front[-1].backorders
     both = rbd.spares_allocation(
         BASES, PARTS, budget=300000.0, target_availability=0.95
     )
