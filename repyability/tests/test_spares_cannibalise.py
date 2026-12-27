@@ -470,8 +470,9 @@ def test_the_front_of_a_part_with_emergency_orders():
 
 
 @pytest.mark.parametrize("load", [38.0, 200.0])
-def test_a_base_never_up_ends_the_front_with_the_way_round(load):
-    # Two parts each owed more than the base has systems, by far.
+def test_a_base_never_up_is_sent_several_parts_at_once(load):
+    # Two parts each owed more than the base has systems, by far: no one
+    # part's spares bring a system back.
     names = ["pump", "valve"]
     rbd = RepairableRBD(
         [("s", "pump"), ("pump", "valve"), ("valve", "t")],
@@ -480,10 +481,28 @@ def test_a_base_never_up_ends_the_front_with_the_way_round(load):
     parts = {
         name: {"price": 1.0, "base_repair_time": 50.0 * load} for name in names
     }
-    with pytest.raises(ValueError, match="objective='backorders' gives"):
-        rbd.spares_front(
-            {"site": 2}, parts, target_availability=0.9, cannibalise=True
+    front = rbd.spares_front(
+        {"site": 2}, parts, target_availability=0.9, cannibalise=True
+    )
+    assert front[0].availability < 1e-12
+    assert front[-1].availability >= 0.9
+    # Both parts alike, so the cheapest stock of at least 0.9 has as many of
+    # each, or one more of either.
+    pump, valve = front[-1].base_stock["site"].values()
+    assert abs(pump - valve) <= 1
+    from scipy import stats
+
+    def up(*held):
+        """One system or two up: no more than one of a part owed, or none."""
+        return np.mean(
+            [
+                np.prod(stats.poisson.cdf(np.array(held) + room, load))
+                for room in (1, 0)
+            ]
         )
+
+    assert front[-1].availability == pytest.approx(up(pump, valve), rel=1e-9)
+    assert up(pump, valve - 1) < 0.9
 
 
 # -- what it takes -----------------------------------------------------------

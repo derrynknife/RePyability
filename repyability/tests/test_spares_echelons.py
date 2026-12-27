@@ -1473,23 +1473,6 @@ def test_two_parts_availability_front_against_every_stock(method):
         assert point.availability == pytest.approx(best, abs=1e-12)
 
 
-def test_a_base_never_up_is_refused_by_availability():
-    # Each part owed in every place of the base with nothing held: no
-    # one part's spares raise an availability of 0.
-    slow = {"price": 1.0, "demand_rate": 0.01, "base_repair_time": 150.0}
-    rbd = series({"a": E([1e-3]), "b": E([1e-3])})
-    with pytest.raises(ValueError, match="objective='backorders'"):
-        rbd.spares_front(
-            {"x": 2},
-            {"a": slow, "b": slow},
-            budget=9.0,
-            objective="availability",
-        )
-    front = rbd.spares_front({"x": 2}, {"a": slow, "b": slow}, budget=9.0)
-    assert front[0].availability == 0.0
-    assert front[-1].availability > 0.5
-
-
 def both_missing(mean, stock, places):
     """The chance that both places of a pair are empty, the backorders
     ``(X - stock)+`` of a Poisson pipeline being holes in places drawn
@@ -1780,10 +1763,14 @@ def test_a_redundant_diagram_s_routes():
         [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
         {"a": unit, "b": inner},
     )
-    part = {"price": 1.0, "base_repair_time": 5.0}
+    # A sub-system's parts are weighed as the diagram's own; the level that
+    # each is repaired at is not.
+    routes = nested.analysis_routes()
+    assert routes["spares_front"].route == "numerical"
+    part = {"price": 1.0, "base_repair_time": 5.0, "base_repair_cost": 1.0}
     with pytest.raises(NotImplementedError, match="sub-system") as error:
-        nested.spares_front({"x": 2}, {"a": part}, budget=3.0)
-    assert nested.analysis_routes()["spares_front"].reason == str(error.value)
+        nested.repair_levels({"x": 2}, {"a": part}, 1000.0)
+    assert routes["repair_levels"].reason == str(error.value)
 
 
 # -- times of a base's own (UC-76) -------------------------------------------

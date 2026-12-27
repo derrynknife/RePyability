@@ -414,7 +414,24 @@ front[-1].availability               # -> 0.7217
   `spares_stock` slows it (a system waiting makes no demand): the two
   agree where backorders are few, which is where a target puts the stock.
   With one base that repairs everything itself, the base's pipeline is
-  `spares_stock`'s `on_order` for a constant failure rate.
+  `spares_stock`'s `on_order` for a constant failure rate. To slow it here
+  too, see [below](#demand-while-systems-wait).
+
+- **A front by availability that is sure.** With one base whose systems need
+  every part, the logarithm of the availability is a sum over the parts, so
+  marginal analysis on it is sure of the best:
+  `objective="log-availability"` gives points each with the highest
+  availability of any stock at its spend or less. A stock between two of its
+  points may still be cheaper for a target between theirs. The other
+  objectives' points were not always the best: of 860 by `"availability"` on
+  drawn single bases of two parts 42 fell short, and of 1,468 by
+  `"backorders"` 168, by up to 0.29 and 0.11. With several bases what is sure is the product of the bases'
+  availabilities, each as often as it has systems: the most at each spend. No
+  base is left down for another's sake, and the *fleet's* availability is then
+  often short of what another stock gives, by 0.05 on average in 1,246 points
+  on drawn pairs of bases: take `"availability"` for that, which was 0.004
+  short on average, and at worst 0.39. Nothing here is sure of the best
+  availability of several bases together.
 
 ### A base's own times
 
@@ -455,6 +472,74 @@ as_before.spend                      # -> 246000.0
 as_before.availability               # -> 0.9196
 as_before.base_availability["south"]  # -> 0.8633
 ```
+
+A base may work its systems harder than the others too. A part's
+`"demand_factor"` multiplies its demand, for every base or by base, and a
+`"demand_rate"` may be given by base. With the south flying twice as much:
+
+```python
+harder = {name: {**part, "demand_factor": {"north": 1.0, "south": 2.0}}
+          for name, part in parts.items()}
+as_before = system.spares_allocation(
+    bases, harder, depot_stock=held.depot_stock, base_stock=held.base_stock)
+as_before.base_availability["south"]  # -> 0.7845
+more = system.spares_allocation(bases, harder, target_availability=0.95)
+more.spend                           # -> 332000.0
+more.base_stock["south"]             # {'pump': 2, 'valve': 1, 'controller': 2}
+```
+
+### Demand while systems wait
+
+A system that waits for a pump fails no more pumps. Where a fleet is small or
+spares are few that matters: the demand taken as going on is more than there
+is. `waiting_demand` says what a system goes on asking for while it waits:
+every part (`"full"`, the default), every part but those it waits for
+(`"part"`), or, being down, nothing (`"system"`):
+
+```python
+stock = {"depot_stock": held.depot_stock, "base_stock": held.base_stock}
+for said in ("full", "part", "system"):
+    print(system.spares_allocation(bases, parts, waiting_demand=said, **stock)
+          .availability)             # 0.9578, 0.9618, 0.9648
+system.spares_front(bases, parts, budget=0.0)[0].availability   # -> 0.5631
+system.spares_front(bases, parts, budget=0.0,
+                    waiting_demand="system")[0].availability     # -> 0.6565
+fewer = system.spares_allocation(
+    bases, parts, target_availability=0.95, waiting_demand="system")
+fewer.spend                          # -> 218000.0
+```
+
+At a stock for 95% the demand going on hides 0.4 to 0.7 of a percent of
+availability, and here the last 28,000 of the spend. With nothing held it
+hides 9 percent.
+
+- **How it is worked out.** With `k` of a part in a base's pipeline and `s`
+  held, `(k − s)+` of the base's `P` places wait, and the other `P − (k − s)+`
+  ask. Where parts come back independently of one another, the chance of `k` is
+  then that at the full demand times `1 − (j − s)+ / P` for every `j` below
+  `k`, scaled to add up to 1, whatever the times' distributions. That is exact
+  for a constant failure rate where nothing is held at the depot or a base
+  repairs all of its own (a machine repairman's formula, `spares_stock`'s at
+  one site). Behind a depot with stock it is taken of VARI-METRIC's pipeline
+  as well, and the depot is asked for the less that the bases ask for on
+  average.
+- **`"system"`** is for a system that needs every part. One that waits is then
+  down and fails nothing else, so it waits for one part alone, and the
+  availability is one less the systems that wait, not a product over the
+  parts. Each part's demand comes from the systems that wait for no other.
+- **How far off it is.** Behind a depot with stock, the availability of 12
+  single bases was off by 0.002 on average and 0.011 at most, against the chain
+  of every state of each (with the demand going on, by up to 0.19). Where a
+  grounded system asks for nothing, two parts at 12 bases were off by 0.0003
+  and 0.001. For 20 bases in 10 simulated fleets it was off by 0.002 on average
+  for `"part"` and 0.004 for `"system"`, the simulations' own error in that.
+- **The front** adds one spare at a time to the base where it leaves the
+  fewest waiting, for each stock at the depot, which is not a proof of the
+  fewest. For `"system"` its stocks are those that `"part"` chooses, valued as
+  `"system"`. The results' `models` say that the demand was slowed.
+- Not with parts within parts, emergency orders, spares sent between bases or
+  `cannibalise=True` (refused). An emergency order is there so that no system
+  waits for long.
 
 ### Redundant parts
 
@@ -508,11 +593,23 @@ owed.spend                           # -> 278000.0
   reached, which is not a proof for the whole stock; and the split of
   every part between the depot and the bases is chosen again at each
   point.
+- **A base that is never up**, as it waits for two parts in every place it
+  has, gains nothing from the spares of one of them. Where no one part's
+  spares raise the availability, the front takes a step of several parts at
+  once: the one that gains the most per dollar of those along the best way to
+  bring such a base up. (Of 109 points on 40 drawn fronts of two parts that
+  start so, 103 were the best stock at their spend, all of those with one
+  base among them; the furthest off was 0.093 short.) While a base is up and
+  another never is, the steps go to the first until there is nothing left to
+  gain there.
 - A part given by its `"demand_rate"` that is no component of the
   diagram is needed by every system. A part's `"nodes"` say where it
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.
-- A diagram with a sub-system is refused: draw its components in the
-  diagram itself.
+- **A sub-system's parts** (a nested `RepairableRBD`'s) are named `(node,
+  component)`, in a part's `"nodes"` or as its name, as `spares_demand` names
+  them: `"nodes": ["p3", ("skid", "p1"), ("skid", "p2")]`. The values are those
+  of the system drawn flat. A sub-system two levels down is `(node, (node,
+  component))`.
 
 ### Emergency orders over echelons
 

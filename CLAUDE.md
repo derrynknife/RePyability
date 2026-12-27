@@ -1374,12 +1374,22 @@ and tested against).
   backorders in places drawn evenly, and `_given_holes` the diagram's
   chance of working given each number, from the diagram at the chances
   `k / z`, exact to its condition number times the rounding, so up to
-  `MOST_TOGETHER` places), and its repair fraction, repair time
+  `MOST_TOGETHER` places), and its demand (UC-230), repair fraction, repair time
   and ship time may be its own (UC-76). The front by availability
   (`_Fleet.losses`) uses the same hull on a loss that depends on the
   other parts' stocks, so every hull is drawn again from the count
   reached after each step; it is exact for one part and a heuristic for
-  several.
+  several. Each hull rests on the best split of each count
+  between the bases (`_spread`), found a spare at a time only where each
+  removes less than the one before: a base that is never up gains nothing
+  from its first. Where no one part's spares gain anything, `_several`
+  takes a step of several at once (UC-231), along the sum of the
+  logarithms of the parts' own availabilities (`_Fleet.logs`), which is
+  also the loss of `objective="log-availability"` (UC-234): sure at one
+  base, and refused wherever it is not a sum over the parts. A diagram's
+  sub-systems are taken apart in one place (`_echelons._Apart`): what asks
+  for its components, their rates, its path sets or its probability here
+  asks that, never the `rbd`.
   `test_spares_echelons.py` checks it against the model written out term
   by term, a search of every stock vector, every placing of a base's
   holes counted, `spares_stock` for one site, and a simulation of the
@@ -1398,6 +1408,13 @@ and tested against).
   closer answer. At one site an emergency order is exact, or the
   simulation's shelf (`_shelves._Stock`). Holes gathered into few systems
   (`cannibalise`) are `_Fleet.gathered`'s.
+- **What a system that waits goes on asking for** (UC-232,
+  `_echelons._Slowed`): `_thinned` is the one statement of a pipeline whose
+  demand falls with the places that wait. A base's own demand is the full
+  one there, and the slowed one only as the other bases see it at the depot;
+  slowed in both it is slowed twice. `_settle` takes the parts together where
+  a grounded system asks for nothing. `test_spares_waiting_demand.py` holds
+  them to closed forms, whole chains and a simulated fleet.
 - **A repair-level analysis (`_repair_levels.py`, UC-144) stocks nothing of
   its own**: each way to handle a part is a part as `spares_front` has it
   (`_stocked_as`), and its spares are that model's, held while they save more
