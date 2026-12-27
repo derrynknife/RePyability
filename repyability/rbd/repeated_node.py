@@ -2,6 +2,7 @@ import numpy as np
 
 from repyability.utils.checks import simulation_options, whole_number
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._from_zero import from_zero
@@ -23,6 +24,7 @@ def _any_of(p, repeats: int):
         return -np.expm1(repeats * np.log1p(-np.asarray(p)))
 
 
+@owns_models
 @refuse_removed_names
 class RepeatedNode(LifeRoutes):
     """Independent identical copies of one component, in series or parallel.

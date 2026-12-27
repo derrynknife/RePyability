@@ -46,6 +46,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.checks import seed as checks_seed
 from repyability.utils.checks import whole_number
+from repyability.utils.own_models import owns_models
 from repyability.utils.vectors import just_after, just_before
 from repyability.utils.wrappers import outside_level
 
@@ -652,6 +653,7 @@ def _on_task(part, task, notes) -> Union[Inspects, Replaces, Serviced, None]:
     return serviced(part, notes) if isinstance(part, Services) else part
 
 
+@owns_models
 def failures_by_period(
     part,
     usage,

@@ -64,6 +64,7 @@ from repyability.rbd._mean_lifetime import (
 )
 from repyability.rbd.results import plain
 from repyability.tests.catalogue import repairable_kinds
+from repyability.utils.own_models import own
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
 _DISCOUNTED_COST = _windows._discounted_cost
@@ -500,7 +501,7 @@ def test_a_repair_s_time_is_worked_out_once_for_every_lever_of_the_life(
     lasting = _curves._lasting
 
     def counted(model, x):
-        if model is repair:
+        if model is own(repair):
             asked.append(np.size(x))
         return lasting(model, x)
 

@@ -26,8 +26,10 @@ import numpy as np
 
 from repyability.utils import checks
 from repyability.utils.checks import is_number
+from repyability.utils.own_models import owns_models
 
 
+@owns_models
 @dataclass(frozen=True)
 class NodeState:
     """The current condition of a single RBD node.

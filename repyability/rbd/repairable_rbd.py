@@ -98,6 +98,7 @@ from repyability.rbd.results import (
     UncertaintyResult,
     ValueNow,
 )
+from repyability.utils.own_models import owns_models
 
 if TYPE_CHECKING:
     from repyability.rbd.chunks import SimulationChunk
@@ -172,6 +173,7 @@ from repyability.utils.checks import (
 )
 
 
+@owns_models
 class RepairableRBD(RBD):
     """A reliability block diagram of repairable components.
 

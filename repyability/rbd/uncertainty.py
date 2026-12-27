@@ -112,6 +112,7 @@ from repyability.rbd._model_utils import (
 )
 from repyability.utils.checks import is_number, number_or_nan
 from repyability.utils.checks import seed as check_seed
+from repyability.utils.own_models import as_own
 from repyability.utils.wrappers import outside_level
 
 #: The draws of a node's model that ``"fit"`` asks for.
@@ -863,7 +864,7 @@ def _covariance_draws(
     drawn = np.column_stack(
         [sc.inverse(z[:, j]) for j, sc in enumerate(scales)]
     )
-    return [spec.build(row) for row in drawn]
+    return [as_own(spec.build(row)) for row in drawn]
 
 
 def fitted_object(model):
@@ -1333,7 +1334,7 @@ def _parameter_draws(
                 "within it: a Beta for a probability, say."
             )
         columns[:, j] = values
-    return [spec.build(row) for row in columns]
+    return [as_own(spec.build(row)) for row in columns]
 
 
 def _ensemble_draws(

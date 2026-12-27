@@ -58,6 +58,7 @@ from repyability.rbd.modular import _SINK, _Reduction
 from repyability.rbd.routes import Refused
 from repyability.tests import catalogue
 from repyability.tests.catalogue import BRIDGE
+from repyability.utils.own_models import own
 
 
 @functools.lru_cache(maxsize=None)
@@ -900,7 +901,7 @@ def test_the_arguments_share_the_models_and_change_apart():
     }
     rbd = RepairableRBD(PAIR, {"a": pump, "b": pump}, repair_crews=1)
     spec = rbd.spec()
-    assert spec["components"]["a"]["reliability"] is life
+    assert spec["components"]["a"]["reliability"] is own(life)
     spec["components"]["a"]["preventive"]["interval"] = 100.0
     changed = RepairableRBD(**spec)
     interval = "preventive", "interval"
@@ -918,7 +919,7 @@ def test_a_fitted_process_is_given_back_as_it_was():
         {"g": {"reliability": process, "repairability": "instant"}},
     )
     component = rbd.spec()["components"]["g"]
-    assert component["reliability"] is process
+    assert component["reliability"] is own(process)
     assert "repair" not in component
     again = RepairableRBD(**rbd.spec())
     assert again.expected_failures(2000.0) == rbd.expected_failures(2000.0)

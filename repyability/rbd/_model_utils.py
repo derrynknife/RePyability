@@ -27,6 +27,8 @@ from typing import (
 
 import numpy as np
 
+from repyability.utils.own_models import as_own
+
 from .routes import Refused
 
 if TYPE_CHECKING:
@@ -89,6 +91,7 @@ def is_nudging() -> bool:
 def nudged(moved, model):
     """``moved``, which is the ``model`` with a lever moved."""
     if _NUDGING.get():
+        as_own(moved)
         try:
             _WAS[moved] = model
         except TypeError:  # not weakly referenced

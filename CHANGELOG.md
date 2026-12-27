@@ -10,6 +10,13 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Changed
+
+- A diagram, and everything else that takes models, holds a copy of each model
+  it is given, so `diagram.reliabilities["pump"] is life` is no longer true,
+  and neither is it of the models in `diagram.spec()`. A model read back from a
+  diagram is the diagram's own: change the one you gave, not that one.
+
 ### Fixed
 
 - With surpyval 0.36, a band from a fit that is not at a maximum of its
@@ -79,6 +86,19 @@ release between minors that only adds (0.19.1).
   and next in 600 h, with its upgrade in 300 h, was given as available for 39%
   of the next 1,000 h, and is for 70%, as `mission_availability` has it. Since
   0.21.
+- A new diagram gives the answers of its models as they are when it is built.
+  After a model was changed in place (`life.params = ...`, or a write into that
+  array), a new diagram, tree, network, mission, plan or part around it often
+  went on giving the old model's answers, with no warning: what had been worked
+  out of a model was kept by the model object. The mean availability was wrong
+  for most kinds of component, and so were the time to the first failure, the
+  expected failures and downtime, and the default `availability()` run, which
+  is corrected by exact values. Everything that takes models now takes a copy
+  of each as it is then, so a diagram already built also goes on giving the
+  answers of the models (and the specs) it was built with, where it could mix
+  old and new. One model given to several nodes is still one model. Results do
+  not change where no model is changed in place. [Concepts](https://derrynknife.github.io/RePyability/concepts/#the-models-a-diagram-is-given)
+  says what is followed for each kind of model.
 
 ## [0.22] - 2026-12-26
 
