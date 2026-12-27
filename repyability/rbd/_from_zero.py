@@ -21,7 +21,7 @@ from typing import Any, Tuple
 import numpy as np
 from surpyval import MixtureModel, Parametric
 
-from repyability.utils.own_models import as_own, own
+from repyability.utils.own_models import as_own, taken
 
 #: The quantiles that the mean's integral is split at.
 _KNOTS = np.array([1e-6, 1e-3, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99])
@@ -247,10 +247,10 @@ def from_zero(model: Any) -> Any:
     """``model``, but one that may end before 0 cut there (see the
     module): the same cut model each time for the same model, so that
     blocks given one model share one. Either is a copy of the analysis's own
-    (``own_models.own``)."""
-    model = own(model)
+    (``own_models.taken``)."""
+    model = taken(model)
     if isinstance(model, _FromZero) or not _may_end_before_zero(model):
         return model
     if model not in _CUT:
-        _CUT[model] = as_own(_again(type(model), model.__dict__))
+        _CUT[model] = as_own(_again(type(model), model.__dict__), shown=True)
     return _CUT[model]

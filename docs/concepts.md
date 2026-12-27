@@ -845,6 +845,48 @@ age). `q = 0` is perfect repair (a renewal) and `q = 1` minimal repair.
 and the same overhaul policy applies. Replacing at the *N*-th failure instead
 gives `C(N) = (c_r (N − 1) + c_o) / E[T_N]`.
 
+## The models a diagram is given
+
+A diagram takes a copy of each model it is given, as the model is when the
+diagram is built. So if you change a model in place afterwards
+(`life.params = ...`, or a write into that array), a new diagram gives the
+answers of the changed model, and a diagram already built goes on giving those
+of the model it was built with. The same goes for everything else that takes
+models: fault and event trees, networks, missions, campaigns, programmes,
+safety functions, `NonRepairable`, `StandbyModel`, plans, and the maintenance
+and schedule functions.
+
+```python
+import surpyval as surv
+from repyability import NonRepairableRBD
+
+life = surv.Exponential.from_params([0.01])
+before = NonRepairableRBD([("in", "pump"), ("pump", "out")], {"pump": life})
+life.params = [0.02]
+after = NonRepairableRBD([("in", "pump"), ("pump", "out")], {"pump": life})
+round(before.mean()), round(after.mean())   # -> (100, 50)
+```
+
+One model given to several nodes, or to several diagrams, is still one model:
+its copy is the same until you change it. The copy is not the object you gave,
+so `diagram.reliabilities["pump"] is life` is false, and a model you read from a
+diagram is the diagram's own: change yours, not that one.
+
+What is followed is what a model holds:
+
+- **surpyval's models**, of every kind: their parameters, shares, offsets and
+  weights, a Bayesian fit's posterior, a regression's covariates, and a model
+  held by another. The data a fit was fitted to is shared, not copied: fit again
+  if it changes.
+- **An object of your own class** with `sf` and `ff`: its attributes, when they
+  are numbers, arrays, lists, dicts or models. A change that is not in one of
+  these is not followed (inside another object that it holds, in the class
+  itself, or in a variable that its functions read), nor is any change of an
+  object that cannot be copied, or whose class has `__slots__`: give a new
+  object instead.
+- **RePyability's own objects** (a `StandbyModel`, a diagram used as a life)
+  hold copies already: build a new one from the changed models.
+
 ## Scope
 
 - **Fitting failure data to distributions lives in

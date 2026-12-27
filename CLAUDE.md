@@ -1462,6 +1462,16 @@ and tested against).
   `SAVE_ERRORS`): code that asks a model what it can do (a quantile, a
   mean, a saved form) catches what a model that cannot do it raises, never
   `Exception`, so a fault in a model or in RePyability is raised.
+- **Whatever takes models holds copies of its own**
+  (`utils/own_models.py`): a class or function that takes them is decorated
+  with `owns_models`, outermost, which gives it each model in its arguments
+  (in dicts, lists and tuples of any depth) as a copy, the same one until the
+  model changes. So the tables kept by a model object (`_CONSTANT_RATES`,
+  `_LIVES`, ...) never see one change, and need no check of their own. A new
+  class or function that takes models gets the decorator, and a row in
+  `test_models_changed_in_place.py`; a model that RePyability makes and hands
+  on by the object is marked by `as_own`. Compare a diagram's model with the
+  diagram's (`own(life)`), never with the object that was given.
 - **A closed form reads a life's rate or scale through
   `_model_utils.life_parameters`**, not `model.params`: a surpyval
   model may carry a hazard ratio (`hr`, its survival `R(t) ** hr`),

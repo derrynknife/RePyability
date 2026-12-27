@@ -49,7 +49,12 @@ _LOOKED_AT: set = set()
 
 #: What a fit was fitted to, which its copy shares: no answer about its life
 #: is read from it, and it may be long.
-_SHARED = ("data",)
+_SHARED = ("data", "surv_data")
+
+
+#: Values that are compared as they are (a float may be not a number, which
+#: is equal to itself alone: the very object, as an attribute left alone is).
+_PLAIN = frozenset({type(None), bool, int, float, str})
 
 
 @functools.lru_cache(maxsize=None)
@@ -123,7 +128,10 @@ def _value(value: Any) -> Any:
 
 def _values(model: Any) -> dict:
     """The values of ``model`` as they are now, to compare with later."""
-    return {name: _value(value) for name, value in _public(model).items()}
+    return {
+        name: value if type(value) in _PLAIN else _value(value)
+        for name, value in _public(model).items()
+    }
 
 
 def _copied(value: Any) -> Any:
@@ -147,15 +155,24 @@ def _forget(key: int, _: Any) -> None:
     _KEPT.pop(key, None)
 
 
-def as_own(model: Any) -> Any:
-    """``model``, which RePyability has made itself: its own copy."""
+def as_own(model: Any, shown: bool = False) -> Any:
+    """``model``, which RePyability has made itself: its own copy. One that
+    is ``shown``, as a diagram's, may be changed by whoever reads it, and is
+    copied again if it is given then; any other is not looked at again."""
     if _is_model(model):
-        try:
-            with _LOCK:
-                _keep(model, _values(model), None)
-        except TypeError:  # not weakly referenced
-            pass
+        with _LOCK:
+            try:
+                _keep(model, _values(model) if shown else None, None)
+            except TypeError:  # not weakly referenced
+                pass
     return model
+
+
+def taken(model: Any) -> Any:
+    """``model`` if it is a copy already, and else its copy (``own``): for
+    what works a model out, whose caller has looked at it."""
+    kept = _KEPT.get(id(model))
+    return model if kept is not None and kept.copy is None else own(model)
 
 
 def own(model: Any) -> Any:
