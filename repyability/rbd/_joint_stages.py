@@ -465,7 +465,7 @@ class Over:
         """``rows`` after a time of at most a span each."""
         out = term = rows
         for k in range(1, _TERMS + 1):
-            self.work.more(len(term) * self.into.nnz)
+            self.work.more(_SPARSE * len(term) * self.into.nnz)
             term = (self.into @ term.T).T * (long / k)
             out = out + term
         return out
