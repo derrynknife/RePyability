@@ -390,12 +390,16 @@ def _slowed(time: Time, last: float) -> Tuple[Callable, List[float], float]:
     chance that it has ended by an age, that may bend at some, and the share
     that ever ends."""
     by = float(time.over(np.array([last]))[0])
+    if by == 0.0:
+        return time.over, [], 0.0
     after = last
     for _ in range(8):
         whole = float(time.over(np.array([last + after]))[0])
         if whole <= _PAST * by:
             break
         after *= 0.5
+    else:
+        whole = float(time.over(np.array([last + after]))[0])
 
     def own(x):
         x = np.asarray(x, dtype=float)

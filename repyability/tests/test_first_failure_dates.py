@@ -802,3 +802,45 @@ def test_the_mean_beside_a_part_that_nothing_replaces():
     kept = short.sf(100.0) ** np.floor(x / 100.0) * short.sf(x % 100.0)
     right = float(np.sum(kept * long.sf(x))) / 20.0
     assert rbd.mean_time_to_first_failure() == pytest.approx(right, rel=1e-4)
+
+
+def test_a_tiny_chance_of_lasting_keeps_its_digits():
+    # A part that fails the system by itself, long after most have: by its own
+    # survival function, and not by one less the chance that it has failed,
+    # which goes in steps there.
+    life = W([4000.0, 1.7])
+    rbd = beside([spec(life, E([0.05]), **checked(500.0))])
+    x = np.array([2.0e4, 2.8e4, 3.4e4])
+    right = np.exp(-((x / 4000.0) ** 1.7))
+    assert right.max() < 1e-6 and right.min() < 1e-16
+    np.testing.assert_allclose(rbd.first_failure_sf(x), right, rtol=1e-12)
+
+
+@pytest.mark.parametrize("other", ["tested", "on dates", "nothing"])
+def test_a_unit_in_its_guaranteed_life_keeps_a_system_up(other):
+    """It cannot have failed yet, whatever the unit beside it does: asked
+    for a time within the guaranteed life, the search for the end of a life
+    that had not begun to fail never ended."""
+    more = {
+        "tested": checked(730.0),
+        "on dates": by_dates([8760.0, 21900.0]),
+        "nothing": {},
+    }[other]
+    sure = spec(
+        W([297.0, 2.0], gamma=247.7), E([0.04]), **by_dates([250.0, 625.0])
+    )
+    rbd = beside([spec(W([121.0, 1.9]), E([0.07]), **more), sure])
+    x = [1.0, 50.0, 90.0, 99.0, 110.0, 200.0, 247.0]
+    np.testing.assert_array_equal(rbd.first_failure_sf(x), 1.0)
+    assert rbd.first_failure_sf(1000.0) < 1.0
+
+
+def test_a_unit_in_its_guaranteed_life_may_be_down_for_its_replacement():
+    """The system fails if the unit beside it does then: at 1 in 50 an
+    hour, over the 4 hours after each 100."""
+    task = {"preventive": {"interval": 100.0, "duration": FIXED([4.0])}}
+    sure = spec(W([297.0, 2.0], gamma=1e4), E([0.04]), **task)
+    rbd = beside([sure, spec(E([0.02]))])
+    right = np.exp(-0.02 * np.array([0.0, 2.0, 4.0, 5.0, 8.0]))
+    x = [99.0, 102.0, 150.0, 205.0, 300.0]
+    np.testing.assert_allclose(rbd.first_failure_sf(x), right, rtol=1e-6)

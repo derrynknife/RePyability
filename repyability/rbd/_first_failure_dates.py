@@ -49,7 +49,12 @@ from typing import (
 import numpy as np
 
 from repyability.rbd import _overrides
-from repyability.rbd._common import _cdf_values, _constant_rate, _repair_rate
+from repyability.rbd._common import (
+    _cdf_values,
+    _constant_rate,
+    _repair_rate,
+    _sf_values,
+)
 from repyability.rbd._exponentials import (
     Stages,
     Time,
@@ -773,6 +778,23 @@ class System(NamedTuple):
                     out = max(out, whole)
         return out
 
+    def none_yet(self, x: np.ndarray) -> np.ndarray:
+        """Whether it is sure not to have failed by each time: no component
+        can have, or those that cannot, and that nothing takes down, keep it
+        working by themselves."""
+        struck = {i for _, members in self.causes for i in members}
+        none = np.ones(np.size(x), dtype=bool)
+        kept = np.zeros((np.size(x), len(self.components)), dtype=bool)
+        for i, each in enumerate(self.components):
+            if not isinstance(each, Component) or i in struck:
+                none[:] = False
+                continue
+            sound = each.sound(np.ravel(x))
+            none &= sound
+            if each.takes is None:
+                kept[:, i] = sound
+        return (none | self.works(kept)).reshape(np.shape(x))
+
 
 def _together(first: float, second: float) -> bool:
     """Whether two times are one instant."""
@@ -1330,19 +1352,37 @@ def _schedule_fits(rbd, node, each, says: str) -> None:
         )
 
 
+def _log_lasts(over: Callable, left: Callable) -> Callable:
+    """The log of the chance that a time lasts, of the chances that it is
+    ``over`` by then and that it is ``left``: of whichever is small."""
+
+    def log(x: np.ndarray) -> np.ndarray:
+        gone = over(x)
+        with np.errstate(divide="ignore"):
+            return np.where(gone < 0.5, np.log1p(-gone), np.log(left(x)))
+
+    return log
+
+
 class _Alone:
     """A component that fails the system by itself, whose planned work takes
     no time: up from each of its dates, as new, until it fails."""
 
     def __init__(self, component: Component):
         self.component, state = component, component.state
-        #: The chance that a new life has ended by an age.
-        self.new: Callable = partial(_cdf_values, component.model)
+        #: The log of the chance that a new life lasts to an age.
+        self.new: Callable = _log_lasts(
+            partial(_cdf_values, component.model),
+            partial(_sf_values, component.model.sf),
+        )
         if component.own is not None:
-            self.new = at_rate(component.own).over
+            of_own = at_rate(component.own)
+            self.new = _log_lasts(of_own.over, of_own.left)
         first = component.first()
         #: The first one's, and the chance that it is up at the start.
-        self.first = self.new if first is None else first.over
+        self.first = (
+            self.new if first is None else _log_lasts(first.over, first.left)
+        )
         self.up = 1.0 - component.unseen()
         if state is not None:
             self.up *= state.start_probability if state.alive else 0.0
@@ -1360,10 +1400,7 @@ class _Alone:
             if t > latest * WITHIN:
                 break
             over = first if len(starts) == 1 else new
-            gone = float(over(np.array([t - starts[-1]]))[0])
-            kept.append(
-                kept[-1] + (math.log1p(-gone) if gone < 1.0 else -math.inf)
-            )
+            kept.append(kept[-1] + float(over(np.array([t - starts[-1]]))[0]))
             starts.append(t)
             if len(starts) > MOST_DATES:
                 raise Unaffordable(
@@ -1373,12 +1410,7 @@ class _Alone:
         begins = np.array(starts)
         which = np.searchsorted(begins, flat * WITHIN, side="right") - 1
         since = np.maximum(flat - begins[which], 0.0)
-        with np.errstate(divide="ignore"):
-            last = np.where(
-                which == 0,
-                np.log1p(-first(since)),
-                np.log1p(-new(since)),
-            )
+        last = np.where(which == 0, first(since), new(since))
         total = np.array(kept)[which] + last
         return np.stack([np.exp(total), -np.expm1(total)]).reshape(
             2, *np.shape(x)
@@ -1560,28 +1592,19 @@ class Factors:
     def chances(self, x: np.ndarray, to_end: bool = False) -> np.ndarray:
         """The chance of no failure by each time, and that of one, each
         worked out as itself."""
-        lasts, gone = np.ones(np.shape(x)), np.zeros(np.shape(x))
+        x = np.asarray(x, dtype=float)
+        lasts, gone = np.ones(x.shape), np.zeros(x.shape)
+        # (No stages say that a guaranteed life has none failed in it.)
+        none = [np.zeros(x.shape, dtype=bool) for _ in self.alone]
+        none += [system.none_yet(x) for system in self.systems]
         factors: List[Any] = [*self.alone, *self.chains]
-        for each in factors:
-            left, failed = each.chances(x)
+        for each, yet in zip(factors, none):
+            left, failed = np.ones(x.shape), np.zeros(x.shape)
+            if not yet.all():
+                left[~yet], failed[~yet] = each.chances(x[~yet])
             gone = gone + lasts * failed
             lasts = lasts * left
-        # (No stages say that a guaranteed life has none failed in it.)
-        none = self._none_yet(np.asarray(x, dtype=float))
-        return np.stack(
-            [np.where(none, 1.0, lasts), np.where(none, 0.0, gone)]
-        )
-
-    def _none_yet(self, x: np.ndarray) -> np.ndarray:
-        """Whether no component can have failed by each time: each is up at
-        the start, in a life that is not over by then."""
-        none = np.ones(np.shape(x), dtype=bool)
-        for system in self.systems:
-            for each in system.components:
-                if not isinstance(each, Component) or system.causes:
-                    return np.zeros(np.shape(x), dtype=bool)
-                none &= each.sound(x)
-        return none if not self.alone else np.zeros(np.shape(x), dtype=bool)
+        return np.stack([lasts, gone])
 
     def off(self, x: np.ndarray, lasts: np.ndarray) -> np.ndarray:
         """How far off a small chance of no failure is known to be."""
@@ -1676,9 +1699,9 @@ class Factors:
         for k in range(MOST_CYCLES):
             start = since + k * cycle
             left, gone = self.chances(np.array([start, start + cycle]))
-            own = _integrate(lasts, start + again, _SUMMED)
             if left[0] <= _ENDED:
                 return total
+            own = _integrate(lasts, start + again, _SUMMED)
             lost = (gone[1] - gone[0]) if gone[1] < 0.5 else left[0] - left[1]
             share = lost / left[0]
             if share <= _NEVER and k:
