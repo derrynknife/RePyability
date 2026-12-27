@@ -1407,14 +1407,14 @@ def test_the_readme_says_what_is_simulated():
             (repairable["capacities"], "mission_capacity", "numerical"),
         ],
         "The reliability and mean time to the first failure of a "
-        "repairable system with maintenance or tests, with common-cause "
-        "or standby groups of units that are not exponential, or with too "
-        "many lives and repairs that are not exponential in one redundant "
-        "part": [
+        "repairable system with maintenance on condition, in groups or at "
+        "shutdowns, with common-cause or standby groups of units that are "
+        "not exponential, or with too many lives and repairs that are not "
+        "exponential in one redundant part": [
             (rbd, analysis, route)
             for rbd in (
-                repairable["maintained"],
-                repairable["inspected"],
+                repairable["replaced on condition"],
+                repairable["grouped block replacements"],
                 crowd,
             )
             for analysis, route in (
@@ -1433,6 +1433,9 @@ def test_the_readme_says_what_is_simulated():
                 "fitted life",
                 "koon",
                 "instrument air",
+                "inspected",
+                "block replacement",
+                "age replacement, priced",
             )
             for analysis in ("first_failure_sf", "mean_time_to_first_failure")
         ],

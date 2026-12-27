@@ -4537,7 +4537,14 @@ class RepairableRBD(RBD):
           largest: four alike units, or three different ones, each with a
           repair of its own, take seconds. The guide's
           [table](../guide/repairable.md#reliability-until-the-first-failure-exact)
-          has more.
+          has more;
+        - **tests and planned replacements at an interval** (by age or on
+          dates, in no time or not, tests that can miss a failure
+          included), whatever the lives: the chain followed from one date to
+          the next, on each of which a failure is found, or a unit goes off
+          line or is replaced. Planned work that takes the system down is no
+          failure of it, and neither is what fails while it is. Two
+          redundant units with work of their own take up to some seconds.
 
         Common-cause groups and standby groups (load-sharing groups and
         blocks of identical units too) of units with exponential lives
@@ -4553,9 +4560,10 @@ class RepairableRBD(RBD):
         common-cause, maintenance or shutdown groups in it, or a state
         given for it couple it.
 
-        Everything else (scheduled maintenance and tests of hidden
-        failures; a redundant part with units that may be dead on arrival;
-        common-cause or standby groups of units that are not exponential;
+        Everything else (replacement on condition, maintenance groups and
+        shutdowns; a redundant part with units that may be dead on arrival,
+        but beside dates; common-cause or standby groups of units that are
+        not exponential;
         a coupled sub-system; a redundant part of too many states, or whose
         levels do not agree to ``rtol``) refuses and points to
         ``method="simulate"``, which reads the first failures off

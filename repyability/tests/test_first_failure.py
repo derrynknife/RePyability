@@ -473,10 +473,10 @@ def test_what_the_exact_values_do_not_cover_is_refused_with_a_reason():
     scheduled = {
         "reliability": E([LAM]),
         "repairability": E([MU]),
-        "preventive": {"interval": 100.0},
+        "repair": {"model": "kijima1", "q": 0.5},
     }
     rbd = RepairableRBD(PAIR, {"a": scheduled, "b": unit()})
-    with pytest.raises(NotImplementedError, match="scheduled maintenance"):
+    with pytest.raises(NotImplementedError, match="imperfect repair"):
         rbd.first_failure_sf(10.0)
 
 

@@ -154,6 +154,8 @@ Not yet single:
 | UC-213 | A pump known by its states, half way through its plan: the plan against its log, and the rest from its state now | **Built**: `plan_vs_actual`, `Timeline(end_state=)` |
 | UC-214 | A pump that degrades and is put right, or fails and is mended in a time of any shape: how long it delivers full flow, half flow and none | **Built**: a `MarkovComponent` with a capacity in each state as a spec's `"reliability"` |
 | UC-215 | Long runs of a line with a pump known by its states: the spread of its costs, in seconds and not minutes | **Built**: numba's loop takes a `MarkovComponent` |
+| UC-220 | Two pumps, each replaced every 4,000 hours: how long until both are down together | **Built**: `first_failure_sf`, `mean_time_to_first_failure` with `"preventive"` |
+| UC-221 | A protection of two channels, tested every year: how long until neither would work | **Built**: the same, with `"inspection"` |
 | UC-230 | A base that works its systems harder than the others: the stock when each base asks for spares at a rate of its own | **Built**: `"demand_rate"` by base, `"demand_factor"` |
 | UC-231 | A base that waits for two parts in every system it has: the first spares to send it, by availability | **Built**: `spares_front` takes a step of several parts at once |
 | UC-232 | A small fleet, or few spares: the stock when a system that waits for a part asks for no more | **Built**: `spares_front(waiting_demand=)`, `spares_allocation(waiting_demand=)` |
@@ -8311,6 +8313,74 @@ coarsest grid's refusal.
 - **Learned / open questions.** One that may start failed, or that starts in
   a named state, is left to the Python loop: the compiled one starts from
   arrays that say each component is up.
+
+### UC-220: "Each of the two pumps is replaced every 4,000 hours. How long until we lose both at once?"
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever answers for a plant that a redundant pair
+  keeps up, and for whom the first time that both are down is the one that
+  counts: the availability says how often in the long run, and not how long
+  they have.
+- **What they know.** The pumps' lives and repairs, the plan (at an age or on
+  dates), and how long a replacement takes one off line.
+- **What they want back.** The chance of no such failure by a time, and the
+  mean time to it.
+- **Today** (by hand, mended at once or not at all). One pump alone, replaced
+  in no time at the age `T`, lasts to `t` with the chance `R(T)^n R(t - nT)`,
+  and `integral of R to T / F(T)` on average. Of two, mended in a mean time
+  `r`, the first pump to fail is joined by the other with a chance of about
+  `r h(a)`, `h` the hazard at the age they share: `2 r` times the integral of
+  `f h` over `[0, T]` in each interval. With lives of 20,000 h and shape 3,
+  `T` = 4,000 h and `r` = 30.7 h that is one in a million intervals, of 4.1
+  billion hours. Off line for `D` = 8 h each, not together, one more way in:
+  each fails while the other is out, but only once their dates have parted.
+- **How it is solved.** Between two dates the system is a Markov chain, every
+  life and repair under way in a few stages; on a date each state goes at once
+  to another. The unit that has not failed since the start keeps its dates,
+  and one put in after a failure is replaced as its life reaches the age, a
+  second way out of its stages. Dates that repeat together make a cycle, whose
+  matrix is doubled for a time far ahead, and summed for the mean.
+- **Checks.** `test_first_failure_dates.py`: closed forms, a unit followed
+  cell by cell of its ages, a Markov chain written out, the simulation on 25
+  systems. `accuracy/first_failures_on_dates.py`: every state of random
+  systems followed.
+- **Learned / open questions.**
+  - Planned work is no failure, even where it takes the system down: so work
+    that takes time ties every part of the system to the rest, as what fails
+    while it is off line for another is no failure of the system.
+  - A unit put in after a failure reaches its age at a time as spread as its
+    failure was, but for a sharp edge: none fails before the unit is put in
+    and many just before a replacement. The stages blur it, so a time asked
+    for just after such an edge may not settle to 0.1% where the work takes
+    time, though the mean does. It is refused then.
+  - Three units each replaced at their own age, in time, take more states than
+    are worth working out.
+
+### UC-221: "The trip has two channels, each tested every year. How long until a year in which it would not have worked?"
+
+- **Status.** Built.
+- **Who asks, and why.** The owner of a protection, for whom the first time
+  that it is down unseen is a year in which nothing stood behind the process.
+- **What they know.** The channels' lives, when each is tested, how long a
+  test takes and what share of the failures it finds, and how often a full one
+  is done.
+- **What they want back.** As in UC-220.
+- **Today** (by hand). Both failing at random at the rate `lambda`, tested
+  together and mended at once, each year is a new start: both fail in it with
+  the chance `q = (1 - exp(-lambda T))^2`, so it lasts `n` years with the
+  chance `(1 - q)^n`, and the mean is the integral of
+  `1 - (1 - exp(-lambda t))^2` over a year, over `q`. At one failure in 50,000
+  h and 8,760 h between tests: `q` is 0.0258, 10 years pass without one with
+  the chance 0.770, and the mean is 336,000 h.
+- **How it is solved.** As UC-220. A failure waits for the next test, or for
+  the next full one, which is settled as it fails: one chance for all that a
+  shared cause fails.
+- **Checks.** The above, to the last digits; channels that wear, over how many
+  years old each is, every outcome of each year followed by hand; tests that
+  miss, take time and are staggered, against a Markov chain written out.
+- **Learned / open questions.** A channel off line for its test, its partner
+  failed unseen, leaves the trip down by planned work: no failure, as the
+  simulation has it, though the process stands as bare.
 
 ### UC-230: "The south flies its aircraft twice as hard as the north. Why does the stock say they are alike?"
 

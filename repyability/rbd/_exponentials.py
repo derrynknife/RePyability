@@ -70,7 +70,7 @@ import numpy as np
 from repyability.rbd._common import _cdf_values, _constant_rate, _sf_values
 from repyability.rbd._mean_lifetime import model_breaks
 from repyability.rbd._model_utils import dead_apart, from_age, never_fails
-from repyability.rbd._phase_type import Unaffordable
+from repyability.rbd._phase_type import Phases, Unaffordable
 from repyability.rbd._point_availability import knots
 from repyability.utils.vectors import to_factorise
 
@@ -284,12 +284,17 @@ def _pieces(
 
 
 def _passing(
-    over: Callable, edges: np.ndarray, cuts: np.ndarray, count: int
+    over: Callable,
+    edges: np.ndarray,
+    cuts: np.ndarray,
+    count: int,
+    by_end: float = 1.0,
 ) -> tuple:
     """``(start, S, ends)`` of a time on pieces of ages, by their ``edges``:
     what has begun passes them by ``S``, whatever ends, and ``ends`` says how
     fast what is at each point would end, integrated between the ``cuts``;
-    none is left past the last edge."""
+    ``by_end`` have ended by the last edge (all, unless what is left goes
+    another way there)."""
     points, weights, slopes, begins = radau(count)
     x, _, against = gauss()
     size = (len(edges) - 1) * count
@@ -312,23 +317,21 @@ def _passing(
         ends[own] /= weights * long
         # What ends at the edge itself: a fixed time's end, or what is left.
         gone = over(np.array([before, b]))
-        there = gone[1] if last + 1 < size else 1.0
+        there = gone[1] if last + 1 < size else by_end
         ends[last] += (there - gone[0]) * out
     start = np.zeros(size)
     start[:count] = begins
     return start, matrix, ends
 
 
-def _reduced(start, matrix, ends, tol: float) -> Exponentials:
-    """The exponentials of the directions of ``matrix`` that matter (see the
-    module's notes)."""
+def _directions(
+    start: np.ndarray, matrix: np.ndarray, seen: np.ndarray, tol: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """``(into, out)``: what takes to the directions of ``matrix`` that
+    matter, and back, for what begins at ``start`` and what is ``seen`` of it
+    (columns): see the module's notes."""
     from scipy import linalg
 
-    fast = np.abs(matrix).max(axis=1)
-    slowness = -linalg.inv(to_factorise(matrix / fast[:, None])) / fast
-    left = slowness @ ends
-    mean = start @ slowness @ left
-    seen = np.column_stack([ends, left / mean])
     come_to = linalg.solve_continuous_lyapunov(
         matrix.T, -np.outer(start, start)
     )
@@ -343,17 +346,40 @@ def _reduced(start, matrix, ends, tol: float) -> Exponentials:
     without = 2.0 * (singular.sum() - np.cumsum(singular))
     kept = int(np.argmax(without <= tol)) + 1
     scale = np.sqrt(singular[:kept])
-    into, out = (u[:, :kept] / scale).T @ other.T, one @ vt[:kept].T / scale
+    return (u[:, :kept] / scale).T @ other.T, one @ vt[:kept].T / scale
+
+
+_TOO_WIDE = (
+    "The shortest of a component's lives (or repairs) are too short beside "
+    "its longest to follow both"
+)
+
+
+def _slowness(matrix: np.ndarray) -> np.ndarray:
+    """The inverse of ``-matrix``: how long is spent at each point."""
+    from scipy import linalg
+
+    fast = np.abs(matrix).max(axis=1)
+    return -linalg.inv(to_factorise(matrix / fast[:, None])) / fast
+
+
+def _reduced(start, matrix, ends, tol: float) -> Exponentials:
+    """The exponentials of the directions of ``matrix`` that matter (see the
+    module's notes)."""
+    from scipy import linalg
+
+    slowness = _slowness(matrix)
+    left = slowness @ ends
+    mean = start @ slowness @ left
+    seen = np.column_stack([ends, left / mean])
+    into, out = _directions(start, matrix, seen, tol)
     begun, over, going = into @ start, out.T @ ends, out.T @ left
     # What ends begins again with a small chance, in as much less time.
     again = _AGAIN * tol
     passing = into @ matrix.T @ out + again * np.outer(begun, over)
     values, vectors = linalg.eig(passing.T / (1.0 - again))
     if values.real.max() >= 0.0:
-        raise Unaffordable(
-            "The shortest of a component's lives (or repairs) are too short "
-            "beside its longest to follow both"
-        )
+        raise Unaffordable(_TOO_WIDE)
     shares = (begun @ vectors) * linalg.solve(vectors, going)
     return Exponentials(-values, shares / shares.sum())
 
@@ -437,3 +463,119 @@ def exponentials(
         np.append(found.rates, 0.0),
         np.append(found.shares * whole, 1.0 - whole),
     )
+
+
+class Stages(NamedTuple):
+    """A time as a few stages that it passes through, none a chance of its
+    own (see the module's notes): where it ``begins`` among them, how it is
+    ``passing`` (a row of what is in each changes by ``row @ passing``), how
+    fast it ``ends`` from each and how fast it reaches the age that it is
+    ``planned`` to be ended at; and the ``mass`` that each counts for."""
+
+    begins: np.ndarray
+    passing: np.ndarray
+    ends: np.ndarray
+    planned: np.ndarray
+    mass: np.ndarray
+
+
+def one_stage(rate: float) -> Stages:
+    """An exponential time's (one that never ends has a rate of 0)."""
+    one = np.ones(1)
+    return Stages(one, np.array([[-rate]]), rate * one, 0.0 * one, one)
+
+
+def in_phases(phases: Phases) -> Stages:
+    """A time that has phases of its own, each a stage."""
+    rates, ends = np.array(phases.rates), np.array(phases.ends)
+    count = len(rates)
+    passing = np.diag(-rates)
+    passing[np.arange(count - 1), np.arange(1, count)] = (
+        rates * (1.0 - ends)
+    )[:-1]
+    begins = np.zeros(count)
+    begins[phases.fresh] = 1.0
+    return Stages(
+        begins, passing, rates * ends, np.zeros(count), np.ones(count)
+    )
+
+
+def stages(
+    time: Time,
+    tol: float,
+    least: float,
+    count: int,
+    parts: int,
+    last: float = math.inf,
+    planned: float = math.inf,
+    sharp: bool = True,
+    moments: int = 1,
+) -> Stages:
+    """``time`` in stages, as close as ``exponentials`` has it (with the
+    same arguments), one that is ended at the age ``planned`` if it has not
+    ended by then. What ends of itself is right to a share of what does,
+    however little that is. So is what is left of it, on average and in so
+    many ``moments``: how likely another unit, that wears, is to fail before
+    it is over goes by the higher ones."""
+    if planned == math.inf and time.rate:
+        return one_stage(time.rate)
+    if planned < math.inf:
+        never, over = 0.0, time.over
+        breaks = [b for b in time.breaks if b < planned] + [planned]
+        end, by_end = planned, float(over(np.array([planned]))[0])
+        if by_end <= 1e-300:
+            over = np.zeros_like
+        size = by_end if by_end > 1e-300 else 1.0
+    else:
+        whole, over, breaks = 1.0 - time.never, time.over, list(time.breaks)
+        typical, by_end = time.typical, 1.0
+        if last < typical:
+            over, breaks, whole = _slowed(time, last)
+            typical = last
+        if whole <= 1e-300 or typical == math.inf:
+            return one_stage(0.0)
+        if last >= time.typical and whole < 1.0:
+            ever = whole
+
+            def over(x):
+                return np.minimum(time.over(x) / ever, 1.0)
+
+        never, size, end = 1.0 - whole, 1.0, typical
+        while (1.0 - over(np.array([end]))[0]) * end > 1e-2 * tol * typical:
+            end *= 1.25
+        if breaks and over(np.array([max(breaks)]))[0] >= 1.0 - 1e-2 * tol:
+            end = min(end, max(breaks))
+    edges, cuts = _pieces(
+        over, breaks, end, 0.1 * tol * size, least, count, parts, sharp
+    )
+    if len(edges) * count > MAX_POINTS:
+        raise Unaffordable(
+            "A life or a repair of its components takes "
+            f"{len(edges) * count:,} points of ages to follow, more than the "
+            f"{MAX_POINTS:,} it is followed on"
+        )
+    start, matrix, ends = _passing(over, edges, cuts, count, by_end)
+    due = np.zeros(len(start))
+    due[-1] = (1.0 - by_end) / (radau(count)[1][-1] * (edges[-1] - edges[-2]))
+    slowness = _slowness(matrix)
+    left = slowness @ (ends + due)
+    mean = start @ slowness @ left
+    seen = np.column_stack([ends / size, due, left / mean])
+    for _ in range(moments - 1):
+        more = slowness @ seen[:, -1]
+        seen = np.column_stack([seen, more / (start @ slowness @ more)])
+    into, out = _directions(start, matrix, seen, tol)
+    passing = out.T @ matrix @ into.T
+    if np.linalg.eigvals(passing).real.max() >= 0.0:
+        raise Unaffordable(_TOO_WIDE)
+    ends, due = out.T @ ends, out.T @ due
+    mass = -np.linalg.solve(passing, ends + due)
+    begins = into @ start
+    begins = begins / (begins @ mass)
+    if never:
+        size = len(begins)
+        begins = np.append(begins * (1.0 - never), never)
+        ends, due = np.append(ends, 0.0), np.append(due, 0.0)
+        mass = np.append(mass, 1.0)
+        passing = np.pad(passing, (0, 1))
+    return Stages(begins, passing, ends, due, mass)
