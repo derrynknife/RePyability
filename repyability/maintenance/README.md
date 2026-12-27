@@ -157,6 +157,8 @@ Not yet single:
 | UC-230 | A base that works its systems harder than the others: the stock when each base asks for spares at a rate of its own | **Built**: `"demand_rate"` by base, `"demand_factor"` |
 | UC-231 | A base that waits for two parts in every system it has: the first spares to send it, by availability | **Built**: `spares_front` takes a step of several parts at once |
 | UC-232 | A small fleet, or few spares: the stock when a system that waits for a part asks for no more | **Built**: `spares_front(waiting_demand=)`, `spares_allocation(waiting_demand=)` |
+| UC-233 | Spares over bases for systems drawn with sub-systems | **Built**: a part's `"nodes"` as `(node, component)` |
+| UC-234 | The most available stock that a sum of money buys for one base, and be sure of it | **Built**: `spares_front(objective="log-availability")` |
 
 ## How a use case is added
 
@@ -8355,7 +8357,7 @@ coarsest grid's refusal.
   target than it must.
 - **Today** (by hand). Two systems, two parts at 1 each, each Poisson with
   mean 3 in repair. A place holds one with chance `1 - EBO(s) / 2`: 0 with
-  one held, 0.3872 with two, 0.6639 with three, 0.8403 with four. Its square
+  one held, 0.3755 with two, 0.6639 with three, 0.8403 with four. Its square
   over the `2 s` spent is greatest at four of each: 8 spent, 0.7061.
 - **Checks.** The numbers above; forty drawn fleets against every stock; a
   pair, modules, emergency orders, pools and cannibalising.
@@ -8407,3 +8409,54 @@ coarsest grid's refusal.
     are.
   - A base's own demand on the depot must be the full one in its own pipeline:
     slowed there as well it was slowed twice, by up to 0.022.
+
+### UC-233: "Our diagram has the pump skid as a block of its own. You want it drawn out again to stock its seals?"
+
+- **Status.** Built.
+- **Who asks, and why.** UC-74's planner, with a diagram drawn for something
+  else, in which a skid that comes twice is a `RepairableRBD` in it.
+- **What they know, and want back.** As in UC-75, the parts named as
+  `spares_demand` names them: `(node, component)`.
+- **How it is solved.** The components of every sub-system stand among the
+  diagram's own. Each one's demand is its long-run replacement rate in its own
+  diagram; a system works if the diagram does, a sub-system's chance worked out
+  first from its components'. One part may have places at the top and inside.
+- **Today** (by hand). One system, two of three pumps needed, two of the three
+  in a skid of which one is enough, 900 h each to repair and 2,000 h to fail:
+  1.35 are waited for on average. The pump at the top is missing with chance
+  1.35 / 3 = 0.45 and both in the skid with `E[h (h - 1)] / 6`, `h` the empty
+  places of the three.
+- **Checks.** The numbers above; a valve and two skids, one enough, against the
+  same drawn flat, by every objective, cannibalised and with a demand that
+  falls; UC-74's fleet with its controllers two levels down;
+  `accuracy/spares.py`, `one_base_s_best_stocks`. A sub-system named as a part
+  and one with repair crews of its own are refused.
+- **Learned / open questions.** `repair_levels` still refuses a sub-system: it
+  prices a system's downtime, and a sub-system may have a price of its own.
+
+### UC-234: "I have 150,000 for the new base's first spares. Is this really the best that it buys?"
+
+- **Status.** Built: `objective="log-availability"`.
+- **Who asks, and why.** UC-74's planner, whose stock someone will check. A
+  front by backorders is the best by backorders; one by availability takes the
+  best next step, which need not lead to the best stock (UC-75).
+- **What they know, and want back.** As in UC-74.
+- **How it is solved.** Where every part is needed a base's availability is a
+  product over its parts, so its logarithm is a sum, and marginal analysis on
+  it is sure of the best at each point, as it is for backorders. A stock with
+  which the base is never up has no logarithm: the front goes from nothing held
+  to the cheapest stock that brings it up (UC-231). With several bases the sum
+  is of the bases' logarithms, by their systems: the best product of their
+  availabilities, not the best mean.
+- **Today** (by hand). UC-231's base: with `1 - EBO(s) / 2` of 0.3755, 0.6639
+  and 0.8403 at two, three and four held, 4 buys `0.3755^2 = 0.1410`, 5 buys
+  `0.3755 x 0.6639 = 0.2493` and 6 `0.6639^2 = 0.4408`.
+- **Checks.** Every point against every stock at 25 drawn bases of two parts,
+  in the tests, and 1,181 points outside them; with two bases, the products
+  against every stock at each; `accuracy/spares.py`,
+  `one_base_s_best_stocks`.
+- **Learned / open questions.** For several bases nothing sure is claimed of the
+  fleet's availability. By the logarithms no base may be left down, which costs
+  the fleet's mean 0.05 on average where little is held; by the availability a
+  base may be left down for as long as another has anything to gain, which cost
+  up to 0.39.

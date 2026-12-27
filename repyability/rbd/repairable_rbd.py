@@ -2530,7 +2530,8 @@ class RepairableRBD(RBD):
             - ``"ship_time"``: the mean time from a base's order to the
               part's arrival, once the depot has one to send.
             - ``"nodes"``: the diagram's components the part is (by
-              default the component of its name).
+              default the component of its name); a sub-system's are
+              each ``(node, component)``.
             - ``"demand_rate"``: failures per system per unit time. By
               default the long-run replacement rates of the part's
               nodes (as ``spares_stock`` counts them). A part with a
@@ -2591,6 +2592,12 @@ class RepairableRBD(RBD):
             series system) and ``"availability"`` otherwise, where a
             backorder of a part with a stand-in costs less than one
             that grounds a system, and with ``cannibalise=True``.
+            ``"log-availability"``: the logarithm of the bases'
+            availabilities, by their systems, for a system that needs every
+            part. With one base each point is then sure to be the most
+            available stock at its spend or less; with several it is their
+            product that is (see the
+            [guide](../guide/spares.md#bases-and-a-depot)).
         cannibalise : bool, optional
             Whether a base takes parts from its systems that are down to
             fill the holes of others, so that they are gathered into as
@@ -2630,12 +2637,13 @@ class RepairableRBD(RBD):
         ValueError
             On invalid input.
         NotImplementedError
-            If the diagram has a sub-system, or is too meshed to work
+            If the diagram is too meshed to work
             out and not a series system, or a part's demand cannot be
             taken from its components (as ``spares_stock`` refuses
             them): give its ``"demand_rate"``. For a part with
             ``"modules"`` and emergency orders or a ``"transfer_time"``.
-            For what ``waiting_demand`` does not take.
+            For what ``waiting_demand`` does not take, and where
+            ``objective="log-availability"`` would not be sure.
             With ``cannibalise=True``,
             for a system that can run on more of one part and fewer of
             another, or fewer and more.
@@ -2757,9 +2765,9 @@ class RepairableRBD(RBD):
             ``"vari-metric"`` (the default) or ``"metric"``, as for
             ``spares_front``.
         objective : str, optional
-            ``"auto"`` (the default), ``"backorders"`` or
-            ``"availability"``: what the front removes per unit of
-            spend, as for ``spares_front``.
+            ``"auto"`` (the default), ``"backorders"``,
+            ``"availability"`` or ``"log-availability"``: what the front
+            removes per unit of spend, as for ``spares_front``.
         cannibalise : bool, optional
             Whether a base's holes are gathered into as few of its
             systems as can be, by taking parts from those already down,

@@ -1140,3 +1140,76 @@ def bases_that_ask_for_less_as_they_wait(rng):
         lambda: [ask().base_availability[base] for base in bases],
         up,
     )
+
+
+@drawn("the textbook's sums, and every stock tried")
+def one_base_s_best_stocks(rng):
+    """The spares of a base with a depot of its own, for systems that need
+    every part, some of them in a sub-system: whether each stock on the way
+    from none is worth the most that its price buys."""
+    systems = np.array([int(rng.integers(1, 21))])
+    bases = {"base": int(systems[0])}
+    scale = float(1000 * 10 ** rng.uniform(-1, 2))
+    parts, specs, diagrams = {}, {}, {}
+    for i in range(int(rng.integers(1, 4))):
+        has = int(rng.integers(1, 3))
+        name = f"part {i}"
+        part = parts[name] = Part(
+            float(rng.integers(1, 6)),
+            float(10 ** rng.uniform(-2, 0.7)) / (scale * systems[0] * has),
+            has,
+            has,
+            scale * float(rng.uniform(0.1, 1)),
+            (float(rng.choice([0.0, rng.uniform(0, 1), 1.0])),),
+            (scale * float(rng.uniform(0.02, 1)),),
+            (scale * float(rng.uniform(0.02, 0.5)),),
+        )
+        those = [f"{name} {j}" for j in range(has)]
+        life = swapped(exponential(1 / part.rate).model())
+        own = dict.fromkeys(those, life)
+        if rng.random() < 0.5:
+            diagrams[name] = in_series(own)
+            those = [(name, each) for each in those]
+        else:
+            diagrams |= own
+        specs[name] = {
+            "price": part.price,
+            "nodes": those,
+            "depot_repair_time": part.depot,
+            "base_repair_fraction": part.here[0],
+            "base_repair_time": part.mended[0],
+            "ship_time": part.sent[0],
+        }
+    rbd = in_series(diagrams)
+    budget = 12
+    # The most that each number of a part gives, wherever it is held, and
+    # then of all of them at each spend.
+    most = np.ones(budget + 1)
+    for part in parts.values():
+        works = np.zeros(budget + 1)
+        for held in range(int(budget // part.price) + 1):
+            _, _, (pipeline,) = part.pipelines(systems, held)
+            for own in range(int(budget // part.price) + 1 - held):
+                spend = int((held + own) * part.price)
+                works[spend] = max(
+                    works[spend], part.working(pipeline, own, systems[0])
+                )
+        most = np.array(
+            [
+                max(
+                    most[spend - spent] * works[spent]
+                    for spent in range(spend + 1)
+                )
+                for spend in range(budget + 1)
+            ]
+        )
+    most = np.maximum.accumulate(most)
+    said = "RepairableRBD.spares_front "
+    for point in rbd.spares_front(
+        bases, specs, budget=float(budget), objective="log-availability"
+    ):
+        yield Answer(
+            said + "best availability at one base",
+            point.availability,
+            most[int(point.spend)],
+        )

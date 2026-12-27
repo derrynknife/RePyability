@@ -5739,8 +5739,9 @@ class SparesAllocation(_ResultMapping):
         negative binomial) or ``"metric"`` (a Poisson pipeline).
     objective : str
         What the front it is a point of removes per unit of spend:
-        ``"backorders"`` or ``"availability"`` (the fleet availability
-        lost to holes); ``"given"`` for a stock given, not chosen, and
+        ``"backorders"``, ``"availability"`` (the fleet availability
+        lost to holes) or ``"log-availability"`` (the bases' logarithms of
+        it); ``"given"`` for a stock given, not chosen, and
         ``"cost"`` for the one that costs the least with the systems it
         leaves waiting (``RepairableRBD.repair_levels``).
     models : dict

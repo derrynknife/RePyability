@@ -244,7 +244,7 @@ def slow(**more):
 def test_two_parts_at_once_by_hand():
     # Two systems, each part Poisson with mean 3 in repair. With s of each
     # held a place holds one with chance 1 - EBO(s) / 2: 0 with one held (2.05
-    # owed), 0.3872 with two, 0.6639 with three, 0.8403 with four. The square
+    # owed), 0.3755 with two, 0.6639 with three, 0.8403 with four. The square
     # of it over the 2 s that they cost is the most at four, 0.0883 each.
     works = [
         1

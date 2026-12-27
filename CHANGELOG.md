@@ -23,6 +23,14 @@ release between minors that only adds (0.19.1).
   part is down and asks for nothing. By default (`"full"`) the demand goes on,
   as before. The guide's stock for 95% gives 0.9578 so, 0.9618 with `"part"`
   and 0.9648 with `"system"`.
+- **Spares over bases for systems with sub-systems.** `spares_front` and
+  `spares_allocation` take a diagram with nested `RepairableRBD`s, their parts
+  named `(node, component)` as elsewhere.
+- **A front by availability that is sure to be the best at one base.**
+  `spares_front(objective="log-availability")`, for systems that need every
+  part: no stock at a point's spend or less is more available. With several
+  bases it is the product of their availabilities that is the best, not the
+  fleet's mean.
 - **The first spares for a base that is never up.** Where a base waits for two
   parts in every system it has, no one part's spares bring one back, and the
   front by availability ended with an error. It now takes a step of several

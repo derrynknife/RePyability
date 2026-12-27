@@ -72,13 +72,16 @@ step of several parts at once (``_several``).
 
 import copy
 import functools
+import itertools
 import math
 import warnings
 from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Hashable,
+    Iterable,
     Iterator,
     List,
     Mapping,
@@ -104,7 +107,7 @@ _TAIL = 1e-18
 #: one but those they wait for, or (a system being down) none.
 WAITING_DEMANDS = ("full", "part", "system")
 #: What the front removes per unit of spend.
-OBJECTIVES = ("auto", "backorders", "availability")
+OBJECTIVES = ("auto", "backorders", "availability", "log-availability")
 #: A sum's rounding: a loss of availability within it is none, and one
 #: loss within it of another is no less.
 _NOISE = 8.0 * float(np.finfo(float).eps)
@@ -1443,7 +1446,7 @@ def _needed(rbd, parts: Sequence[_Part]) -> List[int]:
             )
     counts = {
         tuple(sum(node in path for node in part.nodes) for part in parts)
-        for path in rbd.get_min_path_sets(include_in_out_nodes=False)
+        for path in _Apart(rbd).min_path_sets()
     }
     fewest = tuple(map(min, zip(*counts)))
     if fewest not in counts:
@@ -1983,7 +1986,85 @@ def _pools(pools, sites) -> Tuple[List[int], ...]:
     )
 
 
-def _nodes(rbd, name, spec) -> List[Hashable]:
+class _Apart:
+    """A diagram with its sub-systems (nested ``RepairableRBD``s) taken
+    apart: their components among its own, each as ``(node, component)``, to
+    any depth. (A sub-system's ``component`` may be such a pair itself.)"""
+
+    def __init__(self, rbd):
+        self.rbd = rbd
+        self.inner = {
+            node: _Apart(rbd.components[node]) for node in _spares._nested(rbd)
+        }
+        self.components: Dict[Hashable, Any] = self._among(
+            rbd.components, lambda inner: inner.components
+        )
+        self.nodes = list(
+            self._among(
+                dict.fromkeys(rbd.nodes),
+                lambda inner: dict.fromkeys(inner.nodes),
+            )
+        )
+
+    def _among(self, own: Mapping, of: Callable) -> Dict[Hashable, Any]:
+        """The diagram's ``own``, a sub-system's in the place of it."""
+        out: Dict[Hashable, Any] = {}
+        for node, value in own.items():
+            if node in self.inner:
+                theirs = of(self.inner[node])
+                out.update({(node, c): v for c, v in theirs.items()})
+            else:
+                out[node] = value
+        return out
+
+    def _home(self, node) -> Tuple["_Apart", Hashable]:
+        """The diagram a component is drawn in, and its name there."""
+        if node in self.rbd.components:
+            return self, node
+        return self.inner[node[0]]._home(node[1])
+
+    def levels(self) -> Iterator["_Apart"]:
+        """The diagram and every one inside it."""
+        yield self
+        for inner in self.inner.values():
+            yield from inner.levels()
+
+    def replacements(self, node):
+        """What a component's replacements follow in the long run."""
+        home, name = self._home(node)
+        return _spares._replacements(home.rbd, name, True)
+
+    def system_probability(self, chances: Mapping[Hashable, Any]):
+        own = {n: chances[n] for n in self.rbd.nodes if n not in self.inner}
+        for node, inner in self.inner.items():
+            own[node] = inner.system_probability(
+                {c: chances[node, c] for c in inner.nodes}
+            )
+        size = max(map(np.size, own.values()))
+        return self.rbd.system_probability(
+            {n: np.broadcast_to(p, (size,)) for n, p in own.items()}
+            if self.inner
+            else own
+        )
+
+    def min_path_sets(self) -> Iterator[FrozenSet[Hashable]]:
+        """Every minimal path set, of the components."""
+        for path in self.rbd.get_min_path_sets(include_in_out_nodes=False):
+            ways: List[Iterable] = [[path - set(self.inner)]]
+            for node in path & set(self.inner):
+                ways.append(
+                    frozenset((node, c) for c in way)
+                    for way in self.inner[node].min_path_sets()
+                )
+            for way in itertools.product(*ways):
+                yield frozenset().union(*way)
+
+    def every_part_needed(self) -> bool:
+        """Whether it is a series system: one missing any part is down."""
+        return all(map(_in_series, (each.rbd for each in self.levels())))
+
+
+def _nodes(rbd: _Apart, name, spec) -> List[Hashable]:
     """The diagram's components a part is: its ``nodes``, or the
     component of its name; none for a part with a ``demand_rate`` that
     the diagram does not draw (every system needs it)."""
@@ -2001,6 +2082,12 @@ def _nodes(rbd, name, spec) -> List[Hashable]:
         )
     nodes = list(dict.fromkeys(given))
     for node in nodes:
+        if node in rbd.inner:
+            raise ValueError(
+                f"Part {name!r}: {node!r} is a sub-system, which is not a "
+                "part itself: name those of its components that are, each as "
+                f"({node!r}, component), in the part's 'nodes'."
+            )
         if node not in rbd.components:
             raise ValueError(
                 f"Part {name!r}: {node!r} is not a component of the "
@@ -2011,7 +2098,9 @@ def _nodes(rbd, name, spec) -> List[Hashable]:
     return nodes
 
 
-def _drawn(rbd, specs: Mapping[Hashable, Mapping]) -> Dict[Hashable, Any]:
+def _drawn(
+    rbd: _Apart, specs: Mapping[Hashable, Mapping]
+) -> Dict[Hashable, Any]:
     """The diagram's components each part is: a component is one part's,
     and where its replacements are the part's demand, ones that are
     counted (``require``)."""
@@ -2025,7 +2114,7 @@ def _drawn(rbd, specs: Mapping[Hashable, Mapping]) -> Dict[Hashable, Any]:
                     f"{name!r}: a component is one part's."
                 )
             seen[node] = name
-    require(
+    _require(
         rbd,
         [
             node
@@ -2036,9 +2125,7 @@ def _drawn(rbd, specs: Mapping[Hashable, Mapping]) -> Dict[Hashable, Any]:
     return drawn
 
 
-def _every_part_needed(rbd) -> bool:
-    """Whether the diagram is a series system: a system missing any part
-    is down."""
+def _in_series(rbd) -> bool:
     from repyability.rbd.routes import Refused
 
     try:
@@ -2048,33 +2135,38 @@ def _every_part_needed(rbd) -> bool:
     return True
 
 
-def require(rbd, nodes: Optional[Sequence[Hashable]] = None) -> None:
-    """Raise unless the diagram is one the stock over echelons is worked
-    out for: no sub-system, a structure worked out unless every
-    component is needed, and the replacements of ``nodes`` (by default
-    every component's) those of a demand that goes on, with a crew
-    always free."""
-    from repyability.rbd.repairable_rbd import RepairableRBD
+def _every_part_needed(rbd) -> bool:
+    """Whether the diagram is a series system, its sub-systems too: a system
+    missing any part is down."""
+    return _Apart(rbd).every_part_needed()
 
-    for node, component in rbd.components.items():
-        if isinstance(component, RepairableRBD):
-            raise NotImplementedError(
-                f"Node {node!r} is a sub-system, whose parts are not "
-                "weighed over echelons yet: draw its components in the "
-                "diagram itself."
-            )
-    if not _every_part_needed(rbd):
-        meshed = rbd._too_meshed()
-        if meshed is not None:
-            raise NotImplementedError(
-                "The stock over echelons takes a base's availability "
-                f"from the diagram at each part's chance of a hole. {meshed}"
-            )
-    chosen = list(rbd.components) if nodes is None else list(nodes)
+
+def require(rbd) -> None:
+    """Raise unless the diagram is one the stock over echelons is worked
+    out for, each component a part."""
+    apart = _Apart(rbd)
+    _require(apart, list(apart.components))
+
+
+def _require(apart: _Apart, chosen: Sequence[Hashable]) -> None:
+    """Raise unless the stock over echelons is worked out for the diagram: a
+    structure worked out unless every component is needed, and the
+    replacements of the ``chosen`` components those of a demand that goes on,
+    with a crew always free."""
+    if not apart.every_part_needed():
+        for each in apart.levels():
+            meshed = each.rbd._too_meshed()
+            if meshed is not None:
+                raise NotImplementedError(
+                    "The stock over echelons takes a base's availability "
+                    "from the diagram at each part's chance of a hole. "
+                    f"{meshed}"
+                )
     if chosen:
-        _crews._require_unlimited_crews(rbd, *_CREWS)
+        for each in apart.levels():
+            _crews._require_unlimited_crews(each.rbd, *_CREWS)
     for node in chosen:
-        _spares._replacements(rbd, node, True)
+        apart.replacements(node)
 
 
 def _way(
@@ -2313,13 +2405,14 @@ def _parts(
             "pools are for parts with a 'transfer_time', how long a spare "
             "takes from one base of a pool to another, and none has one."
         )
-    drawn = _drawn(rbd, specs)
+    apart = _Apart(rbd)
+    drawn = _drawn(apart, specs)
     out = []
     for name, spec in specs.items():
         what = f"Part {name!r}:"
         nodes = drawn[name]
         if spec.get("demand_rate") is None:
-            units = [_spares._replacements(rbd, node, True) for node in nodes]
+            units = [apart.replacements(node) for node in nodes]
             rate: Any = sum(map(_spares.rate, units))
             if (
                 any(map(_spares._dates, units))
@@ -2406,7 +2499,7 @@ def spares_front(
     sites, fleets = _fleets(bases)
     most, target = _limits(budget, target_availability)
     given = _parts(rbd, fleets, parts, sites, _pools(pools, sites))
-    drawn = None if _every_part_needed(rbd) else rbd
+    drawn = None if _every_part_needed(rbd) else _Apart(rbd)
     curves, valued = _waiting(
         waiting_demand, given, method, fleets, drawn, cannibalise
     )
@@ -2419,6 +2512,15 @@ def spares_front(
         fleet = _Fleet(fleets, drawn, curves, needed)
         for curve in curves:
             curve.fleet = fleet
+            curve._hull()
+    logs = objective == "log-availability"
+    if logs:
+        _require_a_sum(curves, drawn, needed)
+        for curve in curves:
+            # A loss of its own, whatever is held of the others.
+            curve.fleet = _Fleet(
+                fleets, drawn, [curve], logs=fleets / fleets.sum()
+            )
             curve._hull()
 
     def point() -> SparesAllocation:
@@ -2449,8 +2551,35 @@ def spares_front(
         reached = point()
         if reached.spend > most:
             break
-        front.append(reached)
+        if not logs or min(reached.base_availability.values()) > 0.0:
+            front.append(reached)
     return front
+
+
+def _require_a_sum(curves: Sequence[_Stock], drawn, needed) -> None:
+    """Raise unless the logarithm of a base's availability is a sum over the
+    parts, each part's the least that its count can leave."""
+    others = "the front by objective='availability' takes it."
+    if drawn is not None:
+        raise NotImplementedError(
+            "objective='log-availability' is for a system that needs every "
+            "part, whose availability is a product over the parts, and this "
+            f"one can run without some: {others}"
+        )
+    if needed is not None:
+        raise NotImplementedError(
+            "With cannibalise=True a base's availability is not a product "
+            "over the parts, which objective='log-availability' takes it "
+            f"for: {others}"
+        )
+    for curve in curves:
+        if type(curve) is not _Curve:
+            raise NotImplementedError(
+                f"Part {curve.part.name!r}: objective='log-availability' is "
+                "sure to give the best stocks, and with modules, emergency "
+                "orders, a transfer_time or a waiting_demand the best split "
+                f"of a part's spares is not sure to be found: {others}"
+            )
 
 
 def _waiting(
@@ -2572,7 +2701,7 @@ def _valued(
         )
         for name in names
     }
-    drawn = None if _every_part_needed(rbd) else rbd
+    drawn = None if _every_part_needed(rbd) else _Apart(rbd)
     curves, valued = _waiting(
         waiting_demand, given, method, fleets, drawn, cannibalise
     )

@@ -417,6 +417,22 @@ front[-1].availability               # -> 0.7217
   `spares_stock`'s `on_order` for a constant failure rate. To slow it here
   too, see [below](#demand-while-systems-wait).
 
+- **A front by availability that is sure.** With one base whose systems need
+  every part, the logarithm of the availability is a sum over the parts, so
+  marginal analysis on it is sure of the best:
+  `objective="log-availability"` gives points each with the highest
+  availability of any stock at its spend or less. A stock between two of its
+  points may still be cheaper for a target between theirs. The other
+  objectives' points were not always the best: of 860 by `"availability"` on
+  drawn single bases of two parts 42 fell short, and of 1,468 by
+  `"backorders"` 168, by up to 0.29 and 0.11. With several bases what is sure is the product of the bases'
+  availabilities, each as often as it has systems: the most at each spend. No
+  base is left down for another's sake, and the *fleet's* availability is then
+  often short of what another stock gives, by 0.05 on average in 1,246 points
+  on drawn pairs of bases: take `"availability"` for that, which was 0.004
+  short on average, and at worst 0.39. Nothing here is sure of the best
+  availability of several bases together.
+
 ### A base's own times
 
 Bases differ: a remote one repairs fewer parts itself and waits longer
@@ -589,8 +605,11 @@ owed.spend                           # -> 278000.0
 - A part given by its `"demand_rate"` that is no component of the
   diagram is needed by every system. A part's `"nodes"` say where it
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.
-- A diagram with a sub-system is refused: draw its components in the
-  diagram itself.
+- **A sub-system's parts** (a nested `RepairableRBD`'s) are named `(node,
+  component)`, in a part's `"nodes"` or as its name, as `spares_demand` names
+  them: `"nodes": ["p3", ("skid", "p1"), ("skid", "p2")]`. The values are those
+  of the system drawn flat. A sub-system two levels down is `(node, (node,
+  component))`.
 
 ### Emergency orders over echelons
 

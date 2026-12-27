@@ -1763,10 +1763,14 @@ def test_a_redundant_diagram_s_routes():
         [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
         {"a": unit, "b": inner},
     )
-    part = {"price": 1.0, "base_repair_time": 5.0}
+    # A sub-system's parts are weighed as the diagram's own; the level that
+    # each is repaired at is not.
+    routes = nested.analysis_routes()
+    assert routes["spares_front"].route == "numerical"
+    part = {"price": 1.0, "base_repair_time": 5.0, "base_repair_cost": 1.0}
     with pytest.raises(NotImplementedError, match="sub-system") as error:
-        nested.spares_front({"x": 2}, {"a": part}, budget=3.0)
-    assert nested.analysis_routes()["spares_front"].reason == str(error.value)
+        nested.repair_levels({"x": 2}, {"a": part}, 1000.0)
+    assert routes["repair_levels"].reason == str(error.value)
 
 
 # -- times of a base's own (UC-76) -------------------------------------------

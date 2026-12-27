@@ -1384,7 +1384,12 @@ and tested against).
   removes less than the one before: a base that is never up gains nothing
   from its first. Where no one part's spares gain anything, `_several`
   takes a step of several at once (UC-231), along the sum of the
-  logarithms of the parts' own availabilities (`_Fleet.logs`).
+  logarithms of the parts' own availabilities (`_Fleet.logs`), which is
+  also the loss of `objective="log-availability"` (UC-234): sure at one
+  base, and refused wherever it is not a sum over the parts. A diagram's
+  sub-systems are taken apart in one place (`_echelons._Apart`): what asks
+  for its components, their rates, its path sets or its probability here
+  asks that, never the `rbd`.
   `test_spares_echelons.py` checks it against the model written out term
   by term, a search of every stock vector, every placing of a base's
   holes counted, `spares_stock` for one site, and a simulation of the
