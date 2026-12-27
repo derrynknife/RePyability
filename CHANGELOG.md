@@ -37,8 +37,9 @@ release between minors that only adds (0.19.1).
   to some fits whose search stopped at no maximum of the likelihood (1 in 14 of
   those we tried), which were left out.
 - Any other fit by maximum likelihood that the default uncertainty cannot
-  draw, as one that surpyval gives no covariance, is now named in a warning:
-  the band is too narrow without it.
+  draw, as one that surpyval gives no covariance, or an offset fit to three
+  failures, whose every refit fails, is now named in a warning, once for all
+  the parts that hold it: the band is too narrow without it.
 - `Repairable`'s expected times to failures, and its failure limits, for units
   that can stop failing for good (an `ARI` process whose intensity falls) are
   refused with surpyval 0.36's reason and with what to ask instead, where the

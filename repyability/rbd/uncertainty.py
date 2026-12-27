@@ -101,6 +101,7 @@ from typing import (
     Iterable,
     List,
     Optional,
+    Set,
     Tuple,
 )
 
@@ -877,7 +878,10 @@ def _warn_refits(model, refits, label: str) -> None:
     a consistent one, with how many refits put the offset past the data's
     first failure; and, where the refits are rough (any with no finite
     maximum or left out, or more than ``UNVERIFIED_SHARE`` at an
-    unverified maximum), how many of each."""
+    unverified maximum), how many of each. Nothing with an empty ``label``
+    (``_refits_fail``, which only asks whether any refit is there)."""
+    if not label:
+        return
     if _offset_estimated(model):
         first = _first_failure(model)
         past = (
@@ -1346,20 +1350,49 @@ def is_fit(model) -> bool:
     return True
 
 
-def warn_left_out(model, label: str) -> None:
-    """Warn that the uncertainty drawn when none is given leaves ``model``
-    out, if surpyval fitted it by maximum likelihood and ``"fit"`` cannot
-    draw it: a band without it is too narrow."""
-    if not _by_likelihood(model) or is_fit(model):
-        return
+def _refits_fail(model) -> bool:
+    """Whether an offset fit with no covariance has no refit to resampled
+    data to be drawn from either, every one of them failing (as of a fit
+    to three failures). ``is_fit`` takes it for one that can be drawn, as
+    only the refits tell; surpyval keeps them on the model, for its
+    draws."""
+    if not _resampled(model):
+        return False
     try:
-        _fit_draws(model, 0, np.random.default_rng(0), label)
-    except (ValueError, TypeError, AttributeError) as error:
-        warnings.warn(
-            f"{error} Left as it was fitted, it makes the band drawn by "
-            "default too narrow.",
-            stacklevel=outside_level(),
+        _covariance_draws(model, 0, np.random.default_rng(0), "")
+    except (ValueError, TypeError, AttributeError):
+        return not _bootstrap(model, "")[0]
+    return False
+
+
+def left_out(
+    models: Mapping[Hashable, Any], label: Callable[[tuple], str]
+) -> Set[Hashable]:
+    """The names of ``models`` whose model the uncertainty drawn when none
+    is given leaves as it is, since ``"fit"`` cannot draw it (``is_fit``,
+    ``_refits_fail``). Of those that surpyval fitted by maximum likelihood
+    a warning each, naming all that hold the fit (by their ``label``): a
+    band without its uncertainty is too narrow."""
+    holding: Dict[int, List[Hashable]] = {}
+    for name, model in models.items():
+        if not is_fit(model) or _refits_fail(model):
+            holding.setdefault(id(fitted_object(model)), []).append(name)
+    for names in holding.values():
+        model = models[names[0]]
+        if not _by_likelihood(model):
+            continue
+        draws = (
+            _covariance_draws if _is_distribution(model) else _rebuilt_draws
         )
+        try:
+            draws(model, 0, np.random.default_rng(0), label(tuple(names)))
+        except (ValueError, TypeError, AttributeError) as error:
+            warnings.warn(
+                f"{error} Left as it was fitted, it makes the band drawn by "
+                "default too narrow.",
+                stacklevel=outside_level(),
+            )
+    return {name for names in holding.values() for name in names}
 
 
 def fitted_together(
@@ -1372,10 +1405,9 @@ def fitted_together(
     covariance, the names that share one fit (``shares_fit``), or are
     ``joined`` (a common-cause group's members, say), given together in a
     tuple, so that they share their draws; with a warning of each fit
-    left out (``warn_left_out``), ``kind`` what the names are of."""
-    for name, model in models.items():
-        warn_left_out(model, input_label(kind, (name,)))
-    fitted = [name for name, model in models.items() if is_fit(model)]
+    left out (``left_out``), ``kind`` what the names are of."""
+    out = left_out(models, lambda names: input_label(kind, names))
+    fitted = [name for name in models if name not in out]
     parent = {name: name for name in fitted}
 
     def root(name):

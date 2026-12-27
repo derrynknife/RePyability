@@ -1287,6 +1287,59 @@ def test_an_offset_fit_needs_no_covariance(offset_fit, monkeypatch):
         assert not any("covariance" in str(w.message) for w in caught)
 
 
+def test_an_offset_fit_whose_every_refit_fails_is_left_out():
+    # Three failures, as many as the fit has parameters, and no covariance
+    # (surpyval 0.36 gives this fit none; here it is saved without it).
+    saved = surv.Weibull.fit([100.0, 200.0, 300.0], offset=True).to_dict(
+        with_data=True
+    )
+    bare = surv.from_dict(
+        {k: v for k, v in saved.items() if k not in ("covariance", "hess_inv")}
+    )
+    given = surv.Weibull.from_params(bare.params, gamma=bare.gamma)
+    other = surv.Weibull.fit(np.linspace(30, 300, 30))
+    # (Its shape, near 0, gives a repaired diagram no long run to compare.)
+    for name in ("a diagram", "a network", "a fault tree", "the delta method"):
+        spread = SPREADS[name]
+        drawn, caught = drawn_with_warnings(lambda: spread(bare, other))
+        assert np.all(np.isfinite(drawn))
+        np.testing.assert_allclose(drawn, spread(given, other), rtol=1e-12)
+        (said,) = [str(w.message) for w in caught]
+        assert "'a'" in said and "stopped at no maximum" in said
+        assert said.endswith("it makes the band drawn by default too narrow.")
+    # By name, it is refused.
+    with pytest.raises(ValueError, match="which this model does not have"):
+        draw_models(bare, "fit", 5, np.random.default_rng(0), "c")
+
+
+def test_a_fit_left_out_is_named_once_for_all_that_hold_it():
+    held = without_its_covariance()
+    other = surv.Weibull.fit(np.linspace(30, 300, 30))
+    repair = surv.Exponential.from_params([0.1])
+    edges = [("s", "a"), ("a", "b"), ("b", "c"), ("c", "t")]
+    lives = {"a": held, "b": held, "c": other}
+    specs = {
+        node: {"reliability": life, "repairability": repair}
+        for node, life in lives.items()
+    }
+    ask = {"n_draws": 5, "seed": 0}
+    for named, run in (
+        (
+            "Nodes ['a', 'b']: ",
+            lambda: NonRepairableRBD(edges, lives).sf_uncertainty(60, **ask),
+        ),
+        (
+            "The reliability of nodes ['a', 'b']: ",
+            lambda: RepairableRBD(edges, specs).mean_availability_uncertainty(
+                **ask
+            ),
+        ),
+    ):
+        _, caught = drawn_with_warnings(run)
+        (said,) = [str(w.message) for w in caught]
+        assert said.startswith(named)
+
+
 def test_a_report_does_not_warn_of_what_the_default_leaves_out():
     a, b = without_its_covariance(), surv.Weibull.fit(np.linspace(30, 300, 30))
     for diagram in (series(a, b), repaired(a, b), linked(a, b), either(a, b)):

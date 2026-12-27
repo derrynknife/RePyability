@@ -27,6 +27,7 @@ import dataclasses
 import json
 import math
 from dataclasses import dataclass
+from functools import partial
 from typing import (
     Any,
     Dict,
@@ -2361,11 +2362,17 @@ class SafetyFunction:
         for each rate drawn (``vote`` None) and each vote's fraction
         (``vote`` the vote in this function's structure)."""
         if uncertainty is None:
+            lives = {
+                name: channel.dangerous_undetected
+                for name, channel in self.channels.items()
+                if not is_number(channel.dangerous_undetected)
+            }
+            undrawn = _uncertainty.left_out(
+                lives, partial(_uncertainty.input_label, "channel")
+            )
             fits: Dict[int, List[Hashable]] = {}
-            for name, channel in self.channels.items():
-                life = channel.dangerous_undetected
-                _uncertainty.warn_left_out(life, f"Channel {name!r}")
-                if not is_number(life) and _uncertainty.is_fit(life):
+            for name, life in lives.items():
+                if name not in undrawn:
                     fits.setdefault(id(life), []).append(name)
             if not fits:
                 raise routes.Refused(
