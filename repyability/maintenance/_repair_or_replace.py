@@ -35,6 +35,7 @@ from repyability.rbd import routes
 from repyability.rbd._streams import shared_seed
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.routes import Refused
+from repyability.rbd.uncertainty import covariance_of
 from repyability.utils import checks
 from repyability.utils.deprecation import refuse_removed_names
 
@@ -874,7 +875,14 @@ class RepairOrReplace:
 
         model = self.model
         try:
-            cov = np.asarray(model.covariance(), dtype=float)
+            cov = np.asarray(
+                covariance_of(
+                    model,
+                    "The joint frailty model",
+                    "leave the bands out (uncertainty=False)",
+                ),
+                dtype=float,
+            )
         except (ValueError, np.linalg.LinAlgError):
             return (
                 None,
