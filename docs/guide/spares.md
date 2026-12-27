@@ -637,9 +637,9 @@ owed.spend                           # -> 278000.0
   long one. With one part, `spares_allocation` buys the best there is at every
   budget. With several that is not promised. By availability, against every
   stock, on drawn fleets of two bases of one to five systems:
-    - two parts with prices from 1 to 39, a base never up at the start: 392 of
-      424 budgets bought the best there is, and the stock was 0.002 less
-      available than that on average, and 0.15 at most;
+    - two parts with prices from 1 to 39, a base never up at the start: 2,249
+      of 2,504 budgets bought the best there is, and the stock was 0.003 less
+      available than that on average, and 0.21 at most;
     - the same with every base up at the start: 350 of 376, 0.0004 and 0.02;
     - two or three parts with prices from 1 to 3, a base never up at the start:
       370 of 400, 0.001 and 0.09.
