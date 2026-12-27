@@ -1,4 +1,5 @@
 import RepyabilityProofs.Groups
+import Mathlib.Data.List.GetD
 
 /-!
 # Decision diagrams: a list of steps, and its replay
@@ -51,6 +52,113 @@ def Plan.values (p q : P → K) (plan : Plan (Term P)) : K × K :=
   (plan.replay (fun t => (t.values p q).1) (fun t => (t.values p q).2) 0 1,
    plan.replay (fun t => (t.values p q).1) (fun t => (t.values p q).2) 1 0)
 
+/-! ### The value of a slot -/
+
+section Slots
+
+variable {X A : Type*} {f : X → A → A → A} {fail work : A}
+
+theorem slots_append {steps : List (X × ℕ × ℕ)} {s : X × ℕ × ℕ} :
+    slots f fail work (steps ++ [s]) = slots f fail work steps ++
+      [f s.1 ((slots f fail work steps).getD s.2.1 fail)
+        ((slots f fail work steps).getD s.2.2 fail)] := by
+  simp [slots]
+
+theorem slots_length {steps : List (X × ℕ × ℕ)} :
+    (slots f fail work steps).length = steps.length + 2 := by
+  induction steps using List.reverseRecOn with
+  | nil => simp [slots]
+  | append_singleton steps s ih => rw [slots_append, List.length_append, ih]; simp
+
+/-- More steps change no slot that is filled. -/
+theorem slots_more {steps : List (X × ℕ × ℕ)} (more : List (X × ℕ × ℕ)) {i : ℕ}
+    (hi : i < steps.length + 2) :
+    (slots f fail work (steps ++ more)).getD i fail = (slots f fail work steps).getD i fail := by
+  induction more using List.reverseRecOn with
+  | nil => simp
+  | append_singleton more s ih =>
+    rw [← List.append_assoc, slots_append, List.getD_append _ _ _ _ (by
+      rw [slots_length, List.length_append]; omega), ih]
+
+theorem slots_zero (steps : List (X × ℕ × ℕ)) :
+    (slots f fail work steps).getD 0 fail = fail := by
+  simpa [slots] using slots_more (f := f) (fail := fail) (work := work) (steps := []) steps
+    (i := 0) (by simp)
+
+theorem slots_one (steps : List (X × ℕ × ℕ)) :
+    (slots f fail work steps).getD 1 fail = work := by
+  simpa [slots] using slots_more (f := f) (fail := fail) (work := work) (steps := []) steps
+    (i := 1) (by simp)
+
+/-- A step fills its slot from those of its branches. -/
+theorem slots_step {steps : List (X × ℕ × ℕ)} {i : ℕ} {x : X} {a b : ℕ}
+    (h : steps[i]? = some (x, a, b)) (ha : a < i + 2) (hb : b < i + 2) :
+    (slots f fail work steps).getD (i + 2) fail =
+      f x ((slots f fail work steps).getD a fail) ((slots f fail work steps).getD b fail) := by
+  obtain ⟨hi, e⟩ := List.getElem?_eq_some_iff.1 h
+  have hl : (steps.take i).length = i := by simp; omega
+  have split : steps = (steps.take i ++ [(x, a, b)]) ++ steps.drop (i + 1) := by
+    rw [← e]; simp
+  have split' : steps = steps.take i ++ ([(x, a, b)] ++ steps.drop (i + 1)) := by
+    rw [← List.append_assoc]; exact split
+  have ea : (slots f fail work steps).getD a fail =
+      (slots f fail work (steps.take i)).getD a fail := by
+    conv_lhs => rw [split']
+    exact slots_more _ (by omega)
+  have eb : (slots f fail work steps).getD b fail =
+      (slots f fail work (steps.take i)).getD b fail := by
+    conv_lhs => rw [split']
+    exact slots_more _ (by omega)
+  rw [ea, eb]
+  conv_lhs => rw [split]
+  rw [slots_more _ (by simp; omega), slots_append, List.getD_append_right _ _ _ _ (by
+    rw [slots_length]; omega), slots_length, hl]
+  simp
+
+end Slots
+
+/-- What the steps decide from a slot. -/
+def DecidesAt {X : Type*} (steps : List (X × ℕ × ℕ)) (slot : ℕ) (works : X → Prop) : Prop :=
+  (Plan.mk steps slot).Decides works
+
+theorem decidesAt_zero {X : Type*} (steps : List (X × ℕ × ℕ)) (works : X → Prop) :
+    ¬ DecidesAt steps 0 works := by
+  rw [DecidesAt, Plan.Decides, slots_zero]
+  exact id
+
+theorem decidesAt_one {X : Type*} (steps : List (X × ℕ × ℕ)) (works : X → Prop) :
+    DecidesAt steps 1 works := by
+  rw [DecidesAt, Plan.Decides, slots_one]
+  trivial
+
+theorem decidesAt_step {X : Type*} {steps : List (X × ℕ × ℕ)} {i : ℕ} {x : X} {a b : ℕ}
+    (h : steps[i]? = some (x, a, b)) (ha : a < i + 2) (hb : b < i + 2) (works : X → Prop) :
+    DecidesAt steps (i + 2) works ↔
+      (works x ∧ DecidesAt steps a works) ∨ (¬ works x ∧ DecidesAt steps b works) := by
+  simp only [DecidesAt, Plan.Decides]
+  rw [slots_step h ha hb]
+
+theorem decidesAt_more {X : Type*} {steps : List (X × ℕ × ℕ)} (more : List (X × ℕ × ℕ)) {i : ℕ}
+    (hi : i < steps.length + 2) (works : X → Prop) :
+    DecidesAt (steps ++ more) i works ↔ DecidesAt steps i works := by
+  simp only [DecidesAt, Plan.Decides]
+  rw [slots_more more hi]
+
+theorem OnceOnly.dependsOn {steps : List (Term P × ℕ × ℕ)} {slot : ℕ} {used : Finset P}
+    (h : OnceOnly steps slot used) :
+    DependsOn (fun works => DecidesAt steps slot fun t => t.Works works) used := by
+  induction h with
+  | fail => exact fun _ _ _ => iff_of_false (decidesAt_zero _ _) (decidesAt_zero _ _)
+  | work => exact fun _ _ _ => iff_of_true (decidesAt_one _ _) (decidesAt_one _ _)
+  | step i t a b used used' h ha hb _ _ _ _ _ iha ihb =>
+    intro works works' hw
+    simp only [decidesAt_step h ha hb]
+    have ht := t.works_congr fun j hj => hw j (by simp [hj])
+    have h1 := iha works works' fun j hj => hw j (by simp [hj])
+    have h2 := ihb works works' fun j hj => hw j (by simp [hj])
+    simp only at h1 h2
+    rw [ht, h1, h2]
+
 /-- **The decision diagram is right.** If no route through the steps meets a part twice, the replay
 is the sum over the combinations in which what the steps decide works, and the swapped replay the
 sum over those in which it fails. -/
@@ -59,6 +167,47 @@ theorem Plan.values_eq {U : Finset P} {p q : P → K} (hpq : ∀ i ∈ U, p i + 
     (hU : used ⊆ U) :
     plan.values p q =
       (total U p q fun works => plan.Decides fun t => t.Works works,
-       total U p q fun works => ¬ plan.Decides fun t => t.Works works) := sorry
+       total U p q fun works => ¬ plan.Decides fun t => t.Works works) := by
+  obtain ⟨steps, root⟩ := plan
+  dsimp only at once
+  induction once with
+  | fail =>
+    have h3 : ∀ works : P → Prop, ¬ (Plan.mk steps 0).Decides fun t => t.Works works :=
+      fun _ => decidesAt_zero _ _
+    simp only [h3, not_false_eq_true, total_true hpq, total_false]
+    simp only [Plan.values, Plan.replay, slots_zero]
+  | work =>
+    have h3 : ∀ works : P → Prop, (Plan.mk steps 1).Decides fun t => t.Works works :=
+      fun _ => decidesAt_one _ _
+    simp only [h3, not_true_eq_false, total_true hpq, total_false]
+    simp only [Plan.values, Plan.replay, slots_one]
+  | step i t a b used used' h ha hb hA hB sound once apart iha ihb =>
+    have ht : t.parts.toFinset ⊆ U := Finset.union_subset_left hU
+    have hU' := Finset.union_subset_right hU
+    have iha := Prod.ext_iff.1 (iha (Finset.union_subset_left hU'))
+    have ihb := Prod.ext_iff.1 (ihb (Finset.union_subset_right hU'))
+    have hv := Prod.ext_iff.1 (Term.values_eq hpq sound once fun j hj => ht (by simpa using hj))
+    simp only [Plan.values, Plan.replay] at iha ihb hv ⊢
+    rw [slots_step h ha hb, slots_step h ha hb, iha.1, iha.2, ihb.1, ihb.2, hv.1, hv.2]
+    have dA := hA.dependsOn
+    have dB := hB.dependsOn
+    have disA : Disjoint t.parts.toFinset used :=
+      Finset.disjoint_left.2 fun j hj => (apart j (by simpa using hj)).1
+    have disB : Disjoint t.parts.toFinset used' :=
+      Finset.disjoint_left.2 fun j hj => (apart j (by simpa using hj)).2
+    have e := fun works : P → Prop => decidesAt_step h ha hb fun t => t.Works works
+    have fold : ∀ r works, (Plan.mk steps r).Decides works = DecidesAt steps r works :=
+      fun _ _ => rfl
+    simp only [fold]
+    refine Prod.ext ?_ ?_ <;> dsimp only
+    · rw [← total_and hpq t.dependsOn dA disA, ← total_and hpq t.dependsOn.not dB disB, ← total_or]
+      · exact total_congr fun works => (e works).symm
+      · tauto
+    · rw [← total_and hpq t.dependsOn dA.not disA, ← total_and hpq t.dependsOn.not dB.not disB,
+        ← total_or]
+      · refine total_congr fun works => ?_
+        rw [e works]
+        by_cases h1 : t.Works works <;> simp [h1]
+      · tauto
 
 end Repyability
