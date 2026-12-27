@@ -52,6 +52,13 @@ release between minors that only adds (0.19.1).
   100 h and shape 2, 4 in 10 dead on arrival, failing 1 time in 5 at a demand
   every 30 h to 180 h, with repairs of 5 h on average, was down 6.2% of 200 h
   in place of 11.6%.
+- In a simulation, a unit put in at a demand at a set time does not meet it,
+  whichever side of the demand rounding puts it: failing at every demand it
+  met, every 0.7 h, and back from a repair of 0.7 h as the next came, a unit
+  failed 105 times in 140 h in place of 100.
+- A component that is always dead on arrival and repaired at once is refused
+  on a duty plan that changes over time too, as it is off one: its simulation
+  ran until there was no memory left.
 - Seeded results on a duty plan that changes over time move for units dead on
   arrival: tested ones as above, and others by a rounding of the time of their
   failures (some 1e-14 of an hour in 300 h).

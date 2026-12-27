@@ -1039,3 +1039,41 @@ def test_the_unavailability_of_units_dead_on_arrival():
     error = down.std(ddof=1) / math.sqrt(down.size)
     assert right / end == pytest.approx(0.1163, abs=1e-4)
     assert abs(down.mean() - right) < 5.0 * error
+
+
+# -- put in at a demand --------------------------------------------------
+
+
+@pytest.mark.parametrize("life", [None, LIFE], ids=["alone", "with a life"])
+def test_a_unit_put_in_at_a_demand_does_not_meet_it(life):
+    """Whichever side of the demand rounding puts the time it is put in."""
+    times = [round(0.7 * k, 1) for k in range(1, 200)]
+    if life is None:
+        drawn = DemandTimesLife(0.5, times)
+    else:
+        drawn = LifeWithPlannedDemands(life, 0.5, times=times)
+    sides = set()
+    for k in range(1, 199):
+        t0 = 0.7 * k
+        sides.add(np.sign(t0 - times[k - 1]))
+        # Fails at the first demand it meets.
+        u = 0.01 if life is None else 0.9
+        assert drawn.life_left(t0, 0.0, u) == pytest.approx(
+            times[k] - t0, rel=1e-9
+        )
+    assert -1.0 in sides  # some a rounding before their demand
+
+
+def test_every_other_demand_fails_a_unit_back_as_the_next_comes():
+    """Failing at every demand it meets, a unit repaired in just the time
+    between them is back as the next comes, and fails at the one after."""
+    times = [round(0.7 * k, 1) for k in range(1, 200)]
+    unit = {
+        "reliability": FIXED(1.0),
+        "demand_times": times,
+        "repairability": surv.ExactEventTime.from_params([0.7]),
+    }
+    run = RepairableRBD(ONE, {"a": unit}).availability(
+        140.0, mc_samples=1, seed=1, engine="python", control_variate=False
+    )
+    assert run.system_failures == 100

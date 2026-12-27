@@ -1385,7 +1385,10 @@ def _at_zero(model) -> bool:
 def _never_settles(component) -> bool:
     """Whether a component fails at once and is repaired at once, so that
     the event loop would change its state without end."""
-    return _at_zero(getattr(component, "reliability", None)) and _at_zero(
+    life = getattr(component, "reliability", None)
+    if isinstance(life, _duty.PlannedLife):
+        life = life.model  # none is none on any plan
+    return _at_zero(life) and _at_zero(
         getattr(component, "time_to_replace", None)
     )
 

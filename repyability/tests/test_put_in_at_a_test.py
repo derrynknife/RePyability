@@ -264,3 +264,11 @@ def test_a_unit_dead_on_arrival_keeps_no_age():
         else:
             assert x > 1e-9 and source.age > 0.0
     assert dead > 100
+
+
+@pytest.mark.parametrize("plan", [None, PLAN], ids=["off", "on a plan"])
+def test_a_unit_always_dead_and_repaired_at_once_is_refused(plan):
+    spec = valve(FIXED([0.0]), 0, plan)
+    del spec["inspection"]
+    with pytest.raises(ValueError, match="give its life or its repair some"):
+        RepairableRBD(ONE, {"valve": spec})
