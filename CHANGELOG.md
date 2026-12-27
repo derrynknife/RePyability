@@ -18,6 +18,16 @@ release between minors that only adds (0.19.1).
   joint frailty model, and says what to do instead, given from your own line.
   surpyval 0.36 warns of such a fit's covariance, and its warning pointed at a
   line inside RePyability and named no component. No result changes.
+- With limited `repair_crews`, a hidden failure (`"inspection"`) that no test
+  was left to find took a repair crew and never gave it back, so with one crew
+  nothing else in the diagram was repaired from then on. It happened after the
+  last of a shutdown's given `"times"`, and with tests counted in operating
+  time on a duty plan that ends. A hidden failure that no test would find
+  before its component's `"upgrade"` held a crew in the same way until the
+  upgrade, or put the upgrade off until a crew was free. None of these takes a
+  crew now. A pump down for 173 h of a year was given as 613 h beside such a
+  spare, with one crew. Only the Python simulation was wrong, since 0.21;
+  every other seeded result is the same.
 
 ## [0.22] - 2026-12-26
 

@@ -2569,7 +2569,9 @@ def _crew_follow_up(
     ``event`` starts the next waiting job, whose end is queued here. A
     repair falls due only once its spare is in (``ready``) and the delay of
     its own that its ``source`` has drawn is over (without a source, it is
-    over by ``event``)."""
+    over by ``event``). A hidden failure that no test will find before its
+    unit is replaced at an upgrade (or ever, see ``_inspected_follow_up``)
+    is no job: nobody works on it, and the replacement takes no time."""
     crews, node = rbd._run_state._crews, event.component
     if crews is None or node not in crews.served:
         return next_event
@@ -2579,6 +2581,8 @@ def _crew_follow_up(
             if started is not None:
                 _crew_started(rbd, started)
         return next_event
+    if next_event.preventive and not event.preventive:
+        return next_event  # replaced at an upgrade, with no crew
     if next_event.status:
         due = max(event.time, ready)
         if source is not None and node in rbd._delays and not event.preventive:
@@ -3137,7 +3141,8 @@ def _inspected_follow_up(
         # a unit put into service at t and dead on arrival, after t),
         # unless that one can miss it and does (a shared common cause
         # has decided for all its failures, see _strike); or replaced at
-        # an upgrade before it.
+        # an upgrade before it. With no test ahead and no upgrade both are
+        # at inf: it stays failed.
         dead = rbd._run_state._pending_failure[node] is None
         rbd._run_state._pending_failure[node] = None
         found = (_due if dead else _finds)(rbd, node, inspection, t)
@@ -3159,7 +3164,7 @@ def _inspected_follow_up(
     if event.missed:
         # A test that missed the failure: the next test misses it too,
         # unless it is a full test; or the unit is replaced at an upgrade
-        # before it.
+        # before it (at inf with neither ahead, as above).
         due = _due(rbd, node, inspection, t)
         swap = _swapped_at(inspection, source, t)
         if swap <= due:
