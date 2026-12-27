@@ -7,3 +7,5 @@ import RepyabilityProofs.Solve
 import RepyabilityProofs.FromPaths
 import RepyabilityProofs.FromGraph
 import RepyabilityProofs.Method
+import RepyabilityProofs.Reached
+import RepyabilityProofs.Total
