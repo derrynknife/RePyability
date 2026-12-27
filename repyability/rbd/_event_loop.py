@@ -3212,15 +3212,18 @@ def _inspected_renewal(
     before: Optional[float] = None,
 ) -> Event:
     """The first event of a unit with hidden failures put into service
-    as new at ``t``: its failure then if it is dead on arrival, with none
-    pending (the tests after ``t`` find it). With ``before``, a test is due
-    at ``t`` itself (see ``_looked_from``), which finds it."""
+    as new at ``t``: its failure then if it fails at that instant (dead on
+    arrival, or in a life that only rounding tells from none), with none
+    pending (the tests after ``t`` find it, and not one at ``t``). With
+    ``before``, a test is due at ``t`` itself (see ``_looked_from``), which
+    finds it."""
     _clock(source, t)
     life, _ = source.next_event()
-    if life == 0.0 and before is None:
+    failure = t + life
+    if failure <= t * WITHIN and before is None:
         rbd._run_state._pending_failure[node] = None
         return Event(t, node, False)
-    rbd._run_state._pending_failure[node] = t + life
+    rbd._run_state._pending_failure[node] = failure
     after = t if before is None else before
     return _inspected_next(rbd, node, after, inspection, source)
 
