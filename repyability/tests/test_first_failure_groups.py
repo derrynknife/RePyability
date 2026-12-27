@@ -7,6 +7,7 @@ Checked against chains written out by hand, the bracket of
 ``first_failure_bounds`` and seeded simulations of the diagrams of
 ``test_ccf_over_time.py`` and ``test_repairable_standby.py``."""
 
+import math
 import numpy as np
 import pytest
 import surpyval as surv
@@ -267,6 +268,30 @@ def test_a_standby_pair_of_units_that_wear():
     assert rbd.mean_time_to_first_failure() == pytest.approx(
         mean + mean / in_time, rel=1e-3
     )
+
+
+@pytest.mark.parametrize("mended", [0.1, 1e-3])
+def test_a_pair_that_seldom_fails_is_not_taken_for_one_that_never_does(mended):
+    # By the renewals above: a life that ends within so short a repair, by a
+    # Weibull's first term, (x / 100)^2. It is refused, or it is right.
+    rbd = RepairableRBD(
+        [("s", "g"), ("g", "t")],
+        {
+            "g": {
+                "reliability": W([100.0, 2.0]),
+                "repairability": E([1.0 / mended]),
+                "standby": {},
+            }
+        },
+    )
+    in_time = 2.0 * (mended / 100.0) ** 2
+    mean = 100.0 * math.gamma(1.5)
+    try:
+        given = rbd.mean_time_to_first_failure()
+    except NotImplementedError as error:
+        assert mended < 0.1 and "simulate" in str(error)
+    else:
+        assert given == pytest.approx(mean + mean / in_time, rel=1e-3)
 
 
 def test_replacing_units_that_do_not_wear_changes_nothing():
