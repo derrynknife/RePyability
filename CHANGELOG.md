@@ -40,8 +40,8 @@ release between minors that only adds (0.19.1).
   dead on arrival and lives of a fixed length are refused as before. What
   could be worked out before is worked out as it was, to the last bit; but
   the means of `availability()` and `cost()` for a system with such a group,
-  which were estimates, are now its expected values (`conditional=False` or
-  `control_variate=False` keeps the simulations' own).
+  which were estimates, are now its expected values (`control_variate=False`
+  keeps the simulations' own).
 - **The first failure of a system with a standby or a load-sharing group of
   units that wear** is worked out too (`first_failure_sf`,
   `mean_time_to_first_failure`), from new: 18.7 years on average for the three
