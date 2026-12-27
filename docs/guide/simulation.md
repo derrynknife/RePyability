@@ -922,7 +922,9 @@ replacement, in zero time or taking time; hidden failures found by
 periodic tests, in zero time or taking time, staggered, and with a coverage
 below 1 (a failure a test misses waits for a full test); fewer repair
 crews than components, the jobs waiting by priority; standby groups,
-cold, warm or hot, with switches that can fail; [Markov
+cold, warm or hot, with switches that can fail; [shelves of
+spares](spares.md#a-shelf-in-the-diagram) that the system's own components
+draw on, plain or under age or block replacement; [Markov
 components](repairable.md#markov-components) that start in a state they work
 in; nested RBDs of any size,
 each stepped to its next change as in Python; and the system's

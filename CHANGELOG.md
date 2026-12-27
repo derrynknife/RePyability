@@ -41,6 +41,10 @@ release between minors that only adds (0.19.1).
   shelf whatever its own tasks, tests or crews, at any depth, and one shelf
   serves components at several levels: `spares_stock(method="simulate",
   parts={"pump": ["p", ("skid", "p1")]})`.
+- **Shelves of spares on the compiled engine.** With numba, the shelves of a
+  system's own components, plain or under age or block replacement, are
+  simulated compiled, to the same results: 5 to 19 times as fast as in Python on
+  three diagrams of 2 to 40 components.
 - **The first spares for a base that is never up.** Where a base waits for two
   parts in every system it has, no one part's spares bring one back, and the
   front by availability ended with an error. It now takes a step of several

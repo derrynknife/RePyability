@@ -960,7 +960,7 @@ def _simulate_block(span: Tuple[int, int]) -> "_Tally":
     if replacements:
         tally.replacements = []
     if _shelves.of(rbd) is not None:
-        tally.shelves = []
+        tally.shelves = _shelves.Records()
     if histories:
         tally.histories = _timeline_runs.Records(len(rbd.components))
     for replication in range(*span):
@@ -3712,7 +3712,7 @@ def _run_alone(
         engine = "python"
     if _shelves.of(rbd) is not None:
         # Each simulation's record of each shelf of spares.
-        tally.shelves = []
+        tally.shelves = _shelves.Records()
     if histories:
         tally.histories = _timeline_runs.Records(len(rbd.components))
     runner: Any = None

@@ -36,6 +36,7 @@ from repyability.rbd import (
     _crews,
     _event_loop,
     _events,
+    _shelves,
     _streams,
     _time_order,
 )
@@ -1389,6 +1390,215 @@ def standby_rbds():
 @pytest.mark.parametrize("name", sorted(standby_rbds()))
 def test_the_engines_agree_on_standby_groups(name, options):
     engines_agree(standby_rbds()[name], options)
+
+
+def shelf_rbds():
+    """Systems whose units draw on shelves of spares, each with what draws
+    on which (None: on the shelves of their specs)."""
+    shelf = {"spares": {"stock": 1, "lead_time": 30.0}}
+    task = {"interval": 25.0, "duration": W([1.0, 2.0]), "cost": 3.0}
+    block = {"interval": 40.0, "policy": "block"}
+    costs = {"replace_cost": 7.0, "downtime_cost": 0.5}
+
+    def system(more, **options):
+        parts = {
+            "a": {**unit_spec(30.0, 2.0), **more.get("a", {})},
+            "b": {**unit_spec(45.0, 1.5), **more.get("b", {})},
+            "c": {**unit_spec(60.0, 3.0), **more.get("c", {})},
+        }
+        edges = [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")]
+        return RepairableRBD(edges, parts, **options)
+
+    none = {"spares": {"stock": 0, "lead_time": 12.0}}
+    at_once = {"spares": {"stock": 0, "lead_time": 0.0}}
+    nested = RepairableRBD(
+        [("s", "x"), ("x", "t")],
+        {"x": {**unit_spec(35.0, 2.0), "preventive": task}},
+    )
+    return {
+        "one shelf": (system({"a": {**shelf, **costs}}), None),
+        "a shelf each, tasks": (
+            system(
+                {
+                    "a": {**shelf, "preventive": task, **costs},
+                    "b": {**none, "preventive": block},
+                    "c": {**at_once, "preventive": {"interval": 50.0}},
+                },
+                downtime_cost_rate=2.0,
+            ),
+            None,
+        ),
+        "a shelf for all of them": (
+            system({"a": {"preventive": task}, "b": {"preventive": block}}),
+            (2, 40.0),
+        ),
+        "dead on arrival, and at one instant": (
+            system(
+                {
+                    "a": {"preventive": block, **dead_spec(30.0, 2.0)},
+                    "b": {"preventive": {**block, "duration": X(2.0)}},
+                    "c": {"reliability": X(20.0), "repairability": "instant"},
+                }
+            ),
+            (1, 40.0),
+        ),
+        "capacities": (
+            system(
+                {"a": shelf, "b": {**none, "preventive": task}},
+                capacity={"a": 2.0, "b": 1.0, "c": 3.0},
+            ),
+            None,
+        ),
+        "beside a sub-system": (
+            RepairableRBD(
+                [("s", "a"), ("a", "b"), ("b", "q"), ("q", "t")],
+                {
+                    "a": {**unit_spec(30.0, 2.0), **shelf, "preventive": task},
+                    "b": unit_spec(45.0, 1.5),
+                    "q": nested,
+                },
+            ),
+            None,
+        ),
+    }
+
+
+def on_shelves(name):
+    """A system of ``shelf_rbds``, drawing on its shelf."""
+    rbd, one = shelf_rbds()[name]
+    if one is None:
+        return rbd
+    return _shelves.shelved(
+        rbd,
+        _shelves.Shelves(
+            {"one": _shelves.shelf(*one)},
+            dict.fromkeys(rbd.components, "one"),
+        ),
+    )
+
+
+@needs_numba
+@UPKEEP_RUNS
+@pytest.mark.parametrize("name", sorted(shelf_rbds()))
+def test_the_engines_agree_on_shelves_of_spares(name, options):
+    engines_agree(on_shelves(name), options)
+
+
+@needs_numba
+@pytest.mark.parametrize("name", sorted(shelf_rbds()))
+def test_what_each_shelf_saw_is_the_same_on_both_engines(name, monkeypatch):
+    # Its demands, stock-outs, waits and time empty, in each simulation; and
+    # the systems' histories. With little room at first for the demands.
+    rbd = on_shelves(name)
+
+    def seen(engine):
+        tally = _event_loop._run(
+            rbd,
+            400.0,
+            set(),
+            set(),
+            "p",
+            80,
+            False,
+            7,
+            engine=engine,
+        )
+        return list(tally.shelves)
+
+    python = seen("python")
+    assert seen("numba") == python
+    assert sum(r.stockouts for run in python for r in run.values()) > 0
+    given = _compiled.Runner.__init__
+
+    def tight(self, *args, **kwargs):
+        given(self, *args, **kwargs)
+        self._used = 1
+
+    monkeypatch.setattr(_compiled.Runner, "__init__", tight)
+    assert seen("numba") == python
+    ours, theirs = (
+        rbd.simulate_timelines(300.0, mc_samples=30, seed=9, engine=engine)
+        for engine in ("python", "numba")
+    )
+    assert ours.system == theirs.system
+    for node in rbd.components:
+        assert ours.components[node] == theirs.components[node]
+
+
+@needs_numba
+def test_the_stock_to_be_sure_is_the_same_on_both_engines(monkeypatch):
+    rbd, _ = shelf_rbds()["a shelf for all of them"]
+    how = dict(
+        method="simulate",
+        horizon=300.0,
+        fill_rate=0.9,
+        parts={"part": ["a", "b", "c"]},
+        mc_samples=300,
+        seed=3,
+    )
+    ran = []
+    given = _event_loop._run_alone
+
+    def by(engine):
+        def run(*args, **kwargs):
+            ran.append(engine)
+            return given(*args, **{**kwargs, "engine": engine})
+
+        return run
+
+    found = []
+    for engine in ("python", "numba"):
+        monkeypatch.setattr(_event_loop, "_run_alone", by(engine))
+        found.append(rbd.spares_stock(30.0, **how)["part"])
+    assert found[0].by_stock == found[1].by_stock
+    assert found[0].stock > 0 and set(ran) == {"python", "numba"}
+
+
+def test_the_shelves_left_to_the_python_loop():
+    a, held = unit_spec(30.0, 2.0), {"spares": {"stock": 1, "lead_time": 9.0}}
+    inner = RepairableRBD([("s", "x"), ("x", "t")], {"x": {**a, **held}})
+
+    def one(*parts, **options):
+        names = [str(i) for i in range(len(parts))]
+        return RepairableRBD(
+            list(zip(["s", *names], [*names, "t"])),
+            dict(zip(names, parts)),
+            **options,
+        )
+
+    looked = {"interval": 20.0, "policy": "condition", "threshold": 0.1}
+    for rbd, reason in (
+        (one(inner), "a shelf of spares that a sub-system draws on"),
+        (
+            one({**a, **held, "standby": {"units": 2}}),
+            "a shelf of spares that a standby group draws on",
+        ),
+        (
+            one({**a, **held, "inspection": {"interval": 10.0}}),
+            "a shelf of spares and tests of hidden failures",
+        ),
+        (one({**a, **held}, a, repair_crews=1), "spares and repair crews"),
+        (one({**a, **held, "preventive": looked}), "on condition"),
+    ):
+        plan, _ = _event_loop._stream_plan(rbd, 100.0, 1, False)
+        assert reason in _compiled.unsupported(rbd, plan, None, numba=True)
+        # An engine from another package is given none of them.
+        assert _compiled.unsupported(rbd, plan, None) == "a shelf of spares"
+    # With emergency orders, and from a state.
+    rbd = one({**a, **held})
+    plan, _ = _event_loop._stream_plan(rbd, 100.0, 1, False)
+    urgent = _shelves.shelved(
+        rbd,
+        _shelves.Shelves(
+            {"s": _shelves.shelf(1, 9.0, emergency_time=2.0)}, {"0": "s"}
+        ),
+    )
+    assert "emergency orders" in _compiled.unsupported(
+        urgent, plan, None, numba=True
+    )
+    assert "from a state" in _compiled.unsupported(
+        rbd, plan, None, numba=True, states={"0": NodeState(age=3.0)}
+    )
 
 
 PUMP_RATES = {

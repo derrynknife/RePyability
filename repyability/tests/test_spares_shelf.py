@@ -431,11 +431,15 @@ def test_the_no_stockout_bound_covers():
     assert reached >= 170
 
 
-def test_the_compiled_engine_refuses_a_shelf():
-    with pytest.raises(NotImplementedError, match="a shelf of spares"):
-        shelved(unit(), 1, 10.0).availability(
-            100.0, mc_samples=10, seed=1, engine="numba"
-        )
+def test_the_compiled_engine_refuses_a_shelf_with_emergency_orders():
+    rbd = _shelves.shelved(
+        unit(),
+        _shelves.Shelves(
+            {"p": _shelves.shelf(1, 10.0, emergency_time=1.0)}, {"p": "p"}
+        ),
+    )
+    with pytest.raises(NotImplementedError, match="with emergency orders"):
+        rbd.availability(100.0, mc_samples=10, seed=1, engine="numba")
 
 
 def test_a_unit_paused_with_crews_is_refused_before_its_shelf():
@@ -608,8 +612,9 @@ def test_the_spares_lever_checks_its_spec():
     ):
         with pytest.raises(ValueError):
             unit().least_spend_for_downtime(100.0, 1.0, spares={"p": bad})
+    # (Beside tests, the compiled engine takes no shelf.)
     with pytest.raises(NotImplementedError, match="a shelf of spares"):
-        unit().least_spend_for_downtime(
+        unit(inspection={"interval": 9.0}).least_spend_for_downtime(
             100.0,
             1.0,
             spares={"p": {"price": 1.0, "lead_time": 1.0}},
@@ -978,7 +983,7 @@ def test_no_exact_method_takes_a_shelf(name):
             for why in table.refused.values()
         )
     assert report["availability"].route == routes.SIMULATED
-    assert report["availability"].engine == "python"
+    assert report["availability"].engine in ("python", "numba")
     if outside_groups(rbd) - set(rbd.in_or_out):
         # (The calls need a component outside the common-cause groups.)
         for method, call in REPAIRABLE_CALLS.items():
@@ -988,9 +993,11 @@ def test_no_exact_method_takes_a_shelf(name):
     assert run.mean_availability_interval().method != "exact"
 
 
-def test_the_compiled_engine_refuses_a_shelf_in_the_spec():
-    rbd = unit(spares={"stock": 1, "lead_time": 10.0})
-    with pytest.raises(NotImplementedError, match="a shelf of spares"):
+def test_the_compiled_engine_refuses_a_shelf_and_tests():
+    rbd = unit(
+        spares={"stock": 1, "lead_time": 10.0}, inspection={"interval": 9.0}
+    )
+    with pytest.raises(NotImplementedError, match="spares and tests"):
         rbd.availability(100.0, mc_samples=10, seed=1, engine="numba")
     # "auto" runs Python.
     run = rbd.availability(100.0, mc_samples=10, seed=1, engine="auto")

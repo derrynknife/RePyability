@@ -1361,8 +1361,8 @@ def spares_stock_simulated(
             False,
             seed,
         )
-        runs = tally.shelves
-        assert runs is not None  # a run with shelves records them
+        assert tally.shelves is not None  # a run with shelves records them
+        runs = list(tally.shelves)
         for name in left:
             rows = [run[name] for run in runs]
             values = _shelf_values(rows, end, level)
