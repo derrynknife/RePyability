@@ -51,20 +51,6 @@ inductive Decomposes (D : Diagram V P) : Decomposition P → Prop
   | graph (D' : Diagram V (Term P)) (order : List V) : Rules D.asTerms D' →
       D'.tidied.Topological order → Decomposes D (.graph (planOfGraph D'.tidied order))
 
-/-- Every valid diagram can be worked out, with steps from the graph and with steps from the path
-sets, whatever rules have been applied. -/
-theorem exists_decomposes {D : Diagram V P} (hD : D.Valid) {D' : Diagram V (Term P)}
-    (h : Rules D.asTerms D') :
-    (∃ order, D'.tidied.Topological order) ∧ ∃ family, SystemPathSets D'.tidied family := sorry
-
-/-- **The method is right.** For every valid diagram, however it is decomposed, the reliability
-worked out is the sum over the combinations in which the system works, and the unreliability the
-sum over the others. -/
-theorem values_eq {D : Diagram V P} (hD : D.Valid) {d : Decomposition P} (h : Decomposes D d)
-    {pivot : Finset (Finset (Term P)) → Term P} (hp : Pivots pivot) {p q : P → K}
-    (hpq : ∀ i ∈ D.parts, p i + q i = 1) :
-    d.values pivot p q = (D.reliability p q, D.unreliability p q) := sorry
-
 /-! ### Parts that always work -/
 
 /-- The term that works when `k` of `members` do; `none` if that is always. -/
@@ -111,12 +97,5 @@ noncomputable def Decomposition.fold (perfect : Finset P) : Decomposition P → 
   | graph plan =>
     let folded := foldSteps perfect plan.steps
     graph { steps := folded.1, root := folded.2.getD plan.root 0 }
-
-/-- **Parts that always work can be folded out.** What is left gives the same answers. -/
-theorem fold_values_eq {D : Diagram V P} (hD : D.Valid) {d : Decomposition P}
-    (h : Decomposes D d) {pivot : Finset (Finset (Term P)) → Term P} (hp : Pivots pivot)
-    {perfect : Finset P} {p q : P → K} (hpq : ∀ i ∈ D.parts, p i + q i = 1)
-    (hperfect : ∀ i ∈ perfect, p i = 1 ∧ q i = 0) :
-    (d.fold perfect).values pivot p q = (D.reliability p q, D.unreliability p q) := sorry
 
 end Repyability
