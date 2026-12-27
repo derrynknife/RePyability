@@ -1303,6 +1303,43 @@ def repairable_kinds():
                     repair_cost=5.0,
                 )
             ),
+            # A shelf with the planned work that waits for it: a unit
+            # renewed at its group's stops only with a spare that is in,
+            # and one replaced on condition once its spare is.
+            "shelves of spares, a group and on condition": RepairableRBD(
+                EDGES,
+                {
+                    "a": unit(
+                        spares={"stock": 1, "lead_time": 200.0},
+                        preventive={"interval": 300.0, "opportunity": 100.0},
+                        group="g",
+                    ),
+                    "b": unit(group="g"),
+                    "c": unit(
+                        spares={"stock": 0, "lead_time": 60.0},
+                        preventive={
+                            "interval": 100.0,
+                            "policy": "condition",
+                            "threshold": 0.1,
+                            "inspection_cost": 1.0,
+                        },
+                    ),
+                },
+                maintenance_groups={"g": {"setup_cost": 2.0}},
+            ),
+            # Tested by a crew that leaves while the spare is on its way.
+            "a shelf of spares, tests and crews": RepairableRBD(
+                EDGES,
+                {
+                    "a": unit(
+                        spares={"stock": 0, "lead_time": 60.0},
+                        inspection={"interval": 100.0, "duration": E([0.5])},
+                    ),
+                    "b": unit(),
+                    "c": unit(),
+                },
+                repair_crews=1,
+            ),
             # A sub-system's component on a shelf of its own, in the
             # sub-system's loop: the system's exact methods refuse it
             # through the sub-system's.

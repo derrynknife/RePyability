@@ -159,6 +159,7 @@ Not yet single:
 | UC-232 | A small fleet, or few spares: the stock when a system that waits for a part asks for no more | **Built**: `spares_front(waiting_demand=)`, `spares_allocation(waiting_demand=)` |
 | UC-233 | Spares over bases for systems drawn with sub-systems | **Built**: a part's `"nodes"` as `(node, component)` |
 | UC-234 | The most available stock that a sum of money buys for one base, and be sure of it | **Built**: `spares_front(objective="log-availability")` |
+| UC-235 | A shelf of spares with work found by inspection, done at a group's stop or by a crew that also tests: what waits for a spare, and what does not | **Built**: a component's `"spares"` with these, simulated |
 
 ## How a use case is added
 
@@ -3677,8 +3678,9 @@ with 20 h repairs, one crew: `q` never waits for `p`, so its uptime is
 the run with no crews' (to 1e-12), and `p` is down `200 + π_q / μ` per
 failure, `π_q = 2λ / (2λ + μ)` being `q`'s share under repair when the
 spare comes. Checks: `test_spares_shelf.py`. Still refused, with the
-reason: replacement on condition, maintenance groups, early renewals at
-shutdowns, and with crews, tested units and units a shutdown pauses.
+reason: with crews, units a shutdown pauses. (Replacement on condition,
+maintenance groups, early renewals at shutdowns, and tested units with crews
+are UC-235.)
 
 **The shelf in the diagram (added after).** "Our pump holds two spares
 with a 12-week lead time: what is its availability and cost over the
@@ -8460,3 +8462,46 @@ coarsest grid's refusal.
   the fleet's mean 0.05 on average where little is held; by the availability a
   base may be left down for as long as another has anything to gain, which cost
   up to 0.39.
+
+### UC-235: "The seal was found worn on Monday and there was none in the store. What does your model do on Tuesday?"
+
+- **Status.** Built: a component's `"spares"` with replacement on condition,
+  maintenance groups, a shutdown's early renewals, and tests with repair
+  crews. Simulated, in Python.
+- **Who asks, and why.** The owner of a shelf, whose diagram was refused as
+  soon as its maintenance was one of these.
+- **What they know.** The diagram, its stock and its lead time.
+- **What they want back.** Every simulated value, as with a shelf before.
+- **How it is solved.** What a maintainer would do, on the rule there was
+  (planned work waits for its spare with the unit running, a failure waits
+  down):
+  - *Found due by an inspection*: a spare is taken then. With none, one is
+    ordered and the unit runs on until it comes, or until it fails, which
+    takes that spare. It is not inspected again meanwhile: what the next one
+    would say is known. The inspection is paid for on its day, whether the
+    replacement comes or the failure does.
+  - *A stop of a group, or a shutdown*: the units old enough are renewed
+    with the spares there are, in the group's order. One with none is left as
+    it is and nothing is ordered for it, as it is not due: it has its own date,
+    or the next stop. Work that *is* due orders its spare and waits for it, as
+    alone; when that is done it opens a stop of its own.
+  - *Tested by a crew*: the crew that finds a failure goes on with the repair
+    if the spare is in by the end of the test. Otherwise it leaves, and the
+    repair asks for a crew when the spare comes.
+- **Today** (by hand, with lives of fixed lengths). A life of 1,000 h looked at
+  every 300 h, replaced if it is likely to fail before the next look, nothing
+  held. At 900 it is found due. With a lead time of 80 h it is replaced at 980.
+  With 250 h it fails at 1,000 and is down until 1,150. The next, looked at
+  300 h later and on, is found due at 2,100, 950 h old, and is down from 2,150 to
+  2,350.
+- **Checks.** `test_spares_shelf_walked.py`: histories by hand, as above, of
+  each rule, with what they cost; and 19 drawn systems, each walked one event at
+  a time by a program written from these words, every unit's time down within 5
+  standard errors. `test_spares_shelf.py`: a stock no run uses up is the run
+  with no shelf, bit for bit.
+- **Learned / open questions.**
+  - By its measured level, a unit kept waiting for its spare is past its limit,
+    so its failure is drawn afresh from the level found.
+  - An early renewal was first thought of as work that waits for its spare too.
+    Done weeks after the stop, it takes the system down again for a unit that is
+    not due, which is what the stop was to save.

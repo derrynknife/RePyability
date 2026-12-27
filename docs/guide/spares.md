@@ -250,8 +250,18 @@ sure["pump"].by_stock[2]["no_stockout"]   # -> 0.8169
   shelf empty the task is put off until the spare is in, the unit running
   on as it is; should it fail first, the failure takes the spare ordered
   for the task, and waits for it.
+- **An inspection that finds a unit due** (replacement on condition) takes a
+  spare. With the shelf empty the unit runs on until one comes, or until it
+  fails, with no inspection between; the inspection is paid for on its day.
+- **A maintenance group's stop**, or a shutdown that renews units early,
+  renews those that are old enough with the spares on the shelf, in the
+  group's order. One with none is left as it is: nothing is ordered for it, as
+  it is not due, and it keeps its own date. Work that is due waits for its own
+  spare as above, whatever the others do, and opens a stop when it is done.
 - **A test that finds a hidden failure** takes a spare, and the repair
-  starts once the test is over and the spare is in.
+  starts once the test is over and the spare is in. With repair crews, the
+  crew that tests it goes on with the repair if the spare is in by then.
+  Otherwise it leaves, and the repair asks for one once the spare is in.
 - **A fleet** (`fleet=20`) draws on one shelf: its systems are run as one
   diagram of their components (refused where repair crews, maintenance or
   common-cause groups, shutdowns or sub-systems would couple them).
@@ -260,9 +270,8 @@ sure["pump"].by_stock[2]["no_stockout"]   # -> 0.8169
   across levels (a top-level component and a sub-system's) is refused, as
   the two loops' demands would come out of time order.
 - `parts=` pools shelves. The shelf is simulated in Python only (the
-  compiled engine refuses it), and not yet for replacement on condition,
-  maintenance groups, a sub-system's tasks, tests or crews, nor (with
-  repair crews) for tested units or a unit a shutdown pauses, which are
+  compiled engine refuses it), and not yet for a sub-system's tasks, tests or
+  crews, nor (with repair crews) for a unit a shutdown pauses, which are
   refused with the reason.
 
 To keep a bad year's *downtime* under a limit rather than avoid every
@@ -310,12 +319,9 @@ with a pump always on hand, to 0.9854.
 - **A sub-system's component** keeps its shelf in the sub-system's own
   loop, as `(node, component)` above. A shelf two levels down is refused.
 - **What it does not take** is refused when the diagram is built, saying
-  what to do: replacement on condition (replace at an age or on a block,
-  whose task waits for its spare), a maintenance group or a shutdown's
-  renewals (take the unit out of them), tests with repair crews (no
-  crews, so each repair has its own), and, in a sub-system, tasks, tests
-  or repair crews (simulate the sub-system as a diagram of its own). The
-  diagram saves and loads with its shelves.
+  what to do: in a sub-system, tasks, tests or repair crews (simulate the
+  sub-system as a diagram of its own). The diagram saves and loads with its
+  shelves.
 
 ## Bases and a depot
 

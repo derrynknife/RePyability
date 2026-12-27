@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 from scipy import stats
+from surpyval.degradation import GammaProcessModel
 
 from repyability import (
     BetaFactor,
@@ -77,6 +78,51 @@ def test_no_stock_delays_every_repair_by_the_lead_time():
     # And in the long run, (L + 1/mu) / (1/lambda + L + 1/mu) down.
     down = (lead + 1 / repair) / (1 / FAIL + lead + 1 / repair)
     assert 1 - exact == pytest.approx(down, rel=0.02)
+
+
+def stopped(kind, spares=None):
+    """A diagram whose node ``p`` is in a maintenance group, renewed early
+    at shutdowns, or paused by one with repair crews (with the spec's
+    ``spares``, if given)."""
+    life = {"reliability": E([FAIL]), "repairability": E([0.1])}
+    p = dict(life, **({} if spares is None else {"spares": spares}))
+    edges = [("s", "p"), ("p", "q"), ("q", "t")]
+    if kind == "group":
+        task = {"preventive": {"interval": 300.0, "opportunity": 200.0}}
+        return RepairableRBD(
+            edges,
+            {
+                "p": {**p, **task, "group": "g"},
+                "q": {**life, **task, "group": "g"},
+            },
+            maintenance_groups={"g": {"setup_cost": 1.0}},
+        )
+    if kind == "opportunistic":
+        shut = {
+            "period": 500.0,
+            "duration": 8.0,
+            "scope": ["p", "q"],
+            "opportunistic": {"p": 100.0},
+        }
+        task = {"preventive": {"interval": 300.0}}
+        return RepairableRBD(
+            edges,
+            {"p": {**p, **task}, "q": dict(life)},
+            shutdowns={"stop": shut},
+        )
+    assert kind == "paused"
+    shut = {
+        "period": 500.0,
+        "duration": 8.0,
+        "scope": ["p"],
+        "idle_ageing": False,
+    }
+    return RepairableRBD(
+        edges,
+        {"p": p, "q": dict(life)},
+        shutdowns={"stop": shut},
+        repair_crews=1,
+    )
 
 
 def kinds():
@@ -149,6 +195,43 @@ def kinds():
     yield "repair crews", RepairableRBD(
         [("s", "p"), ("p", "q"), ("q", "t")],
         {"p": dict(life), "q": dict(life)},
+        repair_crews=1,
+    ), {"p": "p", "q": "p"}
+    looked_at = {"interval": 100.0, "policy": "condition"}
+    yield "on condition", unit(
+        E([0.05]),
+        reliability=W([1000.0, 2.0]),
+        preventive={**looked_at, "threshold": 0.05},
+    ), {"p": "p"}
+    wears = GammaProcessModel(alpha=0.004, beta=1.0, threshold=20.0)
+    yield "on condition by level, taking time", RepairableRBD(
+        [("s", "p"), ("p", "q"), ("q", "t")],
+        {
+            "p": {
+                "reliability": wears,
+                "repairability": E([0.05]),
+                "preventive": {
+                    **looked_at,
+                    "interval": 2500.0,
+                    "level": 12.0,
+                    "duration": E([0.2]),
+                },
+            },
+            "q": dict(life),
+        },
+    ), {"p": "p"}
+    yield "maintenance group", stopped("group"), {"p": "pq", "q": "pq"}
+    yield "one of a maintenance group", stopped("group"), {"p": "p"}
+    yield "renewed at shutdowns", stopped("opportunistic"), {"p": "p"}
+    yield "tested, with repair crews", RepairableRBD(
+        [("s", "p"), ("p", "q"), ("q", "t")],
+        {
+            "p": {
+                **life,
+                "inspection": {"interval": 100.0, "duration": E([0.5])},
+            },
+            "q": {**life, "inspection": {"interval": 150.0}},
+        },
         repair_crews=1,
     ), {"p": "p", "q": "p"}
     yield "standby with crews", RepairableRBD(
@@ -356,112 +439,13 @@ def test_the_compiled_engine_refuses_a_shelf():
         )
 
 
-def refusing(kind, spares=None):
-    """A diagram whose node ``p`` cannot draw on a shelf: in a
-    maintenance group, renewed early at shutdowns, or paused by one
-    with repair crews (with the spec's ``spares``, if given)."""
-    life = {"reliability": E([FAIL]), "repairability": E([0.1])}
-    p = dict(life, **({} if spares is None else {"spares": spares}))
-    edges = [("s", "p"), ("p", "q"), ("q", "t")]
-    if kind == "group":
-        task = {"preventive": {"interval": 300.0, "opportunity": 200.0}}
-        return RepairableRBD(
-            edges,
-            {
-                "p": {**p, **task, "group": "g"},
-                "q": {**life, **task, "group": "g"},
-            },
-            maintenance_groups={"g": {"setup_cost": 1.0}},
-        )
-    if kind == "opportunistic":
-        shut = {
-            "period": 500.0,
-            "duration": 8.0,
-            "scope": ["p", "q"],
-            "opportunistic": {"p": 100.0},
-        }
-        task = {"preventive": {"interval": 300.0}}
-        return RepairableRBD(
-            edges,
-            {"p": {**p, **task}, "q": dict(life)},
-            shutdowns={"stop": shut},
-        )
-    assert kind == "paused"
-    shut = {
-        "period": 500.0,
-        "duration": 8.0,
-        "scope": ["p"],
-        "idle_ageing": False,
-    }
-    return RepairableRBD(
-        edges,
-        {"p": p, "q": dict(life)},
-        shutdowns={"stop": shut},
-        repair_crews=1,
-    )
-
-
 def test_a_unit_paused_with_crews_is_refused_before_its_shelf():
     # A shut that stands an idle block still, with repair crews, is
     # refused by the shutdowns' own check, shelf or none: the shelf's
     # own refusal for it is never reached.
     for spares in (None, {"stock": 1, "lead_time": 10.0}):
         with pytest.raises(ValueError, match="waits for the repair crews"):
-            refusing("paused", spares)
-
-
-@pytest.mark.parametrize(
-    "rbd, words",
-    [
-        (
-            RepairableRBD(
-                ONE,
-                {
-                    "p": {
-                        "reliability": E([FAIL]),
-                        "repairability": "instant",
-                        "preventive": {
-                            "interval": 100.0,
-                            "policy": "condition",
-                            "threshold": 0.1,
-                        },
-                    }
-                },
-            ),
-            "replaced on condition",
-        ),
-        (
-            RepairableRBD(
-                [("s", "p"), ("p", "q"), ("q", "t")],
-                {
-                    n: {
-                        "reliability": E([FAIL]),
-                        "repairability": E([0.1]),
-                        "inspection": {"interval": 100.0},
-                    }
-                    for n in "pq"
-                },
-                repair_crews=1,
-            ),
-            "found by tests, and with repair crews",
-        ),
-        (refusing("group"), "maintenance group"),
-        (refusing("opportunistic"), "shutdowns' renewals"),
-    ],
-)
-def test_what_a_shelf_does_not_take_is_refused(rbd, words):
-    with pytest.raises(NotImplementedError, match=words):
-        rbd.spares_stock(
-            10.0,
-            method="simulate",
-            horizon=100.0,
-            no_stockout=0.9,
-            nodes=["p"],
-        )
-    with pytest.raises(NotImplementedError, match=words):
-        rbd.least_spend_for_downtime(
-            100.0, 1.0, spares={"p": {"price": 1.0, "lead_time": 10.0}}
-        )
+            stopped("paused", spares)
 
 
 def test_the_simulated_stock_checks_its_arguments():
@@ -959,7 +943,7 @@ def spec_shelved():
         for name, rbd in repairable_kinds().items()
         if _shelves.of(rbd) is not None
     }
-    assert len(out) == 2
+    assert len(out) == 4
     for name, rbd, of in kinds():
         out[name] = with_spares(rbd, of, 1, 500.0)
     return out
@@ -995,7 +979,11 @@ def test_no_exact_method_takes_a_shelf(name):
         assert table.refused == {
             m: report[m].reason for m in here - set(table.measures)
         }
-        assert all("shelf of spares" in why for why in table.refused.values())
+        # (Shutdowns refuse some of them before the shelf does.)
+        assert all(
+            "shelf of spares" in why or rbd._shutdowns
+            for why in table.refused.values()
+        )
     assert report["availability"].route == routes.SIMULATED
     assert report["availability"].engine == "python"
     if outside_groups(rbd) - set(rbd.in_or_out):
@@ -1057,41 +1045,6 @@ def sub_system(more=None, **options):
 @pytest.mark.parametrize(
     "build, words",
     [
-        (
-            lambda: unit(
-                preventive={
-                    "interval": 100.0,
-                    "policy": "condition",
-                    "threshold": 0.1,
-                },
-                spares={"stock": 1, "lead_time": 10.0},
-            ),
-            "'policy': 'age' or 'block'",
-        ),
-        (
-            lambda: refusing("group", {"stock": 1, "lead_time": 10.0}),
-            "take it out of its maintenance group",
-        ),
-        (
-            lambda: refusing("opportunistic", {"stock": 1, "lead_time": 10.0}),
-            "take it out of its maintenance group and the shutdowns'",
-        ),
-        (
-            lambda: RepairableRBD(
-                [("s", "p"), ("p", "q"), ("q", "t")],
-                {
-                    "p": {
-                        "reliability": E([FAIL]),
-                        "repairability": E([0.1]),
-                        "inspection": {"interval": 100.0},
-                        "spares": {"stock": 1, "lead_time": 10.0},
-                    },
-                    "q": {"reliability": E([FAIL]), "repairability": E([0.1])},
-                },
-                repair_crews=1,
-            ),
-            "give the diagram no repair_crews",
-        ),
         (
             lambda: sub_system({"preventive": {"interval": 300.0}}),
             "simulated as a diagram of its own",

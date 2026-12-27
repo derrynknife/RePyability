@@ -30,7 +30,16 @@ put off until the spare is in: the unit runs on as it is, and should it
 fail first, the failure takes the spare ordered for the task (and the
 task, its spare used, is not done). A test that finds a hidden failure
 is a demand: the repair starts once the test is over and the spare is
-in. A unit replaced on condition takes none of this yet.
+in. With repair crews, the crew that tests it goes on with the repair if
+the spare is in by then, and otherwise leaves: the repair asks for a crew
+once the spare is in (``testing``). A unit that an inspection finds due for
+replacement on condition takes its spare then, and is replaced once it is
+in, with no inspection between (``looked``).
+
+A stop of a maintenance group, or a shutdown, renews a unit early only with
+a spare that is on the shelf by then: one with none is left as it is, and
+nothing is ordered for it, as it is not due. The members take what there is in
+the group's order.
 
 A sub-system's (a nested RBD's) component draws on a shelf keyed
 ``(node, component)``, run in the sub-system's own loop, which takes its
@@ -53,17 +62,24 @@ simulated routes that try shelves of their own,
 ``spares_stock(method="simulate")`` and ``least_spend_for_downtime``'s
 ``spares`` lever, run a copy of the diagram (``shelved``) whose shelves
 are theirs over the spec's: a node they give a shelf draws on theirs,
-the others on their own. Refused, with the reason and what to do:
-replacement on condition, maintenance groups, early renewals at
-shutdowns and nested RBDs; with repair crews, tests of hidden failures
-and a node a shutdown pauses.
+the others on their own. Refused, with the reason and what to do: nested
+RBDs themselves, and with repair crews a node a shutdown pauses.
 """
 
 import copy
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Dict, Hashable, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Dict,
+    Hashable,
+    List,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+)
 
 import numpy as np
 
@@ -265,37 +281,16 @@ def _why_not(rbd, node) -> Optional[str]:
         )
     if _crews._markov(rbd, node):
         return _MARKOV
-    schedule = rbd._preventive.get(node)
-    if schedule is not None and schedule.policy == "condition":
+    if _crews._crews_limited(rbd) and any(
+        paused for _, paused in _shutdowns.holding(rbd, node)
+    ):
         return (
-            "it is replaced on condition, whose replacement with the shelf "
-            "empty is not simulated yet: replace it at an age or on a "
-            "block ('policy': 'age' or 'block'), whose task waits for its "
-            "spare, or give it no shelf"
+            "a shutdown pauses it, and with repair crews a job waiting "
+            "for its spare through a pause is not simulated yet: give "
+            "the diagram no repair_crews (each repair then has a crew of "
+            "its own), give the shutdown 'idle_ageing': True (the unit "
+            "ages while it is held), or give it no shelf"
         )
-    if node in rbd._member_group or node in rbd._outage_members:
-        return (
-            "it is renewed early (at its maintenance group's stops or at "
-            "shutdowns), which a shelf is not simulated for yet: take it "
-            "out of its maintenance group and the shutdowns' renewals, or "
-            "give it no shelf"
-        )
-    if _crews._crews_limited(rbd):
-        if node in rbd._inspection:
-            return (
-                "its failures are found by tests, and with repair crews a "
-                "test's job waiting for its spare is not simulated yet: give "
-                "the diagram no repair_crews (each repair then has a crew of "
-                "its own), or give it no shelf"
-            )
-        if any(paused for _, paused in _shutdowns.holding(rbd, node)):
-            return (
-                "a shutdown pauses it, and with repair crews a job waiting "
-                "for its spare through a pause is not simulated yet: give "
-                "the diagram no repair_crews (each repair then has a crew of "
-                "its own), give the shutdown 'idle_ageing': True (the unit "
-                "ages while it is held), or give it no shelf"
-            )
     return None
 
 
@@ -491,16 +486,24 @@ class _Stock:
         self.arrivals: List[float] = []
         self.emergencies = 0
 
+    def _ready(self, t: float) -> float:
+        """When the spare of a demand at ``t`` is in, by the ordinary
+        orders."""
+        if self.stock == 0:
+            return t + self.lead
+        if len(self._orders) < self.stock:
+            return t
+        return max(t, self._orders[0])
+
+    def on_hand(self, t: float) -> bool:
+        """Whether a demand at ``t`` finds a spare on the shelf."""
+        return self._ready(t) <= t
+
     def take(self, t: float) -> float:
         """A demand at ``t``: when its spare is ready (``t``, with one on
         the shelf)."""
         orders = self._orders
-        if self.stock == 0:
-            ready = t + self.lead
-        elif len(orders) < self.stock:
-            ready = t
-        else:
-            ready = max(t, orders[0])
+        ready = self._ready(t)
         arrival = t + self.lead
         if ready > t + self.emergency:
             # Its own spare, sooner: the ordinary orders are not its.
@@ -520,13 +523,19 @@ class Running(NamedTuple):
     """The shelves of one simulation: each by its name, and the one each
     node draws on, with whether its repairs take a spare; and as it runs,
     when the spare already taken for a node's next replacement is in
-    (``ready``: a task put off for it, or a test's repair), and when each
-    shelved unit with a preventive task is due to fail (``ends``)."""
+    (``ready``: a task put off for it, or a test's repair), when each
+    shelved unit with a preventive task is due to fail (``ends``), the units
+    whose inspection has found them due and whose replacement was put off
+    (``looked``), and those in a test by a repair crew whose spare will not
+    be in by the end of it, with when it is and how long the repair takes
+    (``testing``)."""
 
     stocks: Dict[Hashable, _Stock]
     of: Dict[Hashable, Tuple[_Stock, bool]]
     ready: Dict[Hashable, float]
     ends: Dict[Hashable, float]
+    looked: Set[Hashable]
+    testing: Dict[Hashable, Tuple[float, float]]
 
 
 def start(shelves: Optional[Shelves]) -> Optional[Running]:
@@ -541,6 +550,8 @@ def start(shelves: Optional[Shelves]) -> Optional[Running]:
             for node, name in shelves.of.items()
         },
         {},
+        {},
+        set(),
         {},
     )
 
@@ -558,7 +569,7 @@ def inner(running: Optional[Running], node) -> Optional[Running]:
     }
     if not of:
         return None
-    return Running(running.stocks, of, {}, {})
+    return Running(running.stocks, of, {}, {}, set(), {})
 
 
 class Record(NamedTuple):

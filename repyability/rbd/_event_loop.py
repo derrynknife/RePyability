@@ -2613,9 +2613,18 @@ def _crew_follow_up(
         return next_event
     if next_event.preventive and not event.preventive:
         return next_event  # replaced at an upgrade, with no crew
-    if next_event.status:
+    shelf = rbd._run_state._shelf
+    testing = shelf is not None and node in shelf.testing
+    if testing and next_event.time <= event.time:
+        # Tested in no time, by no crew.
+        return _test_over(rbd, next_event, source)
+    if next_event.status or testing:
         due = max(event.time, ready)
-        if source is not None and node in rbd._delays and not event.preventive:
+        if (
+            source is not None
+            and node in rbd._delays
+            and not (event.preventive or testing)
+        ):
             due += source.delay()
         if due > event.time:
             if due < rbd._run_state.t_simulation:
@@ -2634,6 +2643,28 @@ def _crew_follow_up(
                 _crew_started(rbd, started)
         return ends
     return next_event
+
+
+def _test_over(rbd, event: Event, source) -> Optional[Event]:
+    """The test of a failed unit whose spare was not to be in by the end of
+    it is over at ``event`` (see ``_shelves``): its repair, by the crew that
+    tested it if the spare has come by now; otherwise the crew leaves, and
+    the repair asks for one once the spare is in."""
+    run, node, t = rbd._run_state, event.component, event.time
+    ready, repair = run._shelf.testing.pop(node)
+    if node in run._crews.holding:
+        if ready <= t:
+            return Event(t + repair, node, True)
+        started = run._crews.release(node, t)
+        if started is not None:
+            _crew_started(rbd, started)
+    return _crew_follow_up(
+        rbd,
+        Event(t, node, False),
+        Event(max(t, ready) + repair, node, True),
+        source,
+        ready,
+    )
 
 
 def _asks_for_crew(rbd, event: Event) -> None:
@@ -2834,13 +2865,21 @@ def _task_replaces(rbd, node, source) -> bool:
     return bool(source.task_replaces)
 
 
-def _put_off(rbd, event: Event, shelf, t_simulation: float):
+def _on_condition(rbd, node) -> bool:
+    """Whether ``node``'s task is a replacement on condition."""
+    schedule = rbd._preventive.get(node)
+    return schedule is not None and schedule.policy == "condition"
+
+
+def _put_off(rbd, event: Event, shelf, t_simulation: float, source):
     """A task that replaces ``event``'s unit falls due at ``event.time``
     (see ``_shelves``): False if its spare is in (the task goes ahead);
     otherwise the event that now comes next, the unit running on as it
     is, or None if it falls past the end: its failure, if that comes
     before the spare (which it then takes), or the task once the spare
-    is in."""
+    is in. A unit replaced on condition is not inspected again while it
+    waits; by its measured level, its failure is drawn from the level
+    found."""
     node, t = event.component, event.time
     ready = shelf.ready.pop(node, None)
     if ready is None:
@@ -2852,7 +2891,15 @@ def _put_off(rbd, event: Event, shelf, t_simulation: float):
     if crews is not None and not event.status:
         # One that takes time is a crew's, done on shift (see _renewal).
         ready = crews.on_from(ready)
-    failure = shelf.ends.get(node, math.inf)
+    schedule = rbd._preventive.get(node)
+    if schedule is None or not _on_condition(rbd, node):
+        failure = shelf.ends.get(node, math.inf)
+    elif schedule.level is None:
+        failure, _ = rbd._run_state._in_service[node]
+    else:
+        process = rbd.components[node].reliability
+        _, level = rbd._run_state._levels[node]
+        failure = t + failure_from(process, level, _level_uniform(source))
     if failure < ready:
         later = Event(failure, node, False)
     else:
@@ -2936,7 +2983,24 @@ def _own_sources(rbd, states: Optional[dict] = None) -> dict:
     return sources
 
 
-def _stop(rbd, group, t: float, trigger=None) -> List[Event]:
+def _spare_for(rbd, member, t: float, source) -> bool:
+    """Whether ``member`` can be renewed early at ``t``: it draws on no
+    shelf (see ``_shelves``), or its spare is in, which it then takes."""
+    shelf = rbd._run_state._shelf
+    if (
+        shelf is None
+        or member not in shelf.of
+        or not _task_replaces(rbd, member, source)
+    ):
+        return True
+    stock, _ = shelf.of[member]
+    if not stock.on_hand(t):
+        return False
+    shelf.ready[member] = stock.take(t)
+    return True
+
+
+def _stop(rbd, group, t: float, sources: dict, trigger=None) -> List[Event]:
     """A stop of maintenance ``group`` at ``t``, opened by ``trigger``
     (a member taken down for a failure or its scheduled replacement) or
     by the system going down: each other member that is working, and at
@@ -2947,7 +3011,8 @@ def _stop(rbd, group, t: float, trigger=None) -> List[Event]:
     calendar policy is one like any other (#349): renewed now, it is
     charged the calendar's price for a planned replacement at ``t``
     (see ``_CalendarCharge``), and its new unit's next planned
-    replacement counts from ``t``. Returns the renewals to queue."""
+    replacement counts from ``t``. A member whose spare is not in is left as
+    it is (``_spare_for``). Returns the renewals to queue."""
     out: List[Event] = []
     for member in rbd._maintenance[group].members:
         if (
@@ -2970,7 +3035,9 @@ def _stop(rbd, group, t: float, trigger=None) -> List[Event]:
             continue
         pending = rbd._run_state._pending_event.get(member)
         if pending is not None and pending.time <= t:
-            continue  # due now, as part of this stop
+            continue  # due now, as part of this stop, or put off
+        if not _spare_for(rbd, member, t, sources[member]):
+            continue
         rbd._run_state._pending_event.pop(member, None)
         if pending is not None and pending.time < rbd._run_state.t_simulation:
             rbd._run_state._cancelled[id(pending)] = pending
@@ -2985,15 +3052,18 @@ def _stop(rbd, group, t: float, trigger=None) -> List[Event]:
     return out
 
 
-def _outage_renewals(rbd, rules: tuple, t: float) -> List[Event]:
+def _outage_renewals(
+    rbd, rules: tuple, t: float, sources: dict
+) -> List[Event]:
     """At the start of a shutdown at ``t``, the components of ``rules``
     (each with its age) renewed opportunistically: each that is working
     and at least that old (the time since it was put in), renewed now as
     its age replacement would renew it, at its cost and in its time; the
     failure or replacement it had ahead of it is cancelled, as at a stop
     of a maintenance group (``_stop``). One whose own failure or
-    replacement is due at ``t``, or that is being renewed, keeps it.
-    Returns the renewals to queue."""
+    replacement is due at ``t``, or that is being renewed, keeps it, and one
+    whose spare is not in is left as it is (``_spare_for``). Returns the
+    renewals to queue."""
     run = rbd._run_state
     out: List[Event] = []
     for member, age in rules:
@@ -3006,7 +3076,9 @@ def _outage_renewals(rbd, rules: tuple, t: float) -> List[Event]:
             continue
         pending = run._pending_event.get(member)
         if pending is not None and pending.time <= t:
-            continue  # due now
+            continue  # due now, or put off for its spare
+        if not _spare_for(rbd, member, t, sources[member]):
+            continue
         run._pending_event.pop(member, None)
         if pending is not None and pending.time < run.t_simulation:
             run._cancelled[id(pending)] = pending
@@ -3068,22 +3140,22 @@ def _replaced_at(
     return dues[above[0]] if above.size else math.inf
 
 
-def _task_tally(rbd, node) -> int:
+def _task_tally(rbd, node, looked: bool) -> int:
     """What a planned task of ``node`` counts as (``_events.TALLY_*``): on
-    condition, the inspection that found it due too."""
-    schedule = rbd._preventive.get(node)
-    if schedule is not None and schedule.policy == "condition":
+    condition, the inspection that found it due too, unless that was counted
+    as the task was put off (``looked``)."""
+    if _on_condition(rbd, node) and not looked:
         return TALLY_PREVENTIVE | TALLY_TEST
     return TALLY_PREVENTIVE
 
 
-def _no_change_tally(rbd, event: Event) -> int:
+def _no_change_tally(rbd, event: Event, looked: bool) -> int:
     """What an event that leaves its component's state as it is counts
     as (``_events.TALLY_*``): a task in zero time of a working unit, or a
     test that finds it working, misses its failure or finds it (and its
     repair starts, a corrective action)."""
     if event.preventive:
-        return _task_tally(rbd, event.component)
+        return _task_tally(rbd, event.component, looked)
     if not event.status and not event.missed:
         return TALLY_TEST | TALLY_CORRECTIVE
     return TALLY_TEST
@@ -3118,13 +3190,13 @@ def _end_ages(rbd, index, status, new_at, sources, t_end: float) -> list:
     return out
 
 
-def _change_tally(rbd, event: Event, apart: bool) -> int:
+def _change_tally(rbd, event: Event, apart: bool, looked: bool) -> int:
     """What a change down counts as (``_events.TALLY_*``): a task's
     outage, a test off line, or a failure, a corrective action at once
     unless that is counted ``apart`` (a hidden failure's, at the test that
     finds it; a standby group's, at each unit's failure)."""
     if event.preventive:
-        return _task_tally(rbd, event.component)
+        return _task_tally(rbd, event.component, looked)
     if event.inspection:
         return TALLY_TEST
     return TALLY_FAILURE if apart else TALLY_FAILURE | TALLY_CORRECTIVE
@@ -3155,6 +3227,7 @@ def _condition_next(
             process, level, due - known, _level_uniform(source)
         )
         if level >= schedule.level:
+            rbd._run_state._levels[node] = (due, level)
             return Event(due, node, schedule.duration is None, True)
         rbd._run_state._levels[node] = (due, level)
         left = failure_from(process, level, _level_uniform(source))
@@ -3238,6 +3311,11 @@ def _inspected_follow_up(
             # Its repair waits for the spare it took (see _shelves).
             ready = shelf.ready.pop(node, start)
             if ready > start:
+                crews = rbd._run_state._crews
+                if crews is not None and node in crews.served:
+                    # The crew that tests it does not wait there for it.
+                    shelf.testing[node] = (ready, repair)
+                    return Event(start, node, False, inspection=True)
                 start = ready
         return Event(start + repair, node, status)
     rbd._run_state._pending_failure[node] = failure + duration
@@ -3394,7 +3472,7 @@ def next_event(rbd, method, sources: Optional[dict]):
                 event.preventive and event.status and was
             ):
                 for renewal in _stop(
-                    rbd, rbd._member_group[node], event.time, node
+                    rbd, rbd._member_group[node], event.time, sources, node
                 ):
                     rbd._run_state._event_queue.put(renewal)
         # Only a change against the system's state can change it (the
@@ -3406,7 +3484,7 @@ def next_event(rbd, method, sources: Optional[dict]):
             if rbd._run_state.system_state and not new_system_state:
                 for name, spec in rbd._maintenance.items():
                     if spec.system_down:
-                        for renewal in _stop(rbd, name, event.time):
+                        for renewal in _stop(rbd, name, event.time, sources):
                             rbd._run_state._event_queue.put(renewal)
         if sound is not None and event.status != was:
             sound.change(
@@ -3888,7 +3966,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
         """Open a stop of maintenance ``group`` (see ``_stop``): queue
         its early renewals, and return its set-up cost, charged once
         per stop, if a member opened it or it renews any."""
-        renewals = _stop(rbd, group, t, trigger)
+        renewals = _stop(rbd, group, t, sources, trigger)
         for renewal in renewals:
             push(heap, entry(renewal))
         if (trigger is None and not renewals) or stopped.get(group) == t:
@@ -3984,7 +4062,9 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                     if moved is not None:
                         push(heap, entry(moved))
                 if node.opportunistic:
-                    renewals = _outage_renewals(rbd, node.opportunistic, t)
+                    renewals = _outage_renewals(
+                        rbd, node.opportunistic, t, sources
+                    )
                     assert outage_jobs is not None  # it has rules
                     outage_jobs[node.place(t)] += len(renewals)
                     for renewal in renewals:
@@ -4048,8 +4128,16 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
         ):
             # A task that replaces the unit takes a spare; with the shelf
             # empty it is put off until one is in (see _shelves).
-            put_off = _put_off(rbd, event, shelf, t_simulation)
+            put_off = _put_off(rbd, event, shelf, t_simulation, sources[node])
             if put_off is not False:
+                if _on_condition(rbd, node):
+                    # The inspection that found it due is over.
+                    shelf.looked.add(node)
+                    rep_cost += pay(node, 3, inspection_charges.get(node))
+                    if history:
+                        counted_of[index[node]].append(
+                            (event.time, TALLY_TEST)
+                        )
                 if put_off is not None:
                     push(heap, entry(put_off))
                 if ccf_members and node in ccf_members:
@@ -4057,6 +4145,18 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                 if paused_pending and node in paused_pending:
                     paused_pending[node] = put_off
                 continue
+        looked = False
+        if shelf_of is not None:
+            if node in shelf.testing:
+                # A crew has tested a unit whose spare is not in.
+                after = _test_over(rbd, event, sources[node])
+                if after is not None and after.time < t_simulation:
+                    push(heap, entry(after))
+                if ccf_members and node in ccf_members:
+                    ccf_pending[node] = after
+                continue
+            looked = node in shelf.looked
+            shelf.looked.discard(node)
         if (event.preventive or event.inspection) and (
             event.status == status[node]
         ):
@@ -4065,7 +4165,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             # test that finds a hidden failure, whose repair starts now.
             if history:
                 counted_of[index[node]].append(
-                    (event.time, _no_change_tally(rbd, event))
+                    (event.time, _no_change_tally(rbd, event, looked))
                 )
             if event.preventive:
                 if history:
@@ -4077,7 +4177,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                 elif sources[node].task_replaces:
                     replaced[index[node]] += 1
                 rep_cost += pay(node, 2, preventive_charges.get(node))
-                if node not in inspected:
+                if node not in inspected and not looked:
                     # Replaced on condition: at an inspection, charged
                     # too (a tested unit's replacement at its upgrade is
                     # no test).
@@ -4147,7 +4247,12 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                 push(heap, entry(failure))
         if history and not event.status:
             counted_of[c].append(
-                (t, _change_tally(rbd, event, grouped or node in inspected))
+                (
+                    t,
+                    _change_tally(
+                        rbd, event, grouped or node in inspected, looked
+                    ),
+                )
             )
             if event.inspection and node in inspected:
                 off_at[c] = t  # a working unit off line for its test
@@ -4174,7 +4279,8 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             elif sources[node].task_replaces:
                 replaced[c] += 1
             rep_cost += pay(node, 2, preventive_charges.get(node))
-            rep_cost += pay(node, 3, inspection_charges.get(node))
+            if not looked:
+                rep_cost += pay(node, 3, inspection_charges.get(node))
             if node in member_group and not renewing_early:
                 rep_cost += stop(member_group[node], t, node)
         elif event.inspection:

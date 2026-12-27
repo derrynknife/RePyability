@@ -31,6 +31,12 @@ release between minors that only adds (0.19.1).
   part: no stock at a point's spend or less is more available. With several
   bases it is the product of their availabilities that is the best, not the
   fleet's mean.
+- **A shelf of spares with more kinds of maintenance.** A component's
+  `"spares"`, and `spares_stock(method="simulate")`, take replacement on
+  condition, maintenance groups, a shutdown's early renewals, and tested units
+  with repair crews, which were refused. A unit found due waits for its spare
+  running; a stop renews early only the units whose spares are on the shelf; and
+  a crew leaves a failure that its test has found while the spare is on its way.
 - **The first spares for a base that is never up.** Where a base waits for two
   parts in every system it has, no one part's spares bring one back, and the
   front by availability ended with an error. It now takes a step of several
