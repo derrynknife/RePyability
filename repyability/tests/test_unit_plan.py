@@ -23,6 +23,7 @@ from repyability.maintenance import (
 from repyability.rbd import modular
 from repyability.tests.test_catalogue import built
 from repyability.tests.test_simulation_engines import identical, needs_numba
+from repyability.utils.own_models import owned
 
 #: The keys whose value at its default a plan leaves out of its spec.
 _DEFAULTS = {"duration": "instant"}
@@ -80,7 +81,7 @@ def test_every_catalogue_spec_reads_into_a_plan_and_back(monkeypatch):
     assert len(specs) > 50
     for where, spec in specs:
         plan = UnitPlan.from_spec(spec)
-        assert plan.spec() == canonical(spec), where
+        assert plan.spec() == owned(canonical(spec)), where
         assert UnitPlan.from_spec(plan.spec()) == plan, where
 
 
@@ -152,7 +153,7 @@ def pump_plan(spec: dict) -> UnitPlan:
 def test_the_pump_of_the_use_case():
     spec = pump_spec()
     plan = pump_plan(spec)
-    assert plan.spec() == canonical(spec)
+    assert plan.spec() == owned(canonical(spec))
     assert UnitPlan.from_spec(spec) == plan
     assert plan.task("preventive").basis == "operating"
     assert plan.task("inspection") is None
