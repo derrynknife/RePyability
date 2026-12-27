@@ -52,6 +52,10 @@ release between minors that only adds (0.19.1).
   `failure_frequency` do the same.
 - A life of shape under 1 replaced at an age no longer gives two numpy warnings
   from inside the package. Its values were right.
+- `run_to_failure`, `scheduled_replacement`, `failure_finding`,
+  `failure_finding_window` and `optimal_failure_finding_interval`, given the
+  model of a life in place of a part, raised an `AttributeError` about the
+  package's own names. They now say to give `NonRepairable(model)`.
 - **Large diagrams refused as too meshed that are not.** The vertices of what
   the reduction leaves are decided in the cheapest of a few orders, and none of
   them kept to one branch before starting the next. A fourth now does, back
