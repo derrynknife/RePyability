@@ -1489,7 +1489,13 @@ class SafetyFunction:
         mode : {"low_demand", "high_demand", "continuous"}
             The demand mode. In low demand the level is read from the
             PFDavg; in high demand and continuous mode from the PFH
-            (every dangerous failure of the function, ``pfh()``).
+            (every dangerous failure of the function, ``pfh()``). IEC
+            61508-6's formulas leave out the failures that a detected
+            failure completes, as they take it to be answered by bringing
+            the equipment to a safe state. Where yours is, build the
+            function with ``detected_trips=True``, or its level can come
+            out one too low: see [detected failures that
+            trip](../guide/safety-functions.md#detected-failures-that-trip).
         hours_per_unit : float, optional
             How many hours one unit of the channels' time is, for the
             PFH's bands, which are per hour. By default 1: rates per
