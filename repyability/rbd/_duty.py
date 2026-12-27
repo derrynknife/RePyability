@@ -281,10 +281,8 @@ class PlannedLife(ClockLife):
     def back_by(self, t: float, x: float) -> float:
         """The time from which the plan has run ``x`` of operating time
         by ``t``: ``D⁻¹(D(t) - x)``, the first such (0 for ``x`` at least
-        ``D(t)``); ``t`` itself for none, though ``D`` stands still then
-        and got there before."""
-        if x == 0.0:
-            return t
+        ``D(t)``). Where ``D`` stands still that is as it stops: a time to
+        count operating time from, and no other."""
         return self.inverse(float(self.operating(t)) - x)
 
     def sf(self, x):

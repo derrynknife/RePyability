@@ -272,10 +272,11 @@ class _StreamedComponent:
             return self._test.draw()
         return float(np.random.random())
 
-    def life_drawn(self, x: float = 0.0) -> None:
+    def life_drawn(self, x: float = 0.0, time: float = 0.0) -> None:
         """The unit's life has been drawn (given its age, at a start from a
         state; ``x`` its operating time from its last repair to the failure
-        drawn): its next draw is its repair."""
+        drawn, and ``time`` its time in service on the diagram's clock): its
+        next draw is its repair."""
         self._fails_next = False
 
     def next_event(self):
@@ -508,7 +509,7 @@ class _ImperfectComponent(_StreamedComponent):
             self._state = self._new
         self._state = process.advance(self._state, x)
 
-    def life_drawn(self, x: float = 0.0) -> None:
+    def life_drawn(self, x: float = 0.0, time: float = 0.0) -> None:
         # Its repair after the failure drawn takes its virtual age on by
         # the operating time since its last repair (#269).
         super().life_drawn(x)
@@ -582,10 +583,11 @@ class _ImperfectComponent(_StreamedComponent):
         process: Any = self._process
         return float(process.advance(self._state, [x], failed=False).age[0])
 
-    def renewed_before(self, t: float) -> float:
-        """When a unit as old as its operating time since it was renewed
-        or last maintained (``operated``) at ``t`` was renewed, which age
-        replacement counts from."""
+    def renewed_before(self, t: float, operating: bool) -> float:
+        """When a unit as old as its time in service since it was renewed
+        or last maintained (``operated``) at ``t`` was renewed, which a task
+        at an age counts from: a task on the diagram's clock, or, on a duty
+        plan that changes, one counted in ``operating`` time."""
         return t - self.operated
 
     def _life(self) -> float:
@@ -641,14 +643,33 @@ class _ScheduledComponent(_ImperfectComponent):
     ``FAILURE`` stream (numpy's global RNG without streams). With
     ``lives``, that stream holds its lives in operating time, on a duty
     plan that changes over time (``_duty.lives_streamed``): each is run
-    on through the plan from ``now``."""
+    on through the plan from ``now``. ``served`` is its time in service on
+    the diagram's clock since it was renewed or last maintained, which on
+    such a plan ``operated`` does not say (the plan may have stood still)."""
 
-    __slots__ = ("now", "_lives")
+    __slots__ = ("now", "_lives", "served", "_time")
 
     def __init__(self, *args, lives: bool = False, **kwargs):
         super().__init__(*args, **kwargs)
         self.now = 0.0
         self._lives = lives
+        self.served = self._time = 0.0
+
+    def reset(self):
+        super().reset()
+        self.served = 0.0
+
+    def maintained(self, t: float) -> None:
+        super().maintained(t)
+        self.served = 0.0
+
+    def life_drawn(self, x: float = 0.0, time: float = 0.0) -> None:
+        super().life_drawn(x)
+        self._time = time
+
+    def struck(self, t: float) -> None:
+        super().struck(t)
+        self._time = self._x0 + (t - self.life_from)
 
     def _life(self) -> float:
         if self._lives:
@@ -673,17 +694,20 @@ class _ScheduledComponent(_ImperfectComponent):
     def _operated(self, t0: float, t1: float) -> float:
         return self._unit.reliability.operated_between(t0, t1)
 
-    def renewed_before(self, t: float) -> float:
-        back_by = getattr(self._unit.reliability, "back_by", None)
-        if back_by is None:
-            return t - self.operated
-        return back_by(t, self.operated)
+    def renewed_before(self, t: float, operating: bool) -> float:
+        if operating:
+            return self._unit.reliability.back_by(t, self.operated)
+        return t - self.served
 
     def next_event(self):
+        if not self._fails_next:
+            # (Failed: renewed by its repair, or as old as it was.)
+            self.served = 0.0 if self.replacing else self.served + self._time
         x, repaired = super().next_event()
         if not repaired:
-            # The life drawn from ``now``, in the operating time its
-            # virtual age counts.
+            # The life drawn from ``now``, on the diagram's clock and in the
+            # operating time its virtual age counts.
+            self._time = x
             self._x = self._unit.reliability.operated_for(self.now, x)
         return x, repaired
 
@@ -2318,7 +2342,7 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
         life = _overrides.life_left(
             node, component, start, source.start_uniform()
         )
-        source.life_drawn(start.age + life)
+        source.life_drawn(start.age + life, start.age + life)
         if schedule is None:
             return True, Event(life, node, False)
         return True, _renewal(
@@ -2384,7 +2408,7 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
     # Its operating time to the failure drawn, which its virtual age
     # counts (on a duty plan that changes, not the time itself).
     drawn = life if timed is None else timed.operated_for(0.0, life)
-    source.life_drawn(start.age + drawn)
+    source.life_drawn(start.age + drawn, start.age + life)
     if isinstance(source, _ImperfectComponent):
         # Its life counted from 0, after its age (see struck).
         source.life_from, source._x0 = 0.0, start.age
@@ -2722,6 +2746,14 @@ def _renewal(
             rbd._run_state._in_service[node] = (failure, math.inf)
             return _condition_next(rbd, node, t, schedule, source)
         renewed = t if start is None else start
+        if (
+            start is None
+            and schedule.older_than is not None
+            and node in rbd._imperfect
+        ):
+            # At a shutdown, by its age since it was put in as new, which
+            # its repairs do not start again.
+            renewed = source.renewed_before(t, schedule.age_clock is not None)
         if restoring:
             # At virtual age v at the start of its sojourn, the unit is as
             # one renewed v before (it ages as such until its next action;
@@ -2738,13 +2770,16 @@ def _renewal(
             _replaced_at(rbd, node, renewed, failure, schedule, after),
         )
         return _condition_next(rbd, node, after, schedule, source)
+    by_clock = start
     if start is None:
         # Back from an imperfect repair, the unit is as old as its
         # operating time since it was renewed or last maintained, which
-        # age replacement counts.
-        start = (
-            source.renewed_before(t) if _keeps_virtual_age(rbd, node) else t
-        )
+        # age replacement counts, in the time its task is counted in; and a
+        # shutdown that renews it early, on the diagram's clock.
+        start = by_clock = t
+        if _keeps_virtual_age(rbd, node):
+            start = source.renewed_before(t, schedule.clock is not None)
+            by_clock = source.renewed_before(t, False)
     if schedule.policy == "calendar":
         # On the calendar policy's thresholds, from when the unit was put
         # in; charged its opportunity's price when it falls.
@@ -2775,7 +2810,7 @@ def _renewal(
     if node in rbd._early_members or node in rbd._outage_members:
         # Kept, should a stop of its group, or a shutdown, renew it early
         # (see _stop and _outage_renewals).
-        rbd._run_state._renewed_at[node] = start
+        rbd._run_state._renewed_at[node] = (start, by_clock)
         rbd._run_state._pending_event[node] = event
     return event
 
@@ -2914,7 +2949,7 @@ def _stop(rbd, group, t: float, trigger=None) -> List[Event]:
         ):
             continue
         schedule = rbd._preventive[member]
-        renewed = rbd._run_state._renewed_at[member]
+        renewed, _ = rbd._run_state._renewed_at[member]
         age = (
             t - renewed
             if schedule.clock is None
@@ -2956,7 +2991,7 @@ def _outage_renewals(rbd, rules: tuple, t: float) -> List[Event]:
             member not in run._renewed_at
             or member in run._renewing
             or not run.component_status[member]
-            or not _old_enough(t - run._renewed_at[member], age)
+            or not _old_enough(t - run._renewed_at[member][1], age)
         ):
             continue
         pending = run._pending_event.get(member)
