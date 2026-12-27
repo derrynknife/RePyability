@@ -76,6 +76,9 @@ MOST_CYCLES = 3_000
 #: ``_ENDED`` has ended; and one that fails in a cycle with a chance below
 #: ``_NEVER`` cannot be told from one that never does.
 _SETTLED, _ENDED, _NEVER = 1e-10, 1e-18, 1e-14
+#: How close a mean is summed over a cycle, where several factors fail the
+#: system: well within what two levels agree to.
+_SUMMED = 1e-6
 
 
 class Fine(NamedTuple):
@@ -284,6 +287,18 @@ class Component(NamedTuple):
             return -math.expm1(-self.own * since)
         gone = from_age(self.model, self.age - since, self.age)[1]
         return float(np.ravel(gone)[0])
+
+    def sound(self, x: np.ndarray) -> np.ndarray:
+        """Whether it is sure not to have failed by each time."""
+        state, (time, dead) = self.state, self.lives()
+        up = state is None or (state.alive and state.start_probability == 1.0)
+        if not up or dead or self.unseen():
+            return np.zeros(np.shape(x), dtype=bool)
+        first = self.first()
+        out = time.over(np.ravel(x)) == 0.0
+        if first is not None:
+            out &= first.over(np.ravel(x)) == 0.0
+        return out.reshape(np.shape(x))
 
     @property
     def takes(self) -> Any:
@@ -877,12 +892,12 @@ class Followed:
         for t, name in dates:
             if t <= before * WITHIN:
                 continue
-            while done < len(x) and x[done] * WITHIN < t:
-                out[done] = self._steady(self.over(row, x[done] - now))
-                done += 1
+            before_it = int(np.searchsorted(x * WITHIN, t))
+            out[done:before_it] = self._then(row, x[done:before_it] - now)
+            done = max(done, before_it)
             if done == len(x):
                 return out
-            row = self._steady(self._at(self.over(row, t - now), name))
+            row = self._steady(self._at(self._then(row, [t - now])[0], name))
             now, taken = max(t, now), taken + 1
             if row[: self.size] @ self.joint.mass <= _ENDED:
                 break
@@ -894,9 +909,15 @@ class Followed:
                     f"than the {MOST_DATES:,} that are followed one after "
                     "another"
                 )
-        for k in range(done, len(x)):
-            out[k] = self._steady(self.over(row, max(x[k] - now, 0.0)))
+        out[done:] = self._then(row, x[done:] - now)
         return out
+
+    def _then(self, row: np.ndarray, long) -> np.ndarray:
+        """``row`` after each of the times ``long``, with no date between."""
+        if not len(long):
+            return np.empty((0, len(row)))
+        out = self.over(np.tile(row, (len(long), 1)), np.asarray(long))
+        return np.array([self._steady(each) for each in out])
 
     def _dated(self, row: np.ndarray) -> bool:
         """Whether anything is still on dates."""
@@ -1072,7 +1093,7 @@ class Followed:
             if step is None:
                 now = row @ self._cycled(level)
             else:
-                now = self.over(row, step * 2.0**level)
+                now = self._then(row, [step * 2.0**level])[0]
             now = self._steady(now)
             share = self._per_cycle(row, now)
             each = self._rate(share, level)
@@ -1209,7 +1230,7 @@ def _standby_fits(rbd, node, members) -> None:
 def _schedule_fits(rbd, node, each, says: str) -> None:
     from repyability.rbd._first_failure import _refuse
 
-    policy = getattr(each, "policy", "age")
+    policy = getattr(each, "policy", "block")
     if policy not in ("age", "block"):
         what = {"condition": "on condition"}.get(policy, "by a policy")
         _refuse(
@@ -1461,7 +1482,22 @@ class Factors:
             left, failed = each.chances(x)
             gone = gone + lasts * failed
             lasts = lasts * left
-        return np.stack([lasts, gone])
+        # (No stages say that a guaranteed life has none failed in it.)
+        none = self._none_yet(np.asarray(x, dtype=float))
+        return np.stack(
+            [np.where(none, 1.0, lasts), np.where(none, 0.0, gone)]
+        )
+
+    def _none_yet(self, x: np.ndarray) -> np.ndarray:
+        """Whether no component can have failed by each time: each is up at
+        the start, in a life that is not over by then."""
+        none = np.ones(np.shape(x), dtype=bool)
+        for system in self.systems:
+            for each in system.components:
+                if not isinstance(each, Component) or system.causes:
+                    return np.zeros(np.shape(x), dtype=bool)
+                none &= each.sound(x)
+        return none if not self.alone else np.zeros(np.shape(x), dtype=bool)
 
     def off(self, x: np.ndarray, lasts: np.ndarray) -> np.ndarray:
         """How far off a small chance of no failure is known to be."""
@@ -1503,18 +1539,18 @@ class Factors:
             return self.chances(t)[0]
 
         if len(first) > 1:
-            total = _integrate(lasts, first)
+            total = _integrate(lasts, first, _SUMMED)
         for k in range(MOST_CYCLES):
             start = since + k * cycle
             left, gone = self.chances(np.array([start, start + cycle]))
-            own = _integrate(lasts, start + again)
+            own = _integrate(lasts, start + again, _SUMMED)
             if left[0] <= _ENDED:
                 return total
             lost = (gone[1] - gone[0]) if gone[1] < 0.5 else left[0] - left[1]
             share = lost / left[0]
             if share <= _NEVER:
                 return math.inf
-            settled = k > 1 and abs(share - rate) <= 1e-9 * share
+            settled = k > 1 and abs(share - rate) <= 1e-7 * share
             if settled or own <= 1e-9 * share * total:
                 return total + own / share
             total, rate = total + own, share
@@ -1555,3 +1591,18 @@ def require_sizes(rbd) -> None:
             Followed(system, LEVELS[1])
     except Unaffordable as error:
         _refuse(f"The first failure: {error}")
+
+
+def settled(rbd) -> bool:
+    """Whether the values cannot be refused once asked for: every chain is
+    exact, or there is none, and the dates repeat together."""
+    factors = Factors(rbd, {})
+    every = [each.dates for each in factors.alone]
+    every += [
+        each.dates()
+        for system in factors.systems
+        for each in system.components
+        if isinstance(each, Component)
+    ]
+    periods = [each.period for each in every if each is not None]
+    return not factors.runs and (not periods or _repeat(periods) < math.inf)

@@ -47,8 +47,11 @@ are taken as one (``_modules``). What fails the system alone is up until
 the first failure, and so is all that it needs, so neither ties anything
 (``_felt``).
 
-Everything else (scheduled maintenance, tests, a redundant unit that may be
-dead on arrival, a common-cause or standby group whose units are not
+Tests and planned replacements at an interval have a chain of their own, which
+is followed from one of their dates to the next (``_first_failure_dates``).
+
+Everything else (maintenance on condition or in groups, a redundant unit that
+may be dead on arrival, a common-cause or standby group whose units are not
 exponential, a coupled sub-system) is simulated on request:
 ``method="simulate"`` reads each history's first failure off
 ``simulate_timelines``.
@@ -952,9 +955,10 @@ def _runs_fit(rbd) -> None:
 def _require_exact(rbd) -> str:
     """Raise if the first failure's exact values do not cover the diagram;
     otherwise how it is worked out: ``AS_SERIES``, ``AS_CHAIN`` (the
-    Markov chain of exponential components) or ``AS_PHASES`` (chains
+    Markov chain of exponential components), ``AS_PHASES`` (chains
     of other lives and repairs, each as its own phases or followed over
-    time). A sub-system is drawn in (``_flat``)."""
+    time) or ``AS_DATES`` (chains from one date to the next, of tests and
+    planned work). A sub-system is drawn in (``_flat``)."""
     rbd = _flat(rbd)
     structure = rbd._decomposition()
     if isinstance(structure, GraphStructure):
@@ -1012,6 +1016,17 @@ _ROUTES = {
     "are followed closer and closer until two levels in a row agree to "
     "rtol (1e-3, by default, of each probability of failing or of not, "
     "the lesser), and refused when the values are asked for if none do.",
+    AS_DATES: "The chain of the components' states from one date to the "
+    "next: at each date a failure is found, or a unit is taken off line or "
+    "replaced, and between two of them every life and repair under way is "
+    "followed in a few stages. The system's failures end the chain, and "
+    "planned work that takes it down does not. Dates that repeat together "
+    "are followed by doubling their cycle. A component that fails the "
+    "system alone, and whose work takes no time, is taken by its own "
+    "survival from date to date. Lives and repairs that are not exponential "
+    "are followed closer and closer, until two levels in a row agree to "
+    "rtol (1e-3, by default, of each probability of failing or of not, the "
+    "lesser), and refused when the values are asked for if none do.",
 }
 
 
@@ -1026,6 +1041,13 @@ _MAY_REFUSE = {
     "and when a chance of lasting is so small that it comes of a few long "
     "lives, which they do not follow closely enough: method='simulate' "
     "estimates them, and first_failure_bounds brackets them.",
+    AS_DATES: "the values are refused (NotSettled, a NotImplementedError) "
+    "when no two levels agree to rtol within the states that they may take, "
+    "which grow with each level (a looser rtol takes them), as may be where "
+    "two redundant units are replaced at an age in work that takes time; "
+    "and when the dates never repeat together and there are too many of "
+    "them for the times asked: method='simulate' estimates them, and "
+    "first_failure_bounds brackets them.",
 }
 
 
@@ -1034,6 +1056,8 @@ def may_refuse(rbd) -> str:
     route's ``may_refuse``): "" for a series structure and a small
     chain."""
     way = _require_exact(rbd)
+    if way == AS_DATES and _first_failure_dates.settled(_flat(rbd)):
+        return ""
     if way == AS_CHAIN:
         flat = _flat(rbd)
         if _chain_states(flat, _rates(flat) or {}) <= MAX_DOUBLED:

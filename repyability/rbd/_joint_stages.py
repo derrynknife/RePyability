@@ -416,38 +416,43 @@ class Over:
 
     def __init__(self, generator: np.ndarray):
         self.generator = generator
-        fastest = float(np.abs(generator).sum(axis=1).max(initial=0.0))
+        # (But for the last column, the time that goes: no rate.)
+        fastest = float(np.abs(generator[:, :-1]).sum(axis=1).max(initial=0.0))
         self.span = _FEW / fastest if fastest else 1.0
         self.powers: List[np.ndarray] = []
 
-    def _first(self, rows: np.ndarray, long: float) -> np.ndarray:
-        """``rows`` after a time of at most a span."""
+    def _first(self, rows: np.ndarray, long) -> np.ndarray:
+        """``rows`` after a time of at most a span each."""
         out = term = rows
         for k in range(1, _TERMS + 1):
             term = (term @ self.generator) * (long / k)
             out = out + term
         return out
 
-    def __call__(self, rows: np.ndarray, long: float) -> np.ndarray:
-        """``rows`` of chances after so ``long``."""
-        if long <= 0.0:
-            return rows
-        spans = math.floor(long / self.span)
-        if spans >= 2**62:
+    def __call__(self, rows: np.ndarray, long) -> np.ndarray:
+        """``rows`` of chances after so ``long``, one length for them all or
+        each its own."""
+        long = np.broadcast_to(np.maximum(long, 0.0), len(rows))
+        spans = np.floor(long / self.span)
+        if spans.max(initial=0.0) >= 2.0**62:
             raise Unaffordable(
                 "Its fastest repair and the times asked for are too far apart"
             )
-        out = self._first(rows, max(long - spans * self.span, 0.0))
-        level = 0
-        while spans:
+        left = np.clip(long - spans * self.span, 0.0, self.span)
+        out = self._first(rows, left[:, None])
+        level, spans = 0, spans.astype(np.int64)
+        while spans.any():
             if level == len(self.powers):
                 self.powers.append(
                     self._first(np.eye(len(self.generator)), self.span)
                     if not level
                     else self.powers[-1] @ self.powers[-1]
                 )
-            if spans & 1:
+            odd = (spans & 1).astype(bool)
+            if odd.all():
                 out = out @ self.powers[level]
+            elif odd.any():
+                out[odd] = out[odd] @ self.powers[level]
             spans >>= 1
             level += 1
         return out
