@@ -512,6 +512,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                     "outcome_frequencies_uncertainty",
                 ),
             ),
+            (
+                "Of the expected consequence",
+                ("expected_consequence_uncertainty",),
+            ),
             ("Of the cost rate", ("expected_cost_rate_uncertainty",)),
             (
                 "Of the net present value",

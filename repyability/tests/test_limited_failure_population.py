@@ -356,6 +356,214 @@ def test_long_run_availability_with_absorbing_ends():
     assert abs(window.estimate - exact) < 4 * window.standard_error + 0.01
 
 
+# -- lives and repairs of infinite mean ---------------------------------------
+
+LL = surv.LogLogistic.from_params
+#: A life whose mean is infinite, though every unit fails (a shape below 1),
+#: and one at the edge (a shape of 1).
+HEAVY, EDGE = LL([1000.0, 0.9]), LL([1000.0, 1.0])
+#: A repair whose mean is infinite, and one of 10 h.
+ENDLESS, TEN = LL([10.0, 0.8]), E([0.1])
+#: The plain part beside them: up 1,000 Gamma(1.5) h, then 10 h down.
+PLAIN = {"reliability": W([1000.0, 2.0]), "repairability": TEN}
+UP = 1000.0 * math.gamma(1.5)
+AGE = {"policy": "age", "interval": 500.0}
+
+
+def beside(spec, series=True):
+    """The part of ``spec`` with the plain one, in series or in parallel."""
+    edges = (
+        [("s", "a"), ("a", "b"), ("b", "t")]
+        if series
+        else [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    )
+    return RepairableRBD(edges, {"a": spec, "b": PLAIN})
+
+
+@pytest.mark.parametrize("life", [HEAVY, EDGE])
+def test_a_life_of_infinite_mean_is_up_in_the_long_run(life):
+    unit = NonRepairable(life, TEN)
+    assert unit.mean_availability() == 1.0
+    assert unit.mean_unavailability() == 0.0
+    assert unit.failure_frequency() == 0.0
+    rbd = repairable(life, TEN)
+    assert rbd.mean_availability() == 1.0
+    assert rbd.mean_unavailability() == 0.0
+    assert rbd.system_failure_frequency() == 0.0
+    assert rbd.mean_up_time() == math.inf
+    assert rbd.mean_time_between_failures() == math.inf
+    # It comes near that over time, from below and ever more slowly: the
+    # share of the time it is down falls as its mean repair over its mean
+    # life by then, the integral of R to t, whose growth has no end.
+    windows = [1e4, 1e6, 1e8]
+    down = [1.0 - rbd.mission_availability(t) for t in windows[:2]]
+    lived = [
+        quad(
+            lambda x: float(np.ravel(life.sf(np.exp(x)))[0]) * np.exp(x),
+            -20.0,
+            math.log(t),
+            limit=400,
+        )[0]
+        for t in windows
+    ]
+    assert lived[0] < lived[1] < lived[2]
+    assert down[0] > down[1] > 0.0
+    assert down[1] < 2.0 * 10.0 / lived[1]
+
+
+@pytest.mark.parametrize("kind", ["plain", "cold", "warm", "tested"])
+def test_a_part_of_infinite_mean_leaves_the_others_values(kind):
+    # Up for all but a vanishing share of the time, it leaves the system to
+    # the plain part in series, and never lets it down in parallel.
+    spec = {"reliability": HEAVY, "repairability": TEN}
+    if kind == "tested":
+        spec["inspection"] = {"interval": 500.0}
+    elif kind != "plain":
+        spec["standby"] = {"units": 2, "dormancy_factor": 0.5}
+        if kind == "cold":
+            spec["standby"] = {"units": 2}
+    rbd = beside(spec)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        close = pytest.approx
+        assert rbd.node_availability()["a"] == close(1.0, rel=1e-13)
+        assert rbd.mean_availability() == close(UP / (UP + 10.0), rel=1e-12)
+        assert rbd.mean_unavailability() == close(
+            10.0 / (UP + 10.0), rel=1e-12
+        )
+        assert rbd.system_failure_frequency() == close(
+            1.0 / (UP + 10.0), rel=1e-12
+        )
+        assert rbd.mean_up_time() == close(UP, rel=1e-11)
+        assert rbd.mean_down_time() == close(10.0, rel=1e-11)
+        shares = rbd.barlow_proschan_importance()
+        assert shares == {"a": 0.0, "b": close(1.0, rel=1e-12)}
+        redundant = beside(spec, series=False)
+        assert redundant.mean_availability() == close(1.0, rel=1e-13)
+        assert redundant.mean_unavailability() == 0.0
+        assert redundant.mean_up_time() == math.inf
+
+
+def test_tests_of_a_part_of_infinite_mean_still_take_it_off_line():
+    # Tested for 5 h every 500 h, it is off line for a hundredth of the
+    # time, all of it planned: its failures are ever rarer.
+    rbd = repairable(HEAVY, TEN)
+    tested = RepairableRBD(
+        [("s", "c"), ("c", "t")],
+        {
+            "c": {
+                "reliability": HEAVY,
+                "repairability": TEN,
+                "inspection": {
+                    "interval": 500.0,
+                    "duration": surv.ExactEventTime.from_params([5.0]),
+                },
+            }
+        },
+    )
+    assert rbd.mean_unavailability() == 0.0
+    assert tested.mean_unavailability() == pytest.approx(0.01, rel=1e-12)
+    assert tested.node_action_rates()["c"].corrective == 0.0
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"preventive": AGE}, {"repair": "minimal"}]
+)
+def test_repairs_of_infinite_mean_leave_a_part_down(extra):
+    # Every repair ends, but they are, on average, without end beside its
+    # lives: down for all but a vanishing share of the time.
+    spec = {**PLAIN, "repairability": ENDLESS, **extra}
+    if "repair" in extra:
+        crow = surv.CrowAMSAA.from_params([1000.0, 2.0])
+        spec = {
+            "reliability": crow,
+            "repairability": ENDLESS,
+            "replace_after": 3,
+        }
+    rbd = beside(spec, series=False)
+    assert rbd.node_availability()["a"] == 0.0
+    assert rbd.mean_availability() == pytest.approx(UP / (UP + 10.0), 1e-12)
+    assert rbd.mean_unavailability() == pytest.approx(
+        10.0 / (UP + 10.0), 1e-12
+    )
+    assert rbd.system_failure_frequency() == pytest.approx(
+        1.0 / (UP + 10.0), 1e-12
+    )
+    assert beside(spec).mean_availability() == 0.0
+
+
+def test_replacements_of_infinite_mean_are_planned_downtime():
+    duration = {**AGE, "duration": ENDLESS}
+    kinds = beside(
+        {**PLAIN, "preventive": duration}, series=False
+    ).availability_kinds()
+    part = kinds.nodes["a"]
+    assert part.operational.availability == 0.0
+    assert part.inherent.availability > 0.9
+    # A replacement it never lives to takes none of its time.
+    fixed = surv.ExactEventTime.from_params([400.0])
+    rbd = repairable(fixed, TEN)
+    never = RepairableRBD(
+        [("s", "c"), ("c", "t")],
+        {
+            "c": {
+                "reliability": fixed,
+                "repairability": TEN,
+                "preventive": duration,
+            }
+        },
+    )
+    assert never.mean_availability() == pytest.approx(400.0 / 410.0, 1e-12)
+    assert never.mean_availability() == pytest.approx(
+        rbd.mean_availability(), 1e-12
+    )
+
+
+@pytest.mark.parametrize("kind", ["life", "replacement time"])
+def test_two_infinite_means_have_no_long_run(kind):
+    # Which of the two takes more of the time never settles (either can be
+    # made to, by the pace at which each tail falls): refused, not guessed.
+    spec = {"reliability": HEAVY, "repairability": ENDLESS}
+    if kind != "life":
+        spec["preventive"] = {**AGE, "duration": ENDLESS}
+    rbd = beside(spec)
+    said = f"'a': its mean {kind} and its mean repair time are both infinite"
+    for ask in (
+        rbd.mean_availability,
+        rbd.mean_unavailability,
+        rbd.system_failure_frequency,
+        rbd.node_availability,
+    ):
+        with pytest.raises(NotImplementedError, match=said):
+            ask()
+    routes = rbd.analysis_routes()
+    assert routes["mean_availability"].route == "refused"
+    assert "both infinite" in routes["mean_availability"].reason
+    # Over a window it has values as any other.
+    assert 0.0 < rbd.mission_availability(2_000.0) < 1.0
+    if kind == "life":
+        unit = NonRepairable(HEAVY, ENDLESS)
+        for ask in (
+            unit.mean_availability,
+            unit.mean_unavailability,
+            unit.failure_frequency,
+        ):
+            with pytest.raises(NotImplementedError, match="both infinite"):
+                ask()
+
+
+def test_a_standby_pair_of_two_infinite_means_has_no_long_run():
+    rbd = beside(
+        {
+            "reliability": HEAVY,
+            "repairability": ENDLESS,
+            "standby": {"units": 2},
+        }
+    )
+    with pytest.raises(NotImplementedError, match="both infinite"):
+        rbd.mean_availability()
+
+
 def test_repairable_draws_come_from_their_streams():
     # A limited-failure-population or zero-inflated lifetime (infinite for
     # a unit that never fails, 0 for one dead on arrival) comes from the

@@ -1312,6 +1312,23 @@ def test_an_offset_fit_whose_every_refit_fails_is_left_out():
         draw_models(bare, "fit", 5, np.random.default_rng(0), "c")
 
 
+@pytest.mark.parametrize("how", ["MSE", "MPS", "MOM", "MPP"])
+def test_a_fit_made_another_way_is_left_out_and_said(how):
+    # Fitted to data all the same: the band has none of its uncertainty.
+    x = np.linspace(30, 300, 30)
+    fitted, other = surv.Weibull.fit(x, how=how), surv.Weibull.fit(x)
+    given = surv.Weibull.from_params(fitted.params)
+    for spread in SPREADS.values():
+        drawn, caught = drawn_with_warnings(lambda: spread(fitted, other))
+        whole, none = drawn_with_warnings(lambda: spread(given, other))
+        np.testing.assert_allclose(drawn, whole, rtol=1e-12)
+        assert none == []
+        (said,) = [str(w.message) for w in caught]
+        assert "'a'" in said and f"fitted another way, {how!r}" in said
+        assert "Fit it by maximum likelihood (how='MLE')" in said
+        assert said.endswith("it makes the band drawn by default too narrow.")
+
+
 def test_a_fit_left_out_is_named_once_for_all_that_hold_it():
     held = without_its_covariance()
     other = surv.Weibull.fit(np.linspace(30, 300, 30))

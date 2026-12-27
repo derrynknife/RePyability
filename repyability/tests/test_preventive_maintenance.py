@@ -7,14 +7,16 @@ renewal-reward values, and against the closed forms of the issue.
 
 import dataclasses
 import math
+import warnings
 
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 from scipy.special import gamma as gamma_function
 from scipy.special import gammainc
 
-from repyability import NonRepairable, RepairableRBD
+from repyability import NodeState, NonRepairable, RepairableRBD
 from repyability.rbd import _long_run
 from repyability.rbd._events import Event
 
@@ -553,6 +555,126 @@ def test_invalid_preventive_specs_are_rejected(preventive, match):
                 "preventive": preventive,
             }
         )
+
+
+# -- replacements whose time has a heavy tail --------------------------------
+
+LL = surv.LogLogistic.from_params
+#: Times of a median of 10 h with a tail that is a power of the time: with no
+#: mean, with a mean and no variance, and (a LogNormal) with both, but a
+#: variance that is as good as none beside the longest it may take.
+HEAVY = [LL([10.0, 0.8]), LL([10.0, 1.05]), LL([10.0, 1.5]), L([2.0, 4.0])]
+
+
+def cdf(model, t: float) -> float:
+    return float(np.ravel(model.ff(max(t, 0.0)))[0])
+
+
+def up_at(duration, t: float) -> float:
+    """The chance that a unit that no failure reaches, replaced at 500 h of
+    age over ``duration``, is up at ``t`` (up to 1,500 h), by hand: before
+    its first replacement, or back from it and not yet, or once more back,
+    from the second."""
+    if t < 500.0:
+        return 1.0
+    up = cdf(duration, t - 500.0)
+    if t >= 1000.0:
+        # The two times' sum, over by t - 1000: by the first's quantiles.
+        left = t - 1000.0
+        both = quad(
+            lambda p: cdf(duration, left - float(duration.qf(p))),
+            0.0,
+            cdf(duration, left),
+            limit=500,
+            epsabs=1e-12,
+        )[0]
+        up += both - cdf(duration, left)
+    return up
+
+
+@pytest.mark.parametrize("duration", HEAVY)
+def test_a_replacement_time_with_a_heavy_tail_is_followed(duration):
+    # Few of its times are far longer than the rest, and its variance, where
+    # it has one, is theirs. Taken by that, its replacements were followed in
+    # steps of thousands of hours, or as if each took the mean exactly.
+    rbd = single(
+        {
+            "reliability": X(1e9),
+            "repairability": E([0.1]),
+            "preventive": {"interval": 500.0, "duration": duration},
+        }
+    )
+    times = [400.0, 501.0, 520.0, 700.0, 990.0, 1003.0, 1030.0, 1200.0, 1490.0]
+    expected = [up_at(duration, t) for t in times]
+    np.testing.assert_allclose(
+        rbd.point_availability(times), expected, rtol=0.0, atol=2e-7
+    )
+    pieces = [0.0, 500.0, 501.0, 510.0, 600.0, 1000.0]
+    whole = sum(
+        quad(lambda t: up_at(duration, t), a, b, limit=500, epsabs=1e-10)[0]
+        for a, b in zip(pieces, pieces[1:])
+    )
+    assert rbd.mission_availability(1000.0) == pytest.approx(
+        whole / 1000.0, abs=1e-8
+    )
+
+
+@pytest.mark.parametrize("duration", HEAVY)
+def test_down_at_the_start_for_work_with_a_heavy_tail(duration):
+    # Down for 40 h already, in a repair or a replacement: it is back as what
+    # is left of that is over, and its first replacement then comes 500 h on.
+    work = {"reliability": X(1e9), "repairability": duration}
+    in_repair = {"interval": 500.0, "duration": E([0.1])}
+    replaced = {"interval": 500.0, "duration": duration}
+    times = np.array([1.0, 20.0, 100.0, 300.0, 490.0])
+    gone = cdf(duration, 40.0)
+    back = [(cdf(duration, 40.0 + t) - gone) / (1.0 - gone) for t in times]
+    for preventive, maintenance in ((in_repair, False), (replaced, True)):
+        rbd = single({**work, "preventive": preventive})
+        state = NodeState(alive=False, down_for=40.0, maintenance=maintenance)
+        np.testing.assert_allclose(
+            rbd.point_availability(times, state={"c": state}),
+            back,
+            rtol=0.0,
+            atol=2e-7,
+        )
+
+
+@pytest.mark.parametrize("duration", HEAVY)
+def test_dead_on_arrival_until_a_heavy_tailed_repair_is_over(duration):
+    # Up to its replacement age a unit has none: it is then as one that is
+    # not replaced, which a grid of its own follows. After it, against the
+    # simulation.
+    work = {"reliability": W([1000, 2.0], f0=0.05), "repairability": duration}
+    preventive = {"interval": 500.0, "duration": duration}
+    rbd, plain = single({**work, "preventive": preventive}), single(work)
+    times = [1.0, 50.0, 200.0, 499.0]
+    np.testing.assert_allclose(
+        rbd.point_availability(times),
+        plain.point_availability(times),
+        rtol=0.0,
+        atol=1e-6,
+    )
+    result = rbd.availability(
+        1500.0, mc_samples=4000, seed=5, control_variate=False
+    )
+    simulated = result.mean_availability_interval()
+    exact = rbd.mission_availability(1500.0)
+    assert abs(simulated.estimate - exact) < 4 * simulated.standard_error
+
+
+def test_a_life_that_fails_at_once_and_a_replacement_age_warn_of_nothing():
+    # Its density has no end at 0, just after each replacement too.
+    rbd = single(
+        {
+            "reliability": W([1000.0, 0.9]),
+            "repairability": E([0.1]),
+            "preventive": {"interval": 500.0, "duration": E([0.1])},
+        }
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert 0.9 < rbd.mission_availability(2000.0) < 1.0
 
 
 def test_a_zero_cost_prices_nothing():

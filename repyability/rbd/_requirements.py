@@ -43,6 +43,7 @@ from repyability.rbd._model_utils import (
     failure_time_scale,
     is_fixed_probability,
     model_mean,
+    never_fails,
 )
 from repyability.rbd.load_sharing_node import LoadSharingModel
 from repyability.rbd.rbd import _close_name
@@ -263,6 +264,43 @@ def _require_times(rbd, node) -> None:
                     "availability()."
                 )
             )
+
+
+def _require_a_long_run(rbd, node) -> None:
+    """Raise if a component has no long-run values: its models are not of
+    times (see ``_require_times``), or two of the times it goes through in
+    turn (its life, its repair and its replacement at an age) have infinite
+    means, so that which of them takes more of the time never settles.
+    (Where only one has, the long run is all spent in that one; and one
+    that may never end is, in the end, for good: see
+    ``NonRepairable.mean_availability``.)"""
+    _require_times(rbd, node)
+    component = rbd.components[node]
+    schedule = rbd._preventive.get(node)
+    if (
+        not isinstance(component, NonRepairable)
+        or node in rbd._inspection
+        or (schedule is not None and schedule.policy != "age")
+    ):
+        return
+    repair = component.time_to_replace
+    if not math.isinf(model_mean(repair)):
+        return
+    if schedule is None:
+        what, other = "life", component.reliability
+        if never_fails(other) > 0.0 or never_fails(repair) > 0.0:
+            return
+    else:
+        what, other = "replacement time", schedule.duration
+    if other is not None and math.isinf(model_mean(other)):
+        raise NotImplementedError(
+            f"Component {node!r}: its mean {what} and its mean repair time "
+            "are both infinite (their tails are too heavy), so which of them "
+            "takes more of the time never settles, and it has no long-run "
+            "values: ask for those over a window (point_availability and "
+            "mission_availability), or give a repair model whose mean is "
+            "finite."
+        )
 
 
 def _shock_rate(rbd, node) -> float:

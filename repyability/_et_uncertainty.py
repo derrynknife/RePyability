@@ -440,3 +440,38 @@ def outcome_frequencies(tree, t, uncertainty, n_draws, seed, sampling):
         kind,
         "outcome",
     )
+
+
+def expected_consequence(tree, t, uncertainty, of, n_draws, seed, sampling):
+    """See ``EventTree.expected_consequence_uncertainty``."""
+    # (What it needs first, before anything is drawn.)
+    nominal = tree.expected_consequence(t, of=of)
+    each = outcome_frequencies(tree, t, uncertainty, n_draws, seed, sampling)
+    frequencies = each.frequencies
+    kind = next(iter(frequencies.values())).band
+    parts = {
+        outcome: frequencies[outcome].samples * cost
+        for outcome, cost in nominal.consequences.items()
+    }
+    total = np.sum(list(parts.values()), axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        shares = {outcome: part / total for outcome, part in parts.items()}
+
+    def spread(samples: np.ndarray, value: Any) -> UncertaintyResult:
+        return UncertaintyResult(
+            samples=samples, nominal=value, n_draws=len(samples), band=kind
+        )
+
+    return dataclasses.replace(
+        nominal,
+        total=spread(total, nominal.total),
+        contributions={
+            outcome: spread(part, nominal.contributions[outcome])
+            for outcome, part in parts.items()
+        },
+        shares={
+            outcome: spread(share, nominal.shares[outcome])
+            for outcome, share in shares.items()
+        },
+        frequencies=frequencies,
+    )

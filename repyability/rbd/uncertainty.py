@@ -534,6 +534,9 @@ def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
                 "was saved without it)"
             )
             instead = "Fit it to more data, or with a parameter fixed"
+        elif _fitted_another_way(model):
+            why = f" (it was fitted another way, {model.method!r})"
+            instead = "Fit it by maximum likelihood (how='MLE')"
         raise ValueError(
             f"{label}: 'fit' draws from the fitted model's parameter "
             "covariance (surpyval's covariance(), from a maximum-likelihood "
@@ -619,6 +622,18 @@ def _by_likelihood(model) -> bool:
     ``maximum``)."""
     maximum = getattr(fitted_object(model), "maximum", None)
     return maximum not in (None, "not applicable", "unknown")
+
+
+def _fitted_another_way(model) -> bool:
+    """Whether ``model`` is a distribution that surpyval fitted to data but
+    not by maximum likelihood (its ``method``): by least squares, spacings,
+    moments or a probability plot, which give no covariance."""
+    method = getattr(model, "method", None)
+    return (
+        _is_distribution(model)
+        and not _by_likelihood(model)
+        and method not in (None, "MLE", "given parameters")
+    )
 
 
 def _resampled(model) -> bool:
@@ -1371,16 +1386,17 @@ def left_out(
 ) -> Set[Hashable]:
     """The names of ``models`` whose model the uncertainty drawn when none
     is given leaves as it is, since ``"fit"`` cannot draw it (``is_fit``,
-    ``_refits_fail``). Of those that surpyval fitted by maximum likelihood
-    a warning each, naming all that hold the fit (by their ``label``): a
-    band without its uncertainty is too narrow."""
+    ``_refits_fail``). Of those that surpyval fitted to data, by maximum
+    likelihood or (a distribution) another way, a warning each, naming all
+    that hold the fit (by their ``label``): a band without its uncertainty is
+    too narrow."""
     holding: Dict[int, List[Hashable]] = {}
     for name, model in models.items():
         if not is_fit(model) or _refits_fail(model):
             holding.setdefault(id(fitted_object(model)), []).append(name)
     for names in holding.values():
         model = models[names[0]]
-        if not _by_likelihood(model):
+        if not (_by_likelihood(model) or _fitted_another_way(model)):
             continue
         draws = (
             _covariance_draws if _is_distribution(model) else _rebuilt_draws
