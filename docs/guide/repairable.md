@@ -765,9 +765,9 @@ duo.mean_time_to_first_failure()               # -> 650.0
 
 The last line is the textbook mean for a repaired pair, `(3 lam + mu) / (2 lam^2)`. Without repairs the same pair would last `1.5 / lam` = 150 hours on average.
 
-It is worked out without simulating in three cases, the first two exactly
+It is worked out without simulating in four cases, the first two exactly
 (`analysis_routes()["first_failure_sf"].solver` names the one a diagram
-takes: `"series"`, `"chain"` or `"phases"`):
+takes: `"series"`, `"chain"`, `"phases"` or `"dates"`):
 
 - **A series structure**: the product of each component's survival, from its state. Any life distributions work, and the repair times do not matter.
 - **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve. A chain of up to 512 states (nine units, with a crew each) takes any rates and any time; a larger one is followed step by step, and refuses a time too long for its fastest rate. A unit whose repair is `"instant"` is never seen down, but its failure is the system's first if the system is down at that instant: beside a unit under repair, say.
@@ -802,6 +802,32 @@ Each unit here has a Weibull life and a lognormal repair of its own (the trains'
 
 A part too large refuses. So do values that do not settle to `rtol`, saying how far they agree (a looser `rtol` takes them); lives of so wide a spread that they would take minutes to follow; and a chance of lasting so tiny that it comes of a few lives far longer than the rest. `analysis_routes()` says so in the route's `may_refuse`, as this depends on the times and `rtol` asked.
 
+- **Tests and planned replacements at an interval**, whatever the lives. Each date is known, and between two of them the system follows the same chain as above, so it is followed from date to date: on one a failure nobody saw is found, a unit goes off line, or a new one is put in. Tests may take time, miss failures and be staggered (`offset`), and replacements may go by age, by block dates or by a list of dates, and take time or none. Dates that repeat together are followed by doubling their cycle, so forty years of weekly tests take no longer than one.
+
+```python
+pump = {
+    "reliability": surv.Weibull.from_params([20000, 3]),
+    "repairability": surv.LogNormal.from_params([np.log(24), 0.7]),
+}
+eight_hours = surv.ExactEventTime.from_params([8.0])
+
+
+def pair(**work):
+    unit = {**pump, **work}
+    return RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": unit, "b": unit}
+    )
+
+
+pair().mean_time_to_first_failure()   # -> 5.218e+06   never replaced before they fail
+pair(preventive={"interval": 4000.0}).mean_time_to_first_failure()   # -> 4.094e+09   at 4,000 h, in no time
+pair(
+    preventive={"interval": 4000.0, "duration": eight_hours}
+).mean_time_to_first_failure()        # -> 1.231e+08   and with 8 h off line each time
+```
+
+Nearly every failure of the last pair is one pump failing in the 8 hours that the other is being replaced. A system that planned work takes down has *not* failed, and what fails while it is down for it is no failure of the system: both are the simulation's rules, and those of `first_failure_bounds`. Two such units take up to some seconds, and three sometimes; a larger part is mostly refused. So is a time just after one at which many units are due together at an age, where the levels do not agree closely enough (a looser `rtol` takes it).
+
 Common-cause groups and standby groups (load-sharing groups and blocks of identical units too) are in the chain when their units have exponential lives and repairs, exactly: a group's shared causes strike its members together, as the simulation's do, and a standby group's own chain of its units goes beside the rest, from every unit ready or, with `state="stationary"`, from its long-run state.
 
 ```python
@@ -819,11 +845,11 @@ tied = RepairableRBD(     # the exponential pair above, a tenth of its failures 
 tied.mean_time_to_first_failure()   # -> 441.4 (650 without the common cause)
 ```
 
-A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place for these, its components each as `(node, component)`, so it takes the same route as the system drawn flat, unless something couples it (repair crews that jobs wait for, in it or beside it; common-cause, maintenance or shutdown groups in it) or it is given a state. Anything else (scheduled maintenance and tests; a redundant part with units that may be dead on arrival; common-cause or standby groups of units that are not exponential; a coupled sub-system; a redundant part too large) refuses and says why. `method="simulate"` then estimates it from simulated histories (the share with no failure by `t`; the mean needs a `t_simulation` and is a lower bound if some runs do not fail by then). Pass `state` to start from the plant as it is now, as `point_availability` does; a unit that is down is in a repair.
+A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place for these, its components each as `(node, component)`, so it takes the same route as the system drawn flat, unless something couples it (repair crews that jobs wait for, in it or beside it; common-cause, maintenance or shutdown groups in it) or it is given a state. Anything else (replacement on condition, maintenance groups and shutdowns; a redundant part with units that may be dead on arrival and no dates; common-cause or standby groups of units that are not exponential; a coupled sub-system; a redundant part too large) refuses and says why. `method="simulate"` then estimates it from simulated histories (the share with no failure by `t`; the mean needs a `t_simulation` and is a lower bound if some runs do not fail by then). Pass `state` to start from the plant as it is now, as `point_availability` does; a unit that is down is in a repair.
 
 ### Bounds where the exact values refuse
 
-Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance, tests, groups of units that wear, and redundant parts too large for the exact values included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
+Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance on condition, groups of units that wear, and redundant parts too large for the exact values included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
 
 ```python
 part = {

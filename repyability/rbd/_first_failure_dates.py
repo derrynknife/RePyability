@@ -32,6 +32,7 @@ longer change (``Followed``).
 """
 
 import heapq
+import itertools
 import math
 from functools import cached_property, partial
 from typing import (
@@ -54,19 +55,22 @@ from repyability.rbd._exponentials import (
     Time,
     at_rate,
     begun,
+    in_phases,
     one_stage,
     stages,
     time_of,
 )
-from repyability.rbd._joint_stages import Act, Joint, Over, Part
+from repyability.rbd._joint_stages import Act, Joint, Over, Part, Work
 from repyability.rbd._mean_lifetime import _integrate
-from repyability.rbd._model_utils import from_age
-from repyability.rbd._phase_type import Unaffordable
+from repyability.rbd._model_utils import dead_apart, from_age
+from repyability.rbd._phase_type import Phases, Unaffordable, exact
 from repyability.rbd.ccf import Shocks
 from repyability.utils.vectors import ROUNDED, WITHIN
 
 #: The most dates followed one after another.
 MOST_DATES = 20_000
+#: How many of the first dates say how far apart they mostly are.
+_LOOKED = 50
 #: The most times the longest interval that the dates may take to repeat.
 _CYCLES = 1_000
 #: The most of these cycles that a mean is summed over, one after another.
@@ -203,8 +207,16 @@ class Asked(NamedTuple):
     least: float
     last: float
 
-    def life(self, time: Time, last: float = math.inf) -> Stages:
-        """One that nothing ends but itself, up to an age."""
+    def life(
+        self,
+        time: Time,
+        last: float = math.inf,
+        own: Optional[Phases] = None,
+    ) -> Stages:
+        """One that nothing ends but itself, up to an age; with phases of
+        its ``own``, if it has any."""
+        if own is not None:
+            return in_phases(own)
         tol, points, parts = self.level[:3]
         last = min(last, self.last)
         return stages(time, tol, self.least, points, parts, last)
@@ -217,14 +229,19 @@ class Asked(NamedTuple):
         tol = 10.0 * self.level.tol
         return stages(time, tol, self.least, points, parts, planned=planned)
 
-    def repair(self, time: Time) -> Stages:
+    def repair(self, time: Time, own: Optional[Phases] = None) -> Stages:
+        """A repair, or work of a length that varies."""
+        if own is not None:
+            return in_phases(own)
         tol, points, parts = self.level[:3]
         return stages(time, tol, self.least, points, parts, sharp=False)
 
-    def work(self, time: Time, long: Optional[float]) -> Stages:
+    def work(
+        self, time: Time, long: Optional[float], own: Optional[Phases]
+    ) -> Stages:
         """Planned work, that may always take as ``long``."""
         if long is None:
-            return self.repair(time)
+            return self.repair(time, own)
         tol, (points, parts) = self.level.tol, self.level.work
         return stages(time, tol, self.least, points, parts, sharp=False)
 
@@ -238,6 +255,12 @@ def fixed(model) -> Optional[float]:
     if distribution_name(model) not in ("ExactEventTime", "Exact"):
         return None
     return float(np.ravel(model.params)[0])
+
+
+def phases_of(model) -> Optional[Phases]:
+    """The phases of a time that has its own, as it begins, or None."""
+    live, _ = dead_apart(model)
+    return exact(live)
 
 
 class Component(NamedTuple):
@@ -258,6 +281,11 @@ class Component(NamedTuple):
         if self.own is not None:
             return at_rate(self.own), 0.0
         return begun(self.model)
+
+    @property
+    def own_phases(self) -> Optional[Phases]:
+        """A life's own phases, if it has any."""
+        return phases_of(self.model) if self.own is None else None
 
     @property
     def age(self) -> float:
@@ -421,11 +449,13 @@ class _Build:
             self.dated.append("first")
         if self.policy == "age":
             if up:
-                kinds.add("dated", self.asked.life(time, due), True)
+                life = self.asked.life(time, due, of.own_phases)
+                kinds.add("dated", life, True)
                 self.dated.append("dated")
             kinds.add("life", self.asked.dated(time, due), True)
         else:
-            kinds.add("life", self.asked.life(time, whole), True)
+            life = self.asked.life(time, whole, of.own_phases)
+            kinds.add("life", life, True)
         self.working = list(kinds.at)
 
     def _repairs(self) -> None:
@@ -434,7 +464,8 @@ class _Build:
         if not of.instant:
             time, self.at_once = begun(of.repair)
             if self.at_once < 1.0:
-                kinds.add("repair", self.asked.repair(time), False)
+                mends = self.asked.repair(time, phases_of(of.repair))
+                kinds.add("repair", mends, False)
         state = of.state
         if state is not None and not state.alive:
             if not state.maintenance and state.down_for > 0.0:
@@ -460,7 +491,7 @@ class _Build:
         if of.inspection is not None:
             going = None
             if self.long is None:
-                going = self.asked.repair(time)
+                going = self.asked.repair(time, phases_of(self.takes))
             for name in self.working:
                 kinds.add("in " + name, _frozen(kinds[name], going), False)
             self.test = going
@@ -469,7 +500,8 @@ class _Build:
         if self.long is not None:
             kinds.add("off", None, False)
         if self.long is None or self.policy == "age":
-            kinds.add("task", self.asked.work(time, self.long), False)
+            work = self.asked.work(time, self.long, phases_of(self.takes))
+            kinds.add("task", work, False)
         state = of.state
         if state is not None and not state.alive and state.maintenance:
             if self.long is None and state.down_for > 0.0:
@@ -709,10 +741,14 @@ class System(NamedTuple):
             if not isinstance(each, Component):
                 continue
             by_age = getattr(each.schedule, "policy", None) == "age"
-            random = each.takes is not None and each.long is None
-            if by_age or random or not each.lives()[0].rate:
+            times = [each.model] if each.own is None else []
+            times += [] if each.instant else [each.repair]
+            if each.takes is not None and each.long is None:
+                times.append(each.takes)
+            if by_age or any(phases_of(time) is None for time in times):
                 return False
-            if not each.instant and not begun(each.repair)[0].rate:
+            state = each.state
+            if state is not None and (state.age or state.down_for):
                 return False
         return True
 
@@ -722,9 +758,10 @@ class System(NamedTuple):
         out = 0.0
         for each in self.components:
             if isinstance(each, Component):
-                time = each.lives()[0]
-                first = each.first()
-                for one in (time, first):
+                lives = [each.first()]
+                if each.own_phases is None:
+                    lives.append(each.lives()[0])
+                for one in lives:
                     if one is None or one.rate or one.typical == math.inf:
                         continue
                     whole = one.typical
@@ -747,7 +784,14 @@ class Followed:
     the ``last`` of the times where only those matter. Raise ``Unaffordable``
     if its chain is too large, or too long to follow."""
 
-    def __init__(self, system: System, level: Fine, last: float = math.inf):
+    def __init__(
+        self,
+        system: System,
+        level: Fine,
+        last: float = math.inf,
+        work: Optional[Work] = None,
+    ):
+        self.work = Work() if work is None else work
         asked = Asked(level, level.tol * system.shortest, last)
         kept: List[Tuple[Component, Built]] = []
 
@@ -783,7 +827,15 @@ class Followed:
     @cached_property
     def over(self) -> Over:
         """What the states become over any time between two dates."""
-        return Over(self.joint.generator)
+        gaps: Dict[float, int] = {}
+        now = 0.0
+        for t, _ in itertools.islice(self._dates(), _LOOKED):
+            long = float(np.format_float_scientific(t - now, precision=9))
+            if long > 0.0:
+                gaps[long] = gaps.get(long, 0) + 1
+            now = t
+        often = max(gaps, key=gaps.__getitem__) if gaps else math.inf
+        return Over(self.joint.generator, self.work, often)
 
     def _causes(self, system: System, asked: Asked) -> list:
         out = []
@@ -938,7 +990,9 @@ class Followed:
         dates at ``since``."""
         while level >= len(self.cycles):
             if self.cycles:
-                self.cycles.append(self.cycles[-1] @ self.cycles[-1])
+                half = self.cycles[-1]
+                self.work.more(half.size * len(half))
+                self.cycles.append(half @ half)
                 continue
             whole, now = np.eye(self.size + 2), self.since
             passing: Dict[float, np.ndarray] = {}
@@ -1409,7 +1463,9 @@ class Factors:
         #: the sooner is asked about (see ``System.longest``).
         self.runs = [s for s in self.systems if not s.exact]
         self.longest = max((s.longest() for s in self.runs), default=0.0)
-        self.levels = LEVELS
+        self.levels, self.work = LEVELS, Work()
+        #: (So many halvings of the longest are taken together.)
+        self.halvings = 2
         self.chains: List[Followed] = []
 
     @staticmethod
@@ -1468,7 +1524,7 @@ class Factors:
         out = object.__new__(Factors)
         out.__dict__.update(self.__dict__)
         out.chains = [
-            Followed(s, LEVELS[-1] if s.exact else level, last)
+            Followed(s, LEVELS[-1] if s.exact else level, last, self.work)
             for s in self.systems
         ]
         return out

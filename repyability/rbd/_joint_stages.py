@@ -30,11 +30,15 @@ from typing import Callable, Dict, List, NamedTuple, Sequence, Tuple
 import numpy as np
 
 from repyability.rbd._phase_type import Unaffordable
+from repyability.utils.vectors import ROUNDED, WITHIN
 
 #: The most states of a chain, whose matrix is worked with whole.
 MOST_STATES = 2_400
 #: The most kinds of state side by side that are looked through.
 _MOST_PLACES = 20_000
+#: The most work done to follow chains for one answer, in products of two
+#: numbers: about a minute of one processor core.
+MOST_WORK = 1.5e12
 #: The terms of the exponential's series, over a span that few leave in.
 _TERMS, _FEW = 16, 0.5
 
@@ -410,49 +414,76 @@ class Joint:
         return whole
 
 
+class Work:
+    """What an answer has taken so far."""
+
+    def __init__(self) -> None:
+        self.done = 0.0
+
+    def more(self, products: float) -> None:
+        """So many ``products`` more. Raise if they are too many."""
+        self.done += products
+        if self.done > MOST_WORK:
+            raise Unaffordable(
+                "Its chain takes more than about a minute to follow"
+            )
+
+
 class Over:
     """What a chain's states become over any length of time, by its
-    ``generator``, whose spans are doubled (see the module's notes)."""
+    ``generator``, whose spans are doubled (see the module's notes); so many
+    of them make the length that is asked for ``often``, if there is one."""
 
-    def __init__(self, generator: np.ndarray):
+    def __init__(
+        self, generator: np.ndarray, work: Work, often: float = math.inf
+    ):
+        self.work = work
         self.generator = generator
         # (But for the last column, the time that goes: no rate.)
         fastest = float(np.abs(generator[:, :-1]).sum(axis=1).max(initial=0.0))
         self.span = _FEW / fastest if fastest else 1.0
+        if often < math.inf:
+            more = max(math.ceil(math.log2(often / self.span)), 0)
+            self.span = often * 2.0**-more
         self.powers: List[np.ndarray] = []
 
     def _first(self, rows: np.ndarray, long) -> np.ndarray:
         """``rows`` after a time of at most a span each."""
         out = term = rows
         for k in range(1, _TERMS + 1):
-            term = (term @ self.generator) * (long / k)
+            term = self._times(term, self.generator) * (long / k)
             out = out + term
         return out
+
+    def _times(self, rows: np.ndarray, matrix: np.ndarray) -> np.ndarray:
+        self.work.more(rows.size * len(matrix))
+        return rows @ matrix
 
     def __call__(self, rows: np.ndarray, long) -> np.ndarray:
         """``rows`` of chances after so ``long``, one length for them all or
         each its own."""
         long = np.broadcast_to(np.maximum(long, 0.0), len(rows))
-        spans = np.floor(long / self.span)
+        spans = np.floor(long / self.span * WITHIN)
         if spans.max(initial=0.0) >= 2.0**62:
             raise Unaffordable(
                 "Its fastest repair and the times asked for are too far apart"
             )
         left = np.clip(long - spans * self.span, 0.0, self.span)
-        out = self._first(rows, left[:, None])
+        left[left <= ROUNDED * long] = 0.0
+        out = self._first(rows, left[:, None]) if left.any() else rows.copy()
         level, spans = 0, spans.astype(np.int64)
         while spans.any():
             if level == len(self.powers):
                 self.powers.append(
                     self._first(np.eye(len(self.generator)), self.span)
                     if not level
-                    else self.powers[-1] @ self.powers[-1]
+                    else self._times(self.powers[-1], self.powers[-1])
                 )
             odd = (spans & 1).astype(bool)
             if odd.all():
-                out = out @ self.powers[level]
+                out = self._times(out, self.powers[level])
             elif odd.any():
-                out[odd] = out[odd] @ self.powers[level]
+                out[odd] = self._times(out[odd], self.powers[level])
             spans >>= 1
             level += 1
         return out

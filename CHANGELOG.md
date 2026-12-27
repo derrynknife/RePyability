@@ -12,6 +12,22 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- **The first failure of systems with tests and planned replacements, worked
+  out.** `first_failure_sf` and `mean_time_to_first_failure` take components
+  tested at an interval (on the same dates or staggered, by tests that take
+  time or can miss a failure) and components replaced at an age, on block
+  dates or at given times, in no time or in one that is fixed or varies.
+  Both refused them until now, and asked for a simulation. Any lives and
+  repairs do, units dead on arrival or that never fail among them, and so do
+  common-cause and standby groups beside them. Two pumps, each lasting 20,000
+  hours or so (Weibull, of shape 3) and mended in a day, fail together once in
+  5.2 million hours on average; replaced every 4,000 hours in no time, once in
+  4.1 billion; and with 8 hours off line for each replacement, once in 123
+  million, as nearly every failure of the pair is then one pump failing while
+  the other is being replaced. Planned work that takes the system down is no
+  failure of it. A redundant part of more than two or three such units is
+  mostly refused, as is a value that does not settle to `rtol`.
+  `analysis_routes()` calls the way `"dates"`.
 - **The method for a diagram's reliability is proven, by machine.**
   [docs/proofs/lean](https://github.com/derrynknife/RePyability/blob/main/docs/proofs/lean/README.md)
   proves in Lean that how RePyability reduces and works out a diagram gives,

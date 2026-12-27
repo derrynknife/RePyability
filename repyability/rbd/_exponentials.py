@@ -70,7 +70,7 @@ import numpy as np
 from repyability.rbd._common import _cdf_values, _constant_rate, _sf_values
 from repyability.rbd._mean_lifetime import model_breaks
 from repyability.rbd._model_utils import dead_apart, from_age, never_fails
-from repyability.rbd._phase_type import Unaffordable
+from repyability.rbd._phase_type import Phases, Unaffordable
 from repyability.rbd._point_availability import knots
 from repyability.utils.vectors import to_factorise
 
@@ -483,6 +483,21 @@ def one_stage(rate: float) -> Stages:
     """An exponential time's (one that never ends has a rate of 0)."""
     one = np.ones(1)
     return Stages(one, np.array([[-rate]]), rate * one, 0.0 * one, one)
+
+
+def in_phases(phases: Phases) -> Stages:
+    """A time that has phases of its own, each a stage."""
+    rates, ends = np.array(phases.rates), np.array(phases.ends)
+    count = len(rates)
+    passing = np.diag(-rates)
+    passing[np.arange(count - 1), np.arange(1, count)] = (
+        rates * (1.0 - ends)
+    )[:-1]
+    begins = np.zeros(count)
+    begins[phases.fresh] = 1.0
+    return Stages(
+        begins, passing, rates * ends, np.zeros(count), np.ones(count)
+    )
 
 
 def stages(

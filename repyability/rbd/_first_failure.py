@@ -1476,7 +1476,7 @@ class _Factored:
         self.factors = [_followed(rbd, states, module) for module in modules]
         self.runs = [f for f in self.factors if isinstance(f, _Runs)]
         self.longest = max((runs.longest for runs in self.runs), default=0.0)
-        self.levels = _any_lives.LEVELS
+        self.levels, self.halvings = _any_lives.LEVELS, 1
         self.chains: list = [
             f for f in self.factors if isinstance(f, _Absorbing)
         ]
@@ -1625,7 +1625,8 @@ def _sf_by_phases(rbd, states: dict, x: np.ndarray, rtol: float) -> np.ndarray:
     longest = factored.longest
     with np.errstate(divide="ignore"):
         halvings = np.ceil(np.log2(longest / x)) if longest else 0.0 * x
-    halvings = np.where(x > 0.0, np.maximum(halvings, 0.0), 0.0)
+    each = factored.halvings
+    halvings = np.where(x > 0.0, np.maximum(halvings, 0.0), 0.0) // each * each
     for by in np.unique(halvings):
         on = np.flatnonzero(halvings == by)
         fails: Any = None

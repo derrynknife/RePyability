@@ -67,9 +67,10 @@ class AnalysisRoute:
         ``first_failure_sf`` and ``mean_time_to_first_failure`` of a
         ``RepairableRBD``: ``"series"`` (a product of the components'
         survival functions), ``"chain"`` (the Markov chain of exponential
-        components) or ``"phases"`` (the chain with the other lives and
-        repairs followed over time, which takes the longest). "" where
-        there is one way.
+        components), ``"phases"`` (the chain with the other lives and
+        repairs followed over time) or ``"dates"`` (the chain followed from
+        one test, or planned replacement, to the next). "" where there is
+        one way.
     """
 
     route: str

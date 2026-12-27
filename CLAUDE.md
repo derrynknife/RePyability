@@ -484,6 +484,23 @@ and tested against).
   beside it (`_any_lives.beside`, or the generators added over pairs of
   states);
   `test_first_failure_groups.py` checks both against the simulation.
+- **The first failure with dates** (tests, block and age replacement) **is
+  a chain followed from one date to the next** (`_first_failure_dates`, on
+  `_joint_stages`): a component's part (`_Build`) copies the simulation's
+  `_maintained_follow_up` and `_inspected_follow_up`, and a change to either
+  goes into it. Its lives and repairs are in *stages* (`_exponentials.stages`,
+  real matrices of the same reduction as `exponentials`), and one ended at an
+  age has a second way out of them. A unit that has not failed since the start
+  keeps its own dates (the kind `"dated"`), later ones come to their age at
+  random (`"life"`). Planned work that takes the system down is no failure,
+  and what fails meanwhile neither, so work that takes time joins every series
+  factor in one chain (`Factors`). The levels raise the order of the
+  polynomials rather than the number of pieces: what is seen of an age is an
+  integral, which a high order gives in few states. `Joint` counts alike parts
+  by keeping one state of each set that changing them places makes.
+  `test_first_failure_dates.py` and `accuracy/first_failures_on_dates.py`
+  check them; the latter's `InTurn` writes out what happens on a date, unit by
+  unit.
 - **A cold standby pair of lives or repairs that are not exponential
   copies the same rules** (`_events._StandbyGroup`: a cold spare does not
   age and is switched in as new, a repaired unit fills the empty position
