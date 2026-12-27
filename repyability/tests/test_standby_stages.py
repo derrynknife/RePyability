@@ -1,0 +1,384 @@
+"""Standby groups of any number of units that wear, and units that share a
+load, as a chain of their lives and repairs in stages (``_standby_stages``):
+against a chain with every unit told apart, its rules written out here from
+the guide's; against the pairs' own methods; and against the simulation."""
+
+import math
+import warnings
+
+import numpy as np
+import pytest
+import surpyval as surv
+from scipy.linalg import expm
+
+from repyability import CCFGroup, RepairableRBD, Shocks
+from repyability.rbd import _standby_stages
+
+E = surv.Exponential.from_params
+W = surv.Weibull.from_params
+G = surv.Gamma.from_params
+LN = surv.LogNormal.from_params
+FIXED = surv.ExactEventTime.from_params
+
+ONE = [("s", "a"), ("a", "t")]
+PAIR = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+
+
+def group(life, repair, crews=None, key="standby", **arrangement):
+    more = {} if crews is None else {"repair_crews": crews}
+    unit = {"reliability": life, "repairability": repair, key: arrangement}
+    return RepairableRBD(ONE, {"a": unit}, **more)
+
+
+# -- every unit told apart ----------------------------------------------------
+
+
+class Apart:
+    """Units of lives of ``life`` and repairs of ``mend`` stages (each ``(how
+    many, rate)``), in a list: ``("up", stage)``, ``("in repair", stage)``,
+    ``("waits",)``, and spares ``("spare", stage)``. The repairs wait, and the
+    spares are switched in, in the order of the list ``queue`` and ``ready``
+    of a state."""
+
+    def __init__(self, units, k, life, mend, crews, dormancy, switching):
+        self.k, self.life, self.mend = k, life, mend
+        self.crews = units if crews is None else crews
+        self.dormancy, self.switching = dormancy, switching
+        start = (("up", 0),) * k + (("spare", 0),) * (units - k)
+        self.states = [(start, (), tuple(range(k, units)))]
+        self.moves = []
+        for state in self.states:
+            for rate, after, fell in self._from(state):
+                if after not in self.states:
+                    self.states.append(after)
+                self.moves.append((state, after, rate, fell))
+        index = {state: i for i, state in enumerate(self.states)}
+        size = len(self.states)
+        self.rates, self.failures = np.zeros((2, size, size))
+        for before, after, rate, fell in self.moves:
+            i, j = index[before], index[after]
+            self.rates[i, j] += rate
+            self.failures[i, j] += rate * fell
+        self.up = np.array([self._works(state) for state in self.states])
+        self.generator = self.rates - np.diag(self.rates.sum(axis=1))
+
+    def _works(self, state):
+        return sum(unit[0] == "up" for unit in state[0]) == self.k
+
+    def _from(self, state):
+        units, queue, ready = state
+        for i, unit in enumerate(units):
+            stages, rate = self.mend if unit[0] == "in repair" else self.life
+            if unit[0] == "waits" or (
+                unit[0] == "spare" and not self.dormancy
+            ):
+                continue
+            if unit[0] == "spare":
+                rate = rate * self.dormancy
+            if unit[1] + 1 < stages:
+                on = (*units[:i], (unit[0], unit[1] + 1), *units[i + 1 :])
+                yield rate, (on, queue, ready), False
+                continue
+            each, line, spares = list(units), list(queue), list(ready)
+            if unit[0] == "in repair":
+                if line:
+                    each[line.pop(0)] = ("in repair", 0)
+                if sum(u[0] == "up" for u in each) < self.k:
+                    each[i] = ("up", 0)
+                else:
+                    each[i] = ("spare", 0)
+                    spares.append(i)
+                yield rate, (tuple(each), tuple(line), tuple(spares)), False
+                continue
+            busy = sum(u[0] == "in repair" for u in units)
+            each[i] = ("in repair", 0) if busy < self.crews else ("waits",)
+            if busy >= self.crews:
+                line.append(i)
+            if unit[0] == "spare":
+                spares.remove(i)
+                yield rate, (tuple(each), tuple(line), tuple(spares)), False
+                continue
+            here = tuple(each), tuple(line), tuple(spares)
+            fell = self._works(state)
+            if not spares:
+                yield rate, here, fell
+                continue
+            yield rate * (1.0 - self.switching), here, fell
+            first = spares.pop(0)
+            each[first] = ("up", each[first][1])
+            after = tuple(each), tuple(line), tuple(spares)
+            yield rate * self.switching, after, False
+
+    def long_run(self):
+        equations = self.generator.T.copy()
+        equations[0] = 1.0
+        shares = np.linalg.solve(equations, np.eye(len(self.up))[0])
+        return shares[~self.up].sum(), (shares @ self.failures).sum()
+
+    def over(self, t):
+        """The chance that it is down at ``t``, and its failures by then."""
+        size = len(self.up)
+        counted = np.zeros((size + 1, size + 1))
+        counted[:-1, :-1] = self.generator
+        counted[:-1, -1] = self.failures.sum(axis=1)
+        row = expm(counted * t)[0]
+        return row[:-1][~self.up].sum(), row[-1]
+
+    def lasts(self, t):
+        """The chance of no failure by ``t``."""
+        ended = self.generator - self.failures
+        return expm(ended * t)[0].sum()
+
+
+ARRANGED = {
+    "two, cold": (2, 1, None, 0.0, 1.0),
+    "two, warm, a switch that may fail": (2, 1, None, 0.3, 0.8),
+    "two, warm, one crew, a switch that may fail": (2, 1, 1, 0.3, 0.8),
+    "three, one needed, one crew": (3, 1, 1, 0.0, 1.0),
+    "three, two needed": (3, 2, None, 0.0, 0.9),
+    "three, two needed, warm, one crew": (3, 2, 1, 0.4, 1.0),
+    "three, one needed, warm, a switch that may fail": (3, 1, 2, 0.4, 0.7),
+    "four, two needed, two crews": (4, 2, 2, 0.0, 0.9),
+}
+
+
+@pytest.mark.parametrize("case", sorted(ARRANGED))
+@pytest.mark.parametrize("stages", [(2, 1), (3, 2)])
+def test_against_every_unit_told_apart(case, stages):
+    units, k, crews, dormancy, switching = ARRANGED[case]
+    if units == 4 and stages == (3, 2):
+        stages = (2, 2)
+    life, mend = (stages[0], 0.02), (stages[1], 0.1)
+    right = Apart(units, k, life, mend, crews, dormancy, switching)
+    given = group(
+        G([*life]),
+        G([*mend]),
+        crews,
+        units=units,
+        k=k,
+        dormancy_factor=dormancy,
+        switching_probability=switching,
+    )
+    down, failures = right.long_run()
+    assert given.mean_unavailability() == pytest.approx(down, rel=2e-4)
+    assert given.system_failure_frequency() == pytest.approx(
+        failures, rel=2e-4
+    )
+    times = np.array([5.0, 40.0, 150.0, 1000.0])
+    down, failures = np.transpose([right.over(t) for t in times])
+    # (Of a pair these are its own method's, whose accuracy is another's.)
+    assert given.point_unavailability(times) == pytest.approx(down, rel=1e-3)
+    counts = [given.expected_failures(t) for t in times]
+    assert counts == pytest.approx(failures, rel=1e-3)
+    lasts = np.array([right.lasts(t) for t in times])
+    first = given.first_failure_sf(times)
+    assert 1.0 - first == pytest.approx(1.0 - lasts, rel=1e-6)
+
+
+# -- lives of any kind --------------------------------------------------------
+
+LIFE, MENDED = W([1000.0, 2.5]), LN([4.0, 0.7])
+PAIRS = {
+    "cold, one crew": (1, 0.0, 1.0),
+    "cold, a crew each, a switch that may fail": (None, 0.0, 0.95),
+    "warm, one crew": (1, 0.3, 1.0),
+    "warm, a crew each": (None, 0.3, 1.0),
+    "warm, one crew, a switch that may fail": (1, 0.3, 0.9),
+    "warm, a crew each, a switch that may fail": (None, 0.3, 0.9),
+}
+
+
+def in_stages(crews, dormancy, switching):
+    return _standby_stages.Group(
+        2, 1, dormancy, switching, crews, None, LIFE, MENDED
+    )
+
+
+@pytest.mark.parametrize("case", sorted(PAIRS))
+def test_against_the_pairs_own_methods(case):
+    crews, dormancy, switching = PAIRS[case]
+    pair = group(
+        LIFE,
+        MENDED,
+        crews,
+        units=2,
+        k=1,
+        dormancy_factor=dormancy,
+        switching_probability=switching,
+    )
+    mine = _standby_stages.long_run(in_stages(crews, dormancy, switching))
+    assert mine.unavailability == pytest.approx(
+        pair.mean_unavailability(), rel=3e-4
+    )
+    assert mine.failure_frequency == pytest.approx(
+        pair.system_failure_frequency(), rel=3e-4
+    )
+    if dormancy and switching < 1.0:
+        return  # (Over time the pair is followed in stages itself.)
+    curve = _standby_stages.over_time(
+        in_stages(crews, dormancy, switching), 5000.0
+    )
+    times = np.array([20.0, 100.0, 400.0, 1200.0, 5000.0])
+    assert curve.down_at(times) == pytest.approx(
+        pair.point_unavailability(times), rel=1e-3
+    )
+    counts = [pair.expected_failures(t) for t in times]
+    assert curve.events(times)["failures"] == pytest.approx(counts, rel=1e-3)
+
+
+GROUPS = {
+    "a warm pair, one crew, a switch that may fail": lambda: group(
+        LIFE,
+        MENDED,
+        1,
+        units=2,
+        k=1,
+        dormancy_factor=0.3,
+        switching_probability=0.9,
+    ),
+    "a warm pair, a crew each, a switch that may fail": lambda: group(
+        LIFE,
+        MENDED,
+        units=2,
+        k=1,
+        dormancy_factor=0.3,
+        switching_probability=0.9,
+    ),
+    "two of three": lambda: group(LIFE, MENDED, units=3, k=2),
+    "two of three, one crew, a switch that may fail": lambda: group(
+        LIFE, MENDED, 1, units=3, k=2, switching_probability=0.9
+    ),
+    "one of three, one crew": lambda: group(
+        LIFE, LN([5.0, 0.7]), 1, units=3, k=1
+    ),
+    "two of three, warm": lambda: group(
+        LIFE, E([0.02]), units=3, k=2, dormancy_factor=0.4
+    ),
+    "three of four": lambda: group(W([1000, 1.5]), E([0.02]), units=4, k=3),
+    "two of four, one crew": lambda: group(
+        W([1000, 1.5]), E([0.01]), 1, units=4, k=2
+    ),
+    "a block of three": lambda: group(
+        LIFE, MENDED, key="identical", units=3, k=2
+    ),
+    "some never fail": lambda: group(
+        W([1000, 2.5], lfp_p=0.8), MENDED, units=3, k=2
+    ),
+    "some repairs take no time": lambda: group(
+        LIFE, LN([4.0, 0.7], f0=0.3), units=3, k=2
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(GROUPS))
+def test_against_the_simulation(case):
+    rbd, end, count = GROUPS[case](), 4000.0, 3_000
+    with warnings.catch_warnings():
+        # (Where the last levels are a little further apart than 1e-3.)
+        warnings.filterwarnings("ignore", message=".*units of a standby")
+        failures = rbd.expected_failures(end)
+        down = rbd.mission_unavailability(end)
+    drawn = rbd.simulate_timelines(end, mc_samples=count, seed=4).system
+    for given, each in (
+        (failures, np.asarray(drawn.failures, dtype=float)),
+        (down, 1.0 - np.asarray(drawn.uptime) / end),
+    ):
+        error = each.std(ddof=1) / math.sqrt(count)
+        assert abs(each.mean() - given) <= 5.0 * error
+    times = np.array([500.0, 1500.0, 4000.0])
+    lasts = rbd.first_failure_sf(times)
+    seen = np.array([np.mean(drawn.first_failure > t) for t in times[:-1]])
+    spread = np.sqrt(lasts * (1 - lasts) / count)[:-1]
+    assert np.all(np.abs(seen - lasts[:-1]) <= 5.0 * spread + 3.0 / count)
+
+
+def test_units_that_share_a_load():
+    # Under twice the load a unit ages faster than the clock.
+    rng = np.random.default_rng(1)
+    load = np.repeat([1.0, 2.0], 150)
+    life = surv.WeibullAFT.fit(x=1000.0 * rng.weibull(2.5, 300) / load, Z=load)
+    rbd = group(life, MENDED, key="load_sharing", units=2, k=1, load=2.0)
+    times, count = np.array([100.0, 300.0, 700.0, 1500.0]), 20_000
+    given = rbd.first_failure_sf(times)
+    drawn = rbd.first_failure_sf(
+        times, method="simulate", mc_samples=count, seed=2
+    )
+    spread = np.sqrt(given * (1 - given) / count)
+    assert np.all(np.abs(given - drawn) <= 5.0 * spread)
+
+
+# -- in a diagram -------------------------------------------------------------
+
+
+def beside():
+    unit = {"reliability": LIFE, "repairability": MENDED}
+    wears = {"reliability": W([700.0, 2.0]), "repairability": MENDED}
+    return {
+        "a unit that wears": lambda: RepairableRBD(
+            PAIR, {"a": {**unit, "standby": {}}, "b": wears}
+        ),
+        "before a unit that wears": lambda: RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")],
+            {"a": {**unit, "standby": {}}, "b": wears},
+        ),
+        "two that shocks fail": lambda: RepairableRBD(
+            PAIR,
+            {"a": unit, "b": unit},
+            ccf_groups=[CCFGroup(["a", "b"], Shocks(0.0005, 0.5))],
+        ),
+        "shocks, one mended at once": lambda: RepairableRBD(
+            PAIR,
+            {"a": unit, "b": {**wears, "repairability": "instant"}},
+            ccf_groups=[CCFGroup(["a", "b"], Shocks(0.0005, 0.5))],
+        ),
+    }
+
+
+@pytest.mark.parametrize("case", sorted(beside()))
+def test_a_first_failure_against_the_simulation(case):
+    rbd = beside()[case]()
+    times, count = np.array([300.0, 1000.0, 4000.0]), 5_000
+    # (Three units, all told, take more states than two levels at 1e-3.)
+    given = rbd.first_failure_sf(times, rtol=1e-2)
+    drawn = rbd.first_failure_sf(
+        times, method="simulate", mc_samples=count, seed=6
+    )
+    spread = np.sqrt(given * (1 - given) / count)
+    assert np.all(np.abs(given - drawn) <= 5.0 * spread + 3.0 / count)
+    route = rbd.analysis_routes()["first_failure_sf"]
+    assert (route.route, route.solver) == ("numerical", "phases")
+
+
+@pytest.mark.parametrize("unit", [1e-6, 1e6])
+def test_no_unit_of_time_changes_it(unit):
+    def rbd(u):
+        return group(W([1000 * u, 2.5]), E([0.02 / u]), units=3, k=2)
+
+    times = np.array([50.0, 900.0, 3000.0])
+    assert rbd(unit).mean_unavailability() == pytest.approx(
+        rbd(1.0).mean_unavailability(), rel=1e-6
+    )
+    assert rbd(unit).point_unavailability(times * unit) == pytest.approx(
+        rbd(1.0).point_unavailability(times), rel=1e-6
+    )
+
+
+def test_what_is_refused_or_warned_of():
+    dead = group(W([1000, 2.5], f0=0.1), MENDED, units=3, k=2)
+    many = group(LIFE, MENDED, units=8, k=5)
+    for rbd, why in ((dead, "dead on arrival"), (many, "states")):
+        for call in (
+            rbd.mean_availability,
+            lambda rbd=rbd: rbd.point_availability(10.0),
+            lambda rbd=rbd: rbd.first_failure_sf(10.0),
+        ):
+            with pytest.raises(NotImplementedError, match=why):
+                call()
+        routes = rbd.analysis_routes()
+        assert routes["mean_availability"].route == "refused"
+        assert routes["first_failure_sf"].route == "refused"
+    # Two repaired at once, each in as long: the group fails at the two
+    # repairs' overlap, whose ends are sharp.
+    sharp = group(LIFE, FIXED([50.0]), units=2, k=1)
+    with pytest.warns(RuntimeWarning, match="two levels in a row"):
+        sharp.point_unavailability(500.0)

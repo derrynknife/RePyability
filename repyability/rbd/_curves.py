@@ -348,6 +348,10 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
         if message:
             return r.REFUSED, message
+        if _long_run._standby_by_cycle(
+            rbd, node
+        ) and _long_run._standby_in_stages(rbd, node, over_time=True):
+            return r.NUMERICAL, _long_run._IN_STAGES
         if (
             _long_run._standby_by_cycle(rbd, node)
             and rbd._standby[node].dormancy_factor != 0.0
@@ -1791,8 +1795,10 @@ def _steps_to(end: float, step: float) -> int:
 
 
 def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
-    """A cold standby pair of lives or repairs that are not exponential
-    over ``[0, horizon]`` from new (see ``_standby_cycle.over_time``, and
+    """A standby group of lives or repairs that are not exponential over
+    ``[0, horizon]`` from new: in stages (``_standby_stages``), but for a
+    pair with a way of its own: a cold one (see ``_standby_cycle.over_time``,
+    and
     ``_standby_both_cycle`` with both units repaired at once): on a grid of
     ``_POINT_STEPS`` steps (``_BOTH_STEPS`` with both repaired at once)
     over a typical life, only as long as it takes to settle at its
@@ -1802,14 +1808,19 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         _standby_both_cycle,
         _standby_chain,
         _standby_cycle,
+        _standby_stages,
     )
 
-    _long_run._require_standby_over_time(rbd, node)
+    in_stages = _long_run._standby_in_stages(rbd, node, over_time=True)
     component = rbd.components[node]
     life = component.reliability
     repair = _long_run._group_repair(rbd, node)
     if start is not None and start.stationary:
         return _standby_cycle.steady(_long_run._standby_long_run(rbd, node))
+    if in_stages:
+        return _standby_stages.over_time(
+            _standby_stages.group_of(rbd, node), max(horizon, 0.0)
+        )
     if rbd._standby[node].dormancy_factor != 0.0:
         return _warm_pair_curve(rbd, node, max(horizon, 0.0))
     scale = _up_scale(life, None)

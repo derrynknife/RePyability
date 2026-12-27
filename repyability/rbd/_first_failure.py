@@ -963,12 +963,12 @@ def _require_exact(rbd) -> str:
     structure = rbd._decomposition()
     if isinstance(structure, GraphStructure):
         raise NotImplementedError(structure.reason)
-    if _first_failure_dates.on_dates(rbd):
+    if _first_failure_dates.followed(rbd):
         _first_failure_dates.require(rbd)
         if rbd.crew_hours is not None:
             _refuse(_WORKING_HOURS)
         _first_failure_dates.require_sizes(rbd)
-        return AS_DATES
+        return AS_DATES if _first_failure_dates.on_dates(rbd) else AS_PHASES
     _components_are_plain(rbd)
     if _is_series(rbd):
         return AS_SERIES
@@ -1582,9 +1582,10 @@ def _check_rtol(rtol) -> float:
 
 
 def _by_factors(rbd, states: dict) -> Any:
-    """The diagram's series factors, by their chains: those of its dates
-    (``_first_failure_dates``) where it has tests or planned work."""
-    if _first_failure_dates.on_dates(rbd):
+    """The diagram's series factors, by their chains: those of
+    ``_first_failure_dates`` where it has tests or planned work, or a group
+    of units that wear."""
+    if _first_failure_dates.followed(rbd):
         return _first_failure_dates.Factors(rbd, states)
     return _Factored(rbd, states)
 
@@ -1669,7 +1670,7 @@ def _exact_sf(rbd, x: np.ndarray, state, rtol: float) -> np.ndarray:
     rbd = _flat(rbd, state)
     states = _curves._states(rbd, state)
     how = _require_exact(rbd)
-    if how == AS_DATES:
+    if _first_failure_dates.followed(rbd):
         _first_failure_dates.check_states(rbd, states)
     if any(s.stationary for s in states.values()):
         how = AS_CHAIN
@@ -1691,7 +1692,7 @@ def _exact_mean(rbd, state, rtol: float) -> float:
     rbd = _flat(rbd, state)
     states = _curves._states(rbd, state)
     how = _require_exact(rbd)
-    if how == AS_DATES:
+    if _first_failure_dates.followed(rbd):
         _first_failure_dates.check_states(rbd, states)
     if any(s.stationary for s in states.values()):
         how = AS_CHAIN

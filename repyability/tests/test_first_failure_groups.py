@@ -249,16 +249,24 @@ def test_a_markov_component_fails_first_when_its_chain_does():
     agrees_with_simulation(pair, 38)
 
 
-def test_a_standby_group_of_units_that_wear_is_refused():
+def test_a_standby_pair_of_units_that_wear():
+    # Cold, and mended in 4 on average: from new, the pair fails when a unit
+    # in use does within the other's repair. A renewal at each switch.
+    life = W([100.0, 2.0])
     spec = {
-        "reliability": W([100.0, 2.0]),
+        "reliability": life,
         "repairability": E([0.25]),
         "standby": {},
     }
     rbd = RepairableRBD([("s", "g"), ("g", "t")], {"g": spec})
-    with pytest.raises(NotImplementedError, match="exponential lives") as e:
-        rbd.mean_time_to_first_failure()
-    assert "first_failure_bounds" in str(e.value)
+    x = np.linspace(0.0, 1500.0, 300_001)
+    middle = 0.5 * (x[1:] + x[:-1])
+    dies = np.diff(life.ff(x))
+    in_time = float(np.sum(dies * np.exp(-0.25 * middle)))
+    mean = float(life.mean())
+    assert rbd.mean_time_to_first_failure() == pytest.approx(
+        mean + mean / in_time, rel=1e-3
+    )
 
 
 def test_replacing_units_that_do_not_wear_changes_nothing():
