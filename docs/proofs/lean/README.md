@@ -90,8 +90,8 @@ The Python makes a voting group only for a vertex that needs two or more; the Le
 [Install Lean](https://lean-lang.org/install/) (`elan`). Then, in this folder:
 
 ```
-lake exe cache get     # Mathlib, already built
-lake build             # every proof, and the calculator: less than a minute more
+lake exe cache get     # Mathlib, already built: about a minute
+lake build             # every proof, and the calculator: about two minutes
 ```
 
 And at the top of the repository, by hand before each release:
