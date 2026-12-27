@@ -950,6 +950,7 @@ class Followed:
         """``rows`` just after a date."""
         if name not in self.maps:
             self.maps[name] = self.joint.at(self._acts(name))
+        self.work.more(rows.size * len(self.maps[name]))
         return rows @ self.maps[name]
 
     # -- in time
