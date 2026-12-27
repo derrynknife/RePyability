@@ -19,15 +19,16 @@ Spares that age keep the order they came in.
 The chain's states are worked with whole (``_joint_stages.Over``), so there may
 be some two thousand: two units of any lives, three, or four that do not age as
 they wait. They are followed at one of the ``LEVELS`` after another until
-two agree to ``RTOL``, or warn: a group that seldom fails does so while a
-repair lasts far longer than most, which a coarse level has little of.
+two agree to ``RTOL`` (the long run, which takes little, more closely where it
+can be), or warn: a group that seldom fails does so while a repair lasts far
+longer than most, which a coarse level has little of.
 
 In the long run the states' chances are one linear solve. Over time they are
 followed by doubling, and what is read of them is kept as polynomials, piece
 by piece (``StagedCurve``). A chance of being down soon after the start is
 that of the first lives ending early, which stages that follow a life to its
 end say little of: so each of the first spans of time (``_BAND``) has a chain
-of its own, its lives followed no further.
+of its own, its lives followed no further, and its own level.
 """
 
 import functools
@@ -87,19 +88,24 @@ class Level(NamedTuple):
 LEVELS = (
     Level(1e-3, 8),
     Level(1e-4, 10),
+    Level(3e-5, 11),
     Level(1e-5, 12),
     Level(1e-6, 14),
     Level(1e-7, 16),
 )
 RTOL = 1e-3
+#: How close the long run is taken, if it can be, as it takes so little.
+_CLOSER = 1e-4
 #: How much sooner than the last each of the first spans of time ends; and
 #: the chance of a failure by then below which there is none to speak of.
 _BAND, _NONE = 2.5, 1e-17
 #: What rounding leaves of the chances of a chain's states.
 _LEAST = 1e-17
+#: The chances that levels need not agree on to more than their share of it.
+_NOTHING = 1e-14
 #: The share of a typical time up to which the first spans are followed
 #: whether or not they are asked for.
-_EARLY = 1e-3
+_EARLY = 0.1
 #: The points of a piece of a curve, how close a polynomial through them is to
 #: be, and how much shorter than a typical time the first piece is.
 _POINTS, _CLOSE, _FIRST = 14, 1e-6, 1e-2
@@ -544,11 +550,11 @@ def _settled(value: Callable, kept: int = -1) -> _Found:
         apart = 0.0 if i == kept else math.inf
         if before is not None:
             size = np.maximum(
-                np.maximum(np.abs(numbers), np.abs(before)), 1e-12
+                np.maximum(np.abs(numbers), np.abs(before)), _NOTHING
             )
             apart = float((np.abs(numbers - before) / size).max(initial=0.0))
         found, before = _Found(got, i, apart), numbers
-        if apart <= RTOL:
+        if apart <= _CLOSER:
             return found
     assert found is not None
     return found
@@ -626,7 +632,7 @@ class _Over:
     """A chain over time, from new: what is read of it (the chance that it is
     down, its failures and its units' by each time)."""
 
-    def __init__(self, chain: Staged):
+    def __init__(self, chain: Staged, work: Work):
         size = chain.size
         whole = np.zeros((size + 2, size + 2))
         whole[:size, :size] = chain.moves + chain.fails
@@ -636,7 +642,7 @@ class _Over:
         self.down = np.where(chain.up, 0.0, chain.mass)
         self.start = np.append(chain.start, [0.0, 0.0])
         self.rates = whole[:size, size:]
-        self.over = Over(whole, Work(), counts=2)
+        self.over = Over(whole, work, counts=2)
 
     def after(self, row: np.ndarray, x) -> np.ndarray:
         """The states' chances, and the counts, so long after ``row`` as each
@@ -699,52 +705,134 @@ class _Pieces:
         return np.einsum("ijk,ik->ji", self.coefficients[k], powers)
 
 
+class _Span:
+    """What is read of a group from one time to another (``_Pieces``), at the
+    levels it has been worked out at so far, by lives that are followed up to
+    its ``end`` alone unless they are followed ``on``."""
+
+    def __init__(self, begins: float, end: float, first: float, on: bool):
+        self.begins, self.end = begins, end
+        self.first, self.on = first, on
+        #: Times it is judged by.
+        self.at = np.linspace(begins, end, 12)
+        if begins == 0.0:
+            self.at = np.append(self.at[1:], end * np.geomspace(1e-3, 0.1, 9))
+        self.done = False
+        self.found: Optional[_Found] = None
+        self.numbers: Optional[np.ndarray] = None
+
+    def follow(self, group: Group, place: int, work: Work) -> None:
+        """Work it out at the level at this ``place``, if it can be."""
+        last = math.inf if self.on else self.end
+        try:
+            chain = _Over(Staged(group, LEVELS[place], last=last), work)
+            pieces = _Pieces(chain, self.begins, self.end, self.first)
+        except Unaffordable:
+            if self.found is None:
+                raise
+            self.done = True
+            return
+        numbers, apart = pieces(self.at)[:3], math.inf
+        if self.numbers is not None:
+            size = np.maximum(np.abs(numbers), np.abs(self.numbers))
+            off = np.abs(numbers - self.numbers) / np.maximum(size, _NOTHING)
+            apart = float(off.max())
+        self.found, self.numbers = _Found(pieces, place, apart), numbers
+        self.done = apart <= RTOL
+
+
+def _follow(group: Group, spans: List[_Span], like: List[_Span]) -> None:
+    """Work out the ``spans`` at one of the ``LEVELS`` after another, each
+    until two in a row agree; or each at the level that the one ``like`` it
+    was."""
+    work = Work()
+    for span, was in zip(spans, like):
+        assert was.found is not None
+        span.follow(group, was.found.at, work)
+        assert span.found is not None
+        span.found, span.done = span.found._replace(apart=0.0), True
+    for place in range(len(LEVELS)):
+        for span in spans:
+            if not span.done:
+                span.follow(group, place, work)
+
+
 class StagedCurve:
     """A group over time, from new (see ``_point_availability`` for what a
-    curve gives), at a ``level``, up to the ``horizon`` or to where it has
-    settled: past that it holds its ``long_run``."""
+    curve gives), up to the ``horizon`` or to where it has settled: past that
+    it holds its ``long_run``. It is worked out in spans of time, each at the
+    level it takes; and as the curve that it is ``like``, if there is one."""
 
     period = None
+    spans: List[_Span]
+    kept: int
 
-    def __init__(self, group: Group, level: Level, horizon: float):
+    def __init__(
+        self,
+        group: Group,
+        horizon: float,
+        like: Optional["StagedCurve"] = None,
+    ):
         life, repair = begun(group.life)[0], begun(group.repair)[0]
-        short = min(life.typical, repair.typical, horizon)
+        self.group, self.life, self.like = group, life, like
+        self.short = min(life.typical, repair.typical, horizon)
         self.long_run: Optional[StandbyLongRun] = None
-        self.settle = math.inf
-        whole = _Over(Staged(group, level))
-        self.end = horizon
-        if never_fails(group.life) == 0.0:
-            self._to_settled(group, level, whole, life.typical)
-        self.group, self.level = group, level
-        self.life, self.short = life, short
-        begins = min(self.end, life.typical) / _BAND
-        if own_stages(group.life) is not None:
-            begins = 0.0  # (Followed as closely at any age.)
-        #: Where the spans of time begin, the last first, and what is read of
-        #: each: those far before any that are looked at once asked for.
-        self.begins = [begins]
-        first = _FIRST * short
-        while begins == 0.0 and self._some(first):
-            first *= 0.5  # (So that the least chances have their digits.)
-        self.spans = [_Pieces(whole, begins, self.end, first)]
-        while self.begins[-1] > _EARLY * short:
-            self._span()
+        self.settle, self.end = math.inf, horizon
+        if like is not None:
+            self.settle, self.end, self.short = (
+                like.settle,
+                like.end,
+                like.short,
+            )
+            if like.long_run is not None:
+                self.long_run = _long_run(group, like.group).value
+            self.spans = [
+                _Span(s.begins, s.end, s.first, s.on)
+                for s in like.spans[: like.kept]
+            ]
+        else:
+            if never_fails(group.life) == 0.0:
+                self._to_settled(life.typical)
+            begins = min(self.end, life.typical) / _BAND
+            if own_stages(group.life) is not None:
+                begins = 0.0  # (Followed as closely at any age.)
+            first = _FIRST * self.short
+            while begins == 0.0 and self._some(first):
+                first *= 0.5  # (So that the least chances have their digits.)
+            #: The spans of time, the last first: those far before any that
+            #: are looked at once asked for.
+            self.spans = [_Span(begins, self.end, first, True)]
+            while self.spans[-1].begins > _EARLY * self.short:
+                self.spans.append(self._before())
+        #: How many of them there are at once.
+        self.kept = len(self.spans)
+        _follow(group, self.spans, like.spans if like is not None else [])
+        # (Two spans count alike to within their levels alone, so each goes
+        # on from what the one before it has counted.)
+        self.offsets = np.zeros((self.kept, 2))
+        for i in range(self.kept - 2, -1, -1):
+            at = np.array([self.spans[i].begins])
+            self.offsets[i] = (
+                self.offsets[i + 1]
+                + (self._read(i + 1, at) - self._read(i, at))[1:3, 0]
+            )
 
-    def _span(self) -> None:
-        """One span more, before the first: at a coarser level, if its lives
-        take more states than there may be."""
-        until = self.begins[-1]
-        begins = until / _BAND
-        for level in [*LEVELS[LEVELS.index(self.level) : 0 : -1], LEVELS[0]]:
-            try:
-                of = _Over(Staged(self.group, level, last=until))
-                break
-            except Unaffordable:
-                if level is LEVELS[0]:
-                    raise
-        least = _FIRST * min(self.short, until)
-        self.spans.append(_Pieces(of, begins, until, least))
-        self.begins.append(begins)
+    @property
+    def apart(self) -> float:
+        """How far the last two levels are apart, at the most."""
+        return max(s.found.apart for s in self.spans if s.found is not None)
+
+    def _before(self) -> _Span:
+        """One span more, before the first."""
+        until = self.spans[-1].begins
+        first = _FIRST * min(self.short, until)
+        return _Span(until / _BAND, until, first, False)
+
+    def _read(self, i: int, x: np.ndarray) -> np.ndarray:
+        """What a span has at the times ``x`` (columns)."""
+        found = self.spans[i].found
+        assert found is not None
+        return found.value(x)
 
     def _failed(self, x: np.ndarray) -> np.ndarray:
         """The units that have failed by a time by which next to none has."""
@@ -762,12 +850,13 @@ class StagedCurve:
         least = group.units - group.k + 1 if group.switching == 1.0 else 1
         return self._failed(np.asarray(x)) ** least >= _NONE
 
-    def _to_settled(self, group, level, whole: _Over, typical: float) -> None:
+    def _to_settled(self, typical: float) -> None:
         """Where it is as good as in its long run, if before its end."""
-        chain = Staged(group, level)
+        found = _long_run(self.group, None)
+        self.long_run = found.value
+        chain = Staged(self.group, LEVELS[found.at])
+        whole = _Over(chain, Work())
         steady = _read(chain, _steady(chain))
-        down, fails, units = map(float, steady)
-        self.long_run = StandbyLongRun(1.0 - down, fails, units, down)
         time = typical
         row = whole.after(whole.start, [time])[0]
         while time < self.end:
@@ -787,14 +876,16 @@ class StagedCurve:
         out = np.zeros((5, flat.size))
         within = np.minimum(flat, self.end)
         out[2], some = self._failed(within), self._some(within)
-        while some.any() and within[some].min() < self.begins[-1]:
-            self._span()
+        while some.any() and within[some].min() < self.spans[-1].begins:
+            self._one_more()
         above = math.inf
-        for begins, pieces in zip(self.begins, self.spans):
-            here = some & (within >= begins) & (within < above)
+        for i, span in enumerate(self.spans):
+            here = some & (within >= span.begins) & (within < above)
             if here.any():
-                out[:, here] = pieces(within[here])
-            above = begins
+                out[:, here] = self._read(i, within[here])
+                if i < self.kept:
+                    out[1:3, here] += self.offsets[i][:, None]
+            above = span.begins
         if self.long_run is not None:
             past = np.maximum(flat - self.end, 0.0)
             late = flat > self.end
@@ -804,6 +895,18 @@ class StagedCurve:
             out[1] += self.long_run.failure_frequency * past
             out[2] += self.long_run.unit_failure_frequency * past
         return np.maximum(out, 0.0).reshape(5, *np.shape(x))
+
+    def _one_more(self) -> None:
+        """A span before the first, worked out as it is asked for."""
+        span, like = self._before(), []
+        if self.like is not None:
+            while len(self.like.spans) <= len(self.spans):
+                self.like._one_more()
+            like = [self.like.spans[len(self.spans)]]
+        _follow(self.group, [span], like)
+        assert span.found is not None
+        _told(span.found)
+        self.spans.append(span)
 
     def down_at(self, x: np.ndarray) -> np.ndarray:
         """The probability of being down at each time ``x``."""
@@ -828,9 +931,10 @@ class StagedCurve:
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         """The edges of its pieces."""
-        edges = np.unique(
-            np.concatenate([pieces.edges for pieces in self.spans])
-        )
+        found = [
+            s.found.value.edges for s in self.spans if s.found is not None
+        ]
+        edges = np.unique(np.concatenate(found))
         return edges[(edges >= start) & (edges <= stop)]
 
 
@@ -841,19 +945,14 @@ def over_time(group: Group, horizon: float) -> StagedCurve:
     if typical == math.inf:
         typical = 1.0
     reach = typical * 2.0 ** math.ceil(math.log2(max(horizon / typical, 1e-6)))
-    return _told(_over_time(group, _was(group), reach))
+    curve = _over_time(group, _was(group), reach)
+    return _told(_Found(curve, 0, curve.apart))
 
 
 @functools.lru_cache(maxsize=32)
-def _over_time(group: Group, was: Optional[Group], horizon: float) -> _Found:
-    """``over_time``, at the level of the group as it ``was``."""
-    typical = begun(group.life)[0].typical
-    soon = min(typical, horizon) * np.geomspace(1e-3, 1.0, 30)
-    times = np.append(soon, np.linspace(soon[-1], horizon, 40))
-
-    def value(level: Level) -> tuple:
-        curve = StagedCurve(group, level, horizon)
-        return curve, curve._at(times)[:3].ravel()
-
-    at = -1 if was is None else _over_time(was, None, horizon).at
-    return _settled(value, at)
+def _over_time(
+    group: Group, was: Optional[Group], horizon: float
+) -> StagedCurve:
+    """``over_time``, at the levels of the group as it ``was``."""
+    like = None if was is None else _over_time(was, None, horizon)
+    return StagedCurve(group, horizon, like)

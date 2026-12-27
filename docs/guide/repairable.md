@@ -829,7 +829,7 @@ off_line.mean_time_to_first_failure() / year / 1000    # -> 14.05   and with 8 h
 
 Nearly every failure of the last pair is one pump failing in the 8 hours that the other is being replaced. A system that planned work takes down has *not* failed, and what fails while it is down for it is no failure of the system: both are the simulation's rules, and those of `first_failure_bounds`. Two such units take up to some seconds, and three sometimes; a larger part is mostly refused. So is a time just after one at which many units are due together at an age, where the levels do not agree closely enough (a looser `rtol` takes it).
 
-Common-cause groups and standby groups (load-sharing groups and blocks of identical units too) are in the chain when their units have exponential lives and repairs, exactly: a group's shared causes strike its members together, as the simulation's do, and a standby group's own chain of its units goes beside the rest, from every unit ready or, with `state="stationary"`, from its long-run state.
+Common-cause groups and standby groups (load-sharing groups and blocks of identical units too) are in the chain, exactly when their units have exponential lives and repairs: a group's shared causes strike its members together, as the simulation's do, and a standby group's own chain of its units goes beside the rest, from every unit ready or, with `state="stationary"`, from its long-run state. Units of any other lives and repairs are followed as above, from new: the members of a [`Shocks`](common-cause.md) group, and the units of a [standby group](#standby-groups), of two, three or, mostly, no more.
 
 ```python
 from repyability import BetaFactor, CCFGroup
@@ -846,11 +846,11 @@ tied = RepairableRBD(     # the exponential pair above, a tenth of its failures 
 tied.mean_time_to_first_failure()   # -> 441.4 (650 without the common cause)
 ```
 
-A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place for these, its components each as `(node, component)`, so it takes the same route as the system drawn flat, unless something couples it (repair crews that jobs wait for, in it or beside it; common-cause, maintenance or shutdown groups in it) or it is given a state. Anything else (replacement on condition, maintenance groups and shutdowns; a redundant part with units that may be dead on arrival and no dates; common-cause or standby groups of units that are not exponential; a coupled sub-system; a redundant part too large) refuses and says why. `method="simulate"` then estimates it from simulated histories (the share with no failure by `t`; the mean needs a `t_simulation` and is a lower bound if some runs do not fail by then). Pass `state` to start from the plant as it is now, as `point_availability` does; a unit that is down is in a repair.
+A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place for these, its components each as `(node, component)`, so it takes the same route as the system drawn flat, unless something couples it (repair crews that jobs wait for, in it or beside it; common-cause, maintenance or shutdown groups in it) or it is given a state. Anything else (replacement on condition, maintenance groups and shutdowns; a redundant part with units that may be dead on arrival and no dates; a standby group of units that are not exponential from its long-run state; a coupled sub-system; a redundant part too large) refuses and says why. `method="simulate"` then estimates it from simulated histories (the share with no failure by `t`; the mean needs a `t_simulation` and is a lower bound if some runs do not fail by then). Pass `state` to start from the plant as it is now, as `point_availability` does; a unit that is down is in a repair.
 
 ### Bounds where the exact values refuse
 
-Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance on condition, groups of units that wear, and redundant parts too large for the exact values included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
+Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance on condition, and redundant parts too large for the exact values included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
 
 ```python
 part = {
@@ -1775,8 +1775,39 @@ the pair is up 0.9910.)
   repairs of 300 h each the pair is up 0.99644 of its first 2,500 h and has
   failed 0.1037 times (60,000 runs: 0.99638, -1.2 standard errors, and 0.1050,
   +0.9). A life of a fixed length is not.
-  More units, and over time a warm pair with a switch that can fail, are
-  simulated, for now.
+- **Any other group, with any lives and repairs.** Three units or more, more
+  than one needed, and over time a warm pair whose switch can fail: each life
+  and each repair is written as a few *stages* that pass into one another, so
+  that the group is a Markov chain again, of who is running, waiting and in
+  repair and how far each has come, with alike units counted and not told
+  apart. The chain is made finer until two in a row agree to 0.1%, and it
+  warns, with how far apart they were, where they do not. Three pumps of which
+  two must run, the third cold on the bench, each lasting 8,000 hours or so
+  and mended in about 120:
+
+  ```python
+  duty = {
+      "reliability": surv.Weibull.from_params([8000, 2.5]),
+      "repairability": surv.LogNormal.from_params([np.log(120), 0.7]),
+  }
+  trio = RepairableRBD(
+      [("s", "pumps"), ("pumps", "t")],
+      {"pumps": {**duty, "standby": {"units": 3, "k": 2}}},
+  )
+  trio.mean_unavailability()                  # -> 0.000469
+  trio.system_failure_frequency() * 8760      # -> 0.0536    a year
+  trio.mean_time_to_first_failure() / 8760    # -> 18.68     years
+  ```
+
+  400 runs of 2,000,000 h find 0.000477 (+0.9 standard errors). Over time,
+  they are short of a pump with the chance 0.00055 a year from new, by when
+  that has happened 0.0308 times (400,000 runs: 0.0307, -0.6 standard
+  errors). A value in the long run takes under a second, and one over time
+  some seconds for a pair and up to a minute for three units. The chain has
+  2,400 states at the most: enough for three units of most lives and repairs,
+  or four where the lives or the repairs are exponential. A larger group is
+  refused, and so are units dead on arrival, lives of a fixed length and, over
+  time, repairs of one.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
   whatever their units' models, in Python.
 
@@ -1832,9 +1863,12 @@ point.
   the group is a Markov chain on how many units work (a birth-death
   chain), and its long-run values are exact and its values over time
   numerical, as for a standby group (with limited crews too, while the
-  group's units are the crews' only jobs).
-- **Simulation.** Any other life (a Weibull baseline, say) is simulated, in
-  Python: `availability`, `cost` and `compare`.
+  group's units are the crews' only jobs). With any other life (a Weibull
+  baseline, say) or repair they are numerical too, from the chain of its
+  units' stages (see [standby groups](#standby-groups)), up to three units or
+  so.
+- **Simulation.** `availability`, `cost` and `compare` simulate a group of any
+  lives and repairs, in Python.
 - **Not taken yet:** maintenance or tests, imperfect repair, a duty,
   covariates over time, an upgrade, a maintenance group, a common-cause
   group, or an `"instant"` repair.

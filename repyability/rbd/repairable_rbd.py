@@ -4533,9 +4533,8 @@ class RepairableRBD(RBD):
 
         Everything else (replacement on condition, maintenance groups and
         shutdowns; a redundant part with units that may be dead on arrival,
-        but beside dates; common-cause or standby groups of units that are
-        not exponential;
-        a coupled sub-system; a redundant part of too many states, or whose
+        but beside dates; a standby group of units that are not exponential
+        from its long-run state; a coupled sub-system; a redundant part of too many states, or whose
         levels do not agree to ``rtol``) refuses and points to
         ``method="simulate"``, which reads the first failures off
         [`simulate_timelines`][repyability.RepairableRBD.simulate_timelines]:

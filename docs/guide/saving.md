@@ -226,10 +226,10 @@ The nodes can change a route:
   exact methods refuse.
 - **Standby groups.** A group's long-run values are exact from its own Markov
   chain when its units' lives and repair times are exponential, and its values
-  over time numerical, from the same chain followed by uniformization. A pair
-  of units with any other lives and repairs is numerical in the long run, and
-  over time but for a warm pair whose switch can fail (see [Standby
-  groups](repairable.md#standby-groups)); a larger group of them is refused.
+  over time numerical, from the same chain followed by uniformization. A group
+  of units with any other lives and repairs is numerical, in the long run and
+  over time (see [Standby groups](repairable.md#standby-groups)); one of too
+  many units, mostly four or more, is refused.
 - **Repair crews.** Fewer `repair_crews` than components make components wait
   for each other. With exponential lives and repairs, the long-run values
   and the importance measures are then exact from a Markov chain of the

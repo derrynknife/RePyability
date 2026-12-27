@@ -321,9 +321,8 @@ of 6 000 for `tolerance=0.0005`.
 - **What the twin leaves out.** What ties the components together: a limit
   on repair crews, and maintenance groups. And, component by component,
   what the exact methods over time do not take: a standby group's switching
-  (unless its units are exponential, when its own chain follows it, or it
-  is a pair, cold or with a switch that never fails, which renewal
-  equations do), whose
+  (unless its own chain follows it, as it does but for more units than some
+  three or four that are not exponential), whose
   units then operate together; imperfect repair (but minimal repair,
   which the exact methods take, its repairs taking time or not); and
   inspections they do not take
@@ -371,8 +370,8 @@ instead, see [Conditional runs](#conditional-runs).)
 
 ## Conditional runs
 
-A system needs simulating when some of it does: a warm standby pair of
-units that wear and a switch that can fail, a nested RBD sharing a repair
+A system needs simulating when some of it does: a warm standby pair of units
+that wear, some dead on arrival, and a switch that can fail, a nested RBD sharing a repair
 crew, a unit repaired imperfectly. The
 rest is usually independent components, whose point availabilities and
 expected events are exact, and whose randomness is most of a plain run's
@@ -383,7 +382,7 @@ probability its availability with them held so gives, and each simulation
 contributes its expected values given its modules' histories
 (Rao-Blackwell). Twelve units in a line and a standby pair of Weibull
 pumps, whose spare ages a twentieth as fast while it waits, and is switched
-in 999 times in 1,000:
+in 999 times in 1,000 (and of which one new pump in 1,000 is dead on arrival):
 
 ```python
 line = {
@@ -394,7 +393,7 @@ line = {
     for i in range(12)
 }
 pumps = {
-    "reliability": surv.Weibull.from_params([800, 2.0]),
+    "reliability": surv.Weibull.from_params([800, 2.0], f0=0.001),
     "repairability": surv.Weibull.from_params([40, 1.5]),
     "standby": {"units": 2, "dormancy_factor": 0.05, "switching_probability": 0.999},
 }
@@ -408,12 +407,12 @@ line_plain = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed
 line_run = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed=1,
                                      conditional=True)
 line_run.conditional.modules                               # ('pumps',)
-line_plain.mean_availability_interval().standard_error    # -> 9.80e-05
-line_run.mean_availability_interval().standard_error      # -> 2.26e-05
+line_plain.mean_availability_interval().standard_error    # -> 9.81e-05
+line_run.mean_availability_interval().standard_error      # -> 2.31e-05
 line_run.mean_availability_interval().estimate            # -> 0.98853
 ```
 
-The conditional run is worth 19 times as many plain simulations, in about
+The conditional run is worth 18 times as many plain simulations, in about
 twice the time: it simulates the pumps alone, and the line's part of the
 error is gone (by the law of total variance, what is left is the pumps').
 `analysis_routes()["availability"]` names the modules a conditional run
@@ -430,12 +429,12 @@ own:
 
 ```python
 line_default = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed=1)
-line_default.mean_availability_interval().standard_error   # -> 2.26e-05   the conditional run's
+line_default.mean_availability_interval().standard_error   # -> 2.31e-05   the conditional run's
 line_default.conditional.whole                             # True
 ```
 
 It costs a plain run, the modules' simulations and the exact part: here about
-three times a plain run's time, for a standard error 4.3 times smaller.
+three times a plain run's time, for a standard error 4.2 times smaller.
 `conditional=False` keeps the simulations' own means; `conditional=True`
 leaves the rest of the simulation out, for the same means in less time,
 without the spread.

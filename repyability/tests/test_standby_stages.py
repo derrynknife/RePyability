@@ -258,8 +258,8 @@ GROUPS = {
     "two of four, one crew": lambda: group(
         W([1000, 1.5]), E([0.01]), 1, units=4, k=2
     ),
-    "a block of three": lambda: group(
-        LIFE, MENDED, key="identical", units=3, k=2
+    "a block of three, one crew": lambda: group(
+        LIFE, MENDED, 1, key="identical", units=3, k=2
     ),
     "some never fail": lambda: group(
         W([1000, 2.5], lfp_p=0.8), MENDED, units=3, k=2

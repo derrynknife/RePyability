@@ -101,8 +101,9 @@ the long run, of:
 - units that may have to wait for a repair crew, that one cause can fail
   together or that depend on each other, where a life or a repair is not
   exponential;
-- standby units whose lives or repairs are not exponential, unless they are a
-  pair of which one is needed;
+- standby units whose lives or repairs are not exponential, where there are
+  too many of them (mostly four or more), some are dead on arrival or a life
+  is of a fixed length, unless they are a pair of which one is needed;
 - units replaced on set dates or on condition of which some are dead on
   arrival, where a repair takes time;
 - units that a repair or a service restores only partly;

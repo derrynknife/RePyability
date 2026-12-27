@@ -501,6 +501,21 @@ and tested against).
   `test_first_failure_dates.py` and `accuracy/first_failures_on_dates.py`
   check them; the latter's `InTurn` writes out what happens on a date, unit by
   unit.
+- **A standby or load-sharing group of any lives and repairs is the group's
+  chain with stages in it** (`_standby_stages`: `Staged`, whose places and
+  steps copy `_events._StandbyGroup`'s rules as `_standby_chain` does, each
+  life and repair in `_exponentials.stages`). It takes what the pairs' own
+  methods (below) do not, which are asked first, so that their answers stay as
+  they are; and it is a part (`part`) of the first failure's chain, for pairs
+  too. Over time a small chance is right to a share of itself only if the
+  lives are followed no further than the time asked for, so a curve is cut
+  into spans of time (`_Span`), each worked out by itself at one of the
+  `LEVELS` after another until two agree, all within one budget of work. A
+  block of identical units with a crew each is left to its units drawn out,
+  whose own curves are closer. `test_standby_stages.py` holds it to the chain
+  of exponential units, the pairs' methods, a chain with every unit told apart
+  and the simulation; `accuracy/standby_groups_that_wear.py` to every state
+  followed.
 - **A cold standby pair of lives or repairs that are not exponential
   copies the same rules** (`_events._StandbyGroup`: a cold spare does not
   age and is switched in as new, a repaired unit fills the empty position

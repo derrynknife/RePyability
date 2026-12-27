@@ -1519,6 +1519,12 @@ def _standby_in_stages(rbd, node, over_time: bool = False) -> bool:
     if message is None:
         return False
     why = _standby_stages.why_not(rbd, node, over_time)
+    if rbd._standby[node].key == "identical" and _standby_crews(rbd) is None:
+        # (Each goes its own way, which its own curve has more closely.)
+        why = (
+            "its units do not affect each other (draw them out as components "
+            "of their own, whose values are worked out)"
+        )
     if why is None:
         return True
     ends = ": simulate it with availability() or cost()."
