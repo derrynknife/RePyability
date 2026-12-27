@@ -3438,8 +3438,8 @@ def _lasting(
     """A time of survival function ``sf`` (quantiles ``splits``; None: no
     time): the least it can be, and the ``_Lasting`` past that (None for a
     fixed time), whose step is told by how the time is spread ``within`` what
-    is asked for of it: the few far longer times of one with a heavy tail may
-    make its standard deviation many times that."""
+    is asked for of it, or where it mostly is: the few far longer times of one
+    with a heavy tail may make its standard deviation many times that."""
     splits = np.asarray(splits, dtype=float)
     splits = splits[np.isfinite(splits) & (splits >= 0.0)]
     top = float(splits.max(initial=0.0))
@@ -3465,8 +3465,8 @@ def _lasting(
     least = _time_range(sf, splits)[0]
     # (A whole number of steps to the most it can be, where the chance that
     # it is over may bend.)
-    reach = min(top, max(within, least))
-    spread = max(math.sqrt(moments(reach)[1]), 1e-6 * reach)
+    reach = min(top, max(within, mostly))
+    spread = math.sqrt(max(variance, moments(reach)[1]))
     top -= least
     return least, _Lasting(
         _from(sf, least),

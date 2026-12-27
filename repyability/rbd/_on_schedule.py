@@ -993,7 +993,8 @@ def summed(
                 after = float(np.median(width))
                 if due == 0.0:
                     first = width[(np.cumsum(chances) > _FIRST) & (width > 0)]
-                    after = min(after, *first[:1])
+                    # (None, where next to none has started by the end.)
+                    after = min([after, *first[:1]])
                 soonest = min(soonest, after)
         if laws and len(sums) > 1:
             # (What one sum leaves of another is a function of its own,
