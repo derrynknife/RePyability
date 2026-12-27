@@ -20,6 +20,11 @@ release between minors that only adds (0.19.1).
   of the method, not of the Python, so `scripts/check_against_lean.py` compares
   the package with a calculator proven right in the same place, on 7,200
   random diagrams, before each release. The package itself does not need Lean.
+- **How sure an event tree's total risk is.**
+  `EventTree.expected_consequence_uncertainty()` gives the spread of the
+  expected consequence, and of each outcome's part and share of it, over
+  plausible values of the tree's numbers, drawn as
+  `outcome_frequencies_uncertainty()` draws them.
 
 ### Changed
 

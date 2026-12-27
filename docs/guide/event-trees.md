@@ -339,9 +339,11 @@ Each result is an [`UncertaintyResult`][repyability.UncertaintyResult],
 its `samples` one frequency a draw. A draw gives an event one value in
 every heading that has it, so here a poor power supply takes out both
 pumping stages at once, as it does in the tree. The samples of different
-outcomes go together, draw by draw, so they can be compared or added up:
-each times its outcome's consequence, they give the expected consequence's
-samples.
+outcomes go together, draw by draw, so they can be compared or added up.
+Where the outcomes have consequences, `expected_consequence_uncertainty`
+takes the same arguments (and `of`) and gives the total risk, and each
+outcome's part and share of it, as such results; the consequences themselves
+are taken as given.
 
 A repaired event's uncertainty is given by role (`{"reliability": ...,
 "repairability": ...}`), as a

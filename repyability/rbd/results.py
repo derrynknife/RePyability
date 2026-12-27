@@ -3600,7 +3600,9 @@ class ExpectedConsequence(_ResultMapping):
     (the total risk), and each outcome's part of it.
 
     Returned by
-    [`EventTree.expected_consequence`][repyability.EventTree.expected_consequence].
+    [`EventTree.expected_consequence`][repyability.EventTree.expected_consequence],
+    and, with the spread of each value but the consequences,
+    [`expected_consequence_uncertainty`][repyability.EventTree.expected_consequence_uncertainty].
 
     Attributes
     ----------
@@ -3608,6 +3610,9 @@ class ExpectedConsequence(_ResultMapping):
         The expected consequence per unit time (fatalities a year, say):
         the sum over the outcomes of each one's frequency times its
         consequence. A float for a number ``t``, an array for an array.
+        Asked how sure it is, an
+        [`UncertaintyResult`][repyability.UncertaintyResult], as is each of
+        the ``contributions``, ``shares`` and ``frequencies``.
     contributions : dict
         ``{outcome: frequency times consequence}``, which add up to
         ``total``.
