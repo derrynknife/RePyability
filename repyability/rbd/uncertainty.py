@@ -17,7 +17,11 @@ in surpyval, already provides. A node's uncertainty is one of
   and the logit scale for one in (0, 1), so that every draw is valid.
   They are every parameter the fit estimated: the distribution's, and a
   limited failure population's share that ever fails (``lfp_p``) and a
-  zero-inflated one's share dead on arrival (``f0``) (#267). An offset
+  zero-inflated one's share dead on arrival (``f0``) (#267). A parameter
+  that the fit put at the end of its range, to which surpyval's covariance
+  gives no spread (a share, exactly from surpyval 0.36, or a renewal
+  process's restoration factor), is held there, as in surpyval's own Wald
+  bounds, with a warning. An offset
   fit's draws are surpyval's refits to resampled data (its
   ``bootstrap()``, 200 refits, picked with replacement), which carry the
   offset's uncertainty too, since its covariance leaves the offset out.
@@ -97,6 +101,7 @@ from typing import (
     Iterable,
     List,
     Optional,
+    Set,
     Tuple,
 )
 
@@ -466,22 +471,75 @@ class _Scale:
         return a + (b - a) / (1.0 + np.exp(-z))
 
 
+def _at_end(value: float, lower, upper) -> bool:
+    """Whether a parameter is on, or past, an end of its range (None for
+    no end), where it has no normal approximation."""
+    return (lower is not None and value <= lower) or (
+        upper is not None and value >= upper
+    )
+
+
+#: What a band leaves out where a share is held at the end of its range
+#: (``_warn_held``), and when to fit the model without that share.
+SHARES_HELD = {
+    "lfp_p": (
+        " (that some units may never fail)",
+        " (lfp=True) if every unit fails in the end",
+    ),
+    "f0": (
+        " (that some units may be dead on arrival)",
+        " (zi=True) if none is dead on arrival",
+    ),
+}
+
+
+def _warn_held(names: List[str], values: List[float], label: str) -> None:
+    """Say that the parameters ``names`` of a fit are held at ``values``,
+    where the fit put them, the ends of their ranges; not with an empty
+    ``label`` (``is_fit``, which only asks whether a model can be
+    drawn)."""
+    if not label:
+        return
+    for name, value in zip(names, values):
+        others, unless = SHARES_HELD.get(name, ("", ""))
+        warnings.warn(
+            f"{label}: its fit puts {name} at the end of its range "
+            f"({float(value):g}), where surpyval's parameter covariance "
+            "gives it no spread. The draws hold it there, so their band "
+            f"leaves out its other values{others}. Fit the model without "
+            f"it{unless}, or give a list of models (refits to resampled "
+            "data, say).",
+            stacklevel=outside_level(),
+        )
+
+
 def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
-    """The fitted model's parameters (``parametric_spec``), their
-    covariance (surpyval's ``covariance()``) and their bounds, checked;
-    with ``held`` (why, and what to do instead), a warning that an
-    estimated offset is held where it was fitted."""
+    """The fitted model's parameters (``parametric_spec``) and, of those
+    its uncertainty varies, their positions, covariance (surpyval's
+    ``covariance()``) and bounds, checked; with ``held`` (why, and what to
+    do instead), a warning that an estimated offset is held where it was
+    fitted. A share that the fit put at the end of its range (exactly,
+    from surpyval 0.36), to which the covariance gives no spread, is not
+    varied, with a warning (``_warn_held``)."""
     spec = _spec(model, label)
     try:
         covariance = covariance_of(model, label)
     except (AttributeError, TypeError, ValueError):
         covariance = None
     if covariance is None:
+        why, instead = "", "Fit it with surpyval"
+        if _by_likelihood(model):
+            why = (
+                " (its fit stopped at no maximum of the likelihood, or it "
+                "was saved without it)"
+            )
+            instead = "Fit it to more data, or with a parameter fixed"
         raise ValueError(
             f"{label}: 'fit' draws from the fitted model's parameter "
             "covariance (surpyval's covariance(), from a maximum-likelihood "
-            "fit), which this model does not have. Fit it with surpyval, or "
+            f"fit), which this model does not have{why}. {instead}, or "
             "give distributions over its parameters or a list of models."
+            + ("" if held is None or not _resampled(model) else f" {held[1]}")
         )
     covariance = np.atleast_2d(np.asarray(covariance, dtype=float))
     params = np.asarray(spec.params, dtype=float)
@@ -492,16 +550,20 @@ def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
             f"finite {k} x {k} matrix; give distributions over its "
             "parameters or a list of models instead."
         )
-    for (lower, upper), value in zip(spec.bounds, params):
-        if (lower is not None and value <= lower) or (
-            upper is not None and value >= upper
-        ):
+    varied, ends = [], []
+    for j, ((lower, upper), value) in enumerate(zip(spec.bounds, params)):
+        if not _at_end(value, lower, upper):
+            varied.append(j)
+        elif not covariance[j].any():
+            ends.append(j)
+        else:
             raise ValueError(
-                f"{label}: a fitted parameter, {value!r}, is on the edge of "
-                f"its range ({lower}, {upper}), so it has no normal "
+                f"{label}: a fitted parameter, {float(value)!r}, is on the "
+                f"edge of its range ({lower}, {upper}), so it has no normal "
                 "approximation there; give distributions over its "
                 "parameters or a list of models instead."
             )
+    _warn_held([spec.names[j] for j in ends], list(params[ends]), label)
     if held is not None and _offset_estimated(model):
         why, instead = held
         warnings.warn(
@@ -511,7 +573,12 @@ def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
             f"was fitted and the spread drawn is too narrow. {instead}",
             stacklevel=outside_level(),
         )
-    return spec, params, covariance, list(spec.bounds)
+    return (
+        spec,
+        varied,
+        covariance[np.ix_(varied, varied)],
+        [spec.bounds[j] for j in varied],
+    )
 
 
 #: The refits an offset fit's draws are picked from (surpyval's
@@ -542,7 +609,27 @@ def _fit_draws(model, n: int, rng: np.random.Generator, label: str) -> list:
         if refits:
             return [refits[i] for i in rng.integers(len(refits), size=n)]
         return _covariance_draws(model, n, rng, label, held)
+    if n == 0 and _resampled(model):
+        return []  # drawn from its refits, which need no covariance
     return _covariance_draws(model, n, rng, label)
+
+
+def _by_likelihood(model) -> bool:
+    """Whether surpyval fitted ``model`` by maximum likelihood (its
+    ``maximum``)."""
+    maximum = getattr(fitted_object(model), "maximum", None)
+    return maximum not in (None, "not applicable", "unknown")
+
+
+def _resampled(model) -> bool:
+    """Whether ``"fit"`` draws ``model`` from surpyval's refits of it to
+    resampled data, and so needs no covariance: an offset fit by maximum
+    likelihood that has its data."""
+    return (
+        bool(getattr(model, "offset", False))
+        and _by_likelihood(model)
+        and _data(model) is not None
+    )
 
 
 #: What surpyval's ``maximum`` says of a fit whose likelihood has none, and
@@ -757,18 +844,24 @@ def _bootstrap(model, label: str):
     return models, None
 
 
+def _data(model) -> Optional[dict]:
+    """The data ``model`` was fitted to, from surpyval's saved form of it
+    with them; None where it does not have them."""
+    try:
+        return model.to_dict(with_data=True).get("data") or None
+    except SAVE_ERRORS:
+        return None
+
+
 def _first_failure(model) -> Optional[float]:
     """The earliest time by which a unit of ``model``'s data is known to
     have failed (an exact failure, a left-censoring time or an interval's
     upper end; for a zero-inflated fit not its units dead on arrival, at
     0, nor a left-censoring time, which that share meets), past which no
     offset is possible on these data; None where no unit is known to have
-    failed. From surpyval's saved form of the model with its data."""
-    try:
-        data = model.to_dict(with_data=True).get("data")
-    except SAVE_ERRORS:
-        return None
-    if not data:
+    failed, or the model does not have its data."""
+    data = _data(model)
+    if data is None:
         return None
     x = np.asarray(data["x"], dtype=float)
     c = np.asarray(data["c"])
@@ -786,7 +879,10 @@ def _warn_refits(model, refits, label: str) -> None:
     a consistent one, with how many refits put the offset past the data's
     first failure; and, where the refits are rough (any with no finite
     maximum or left out, or more than ``UNVERIFIED_SHARE`` at an
-    unverified maximum), how many of each."""
+    unverified maximum), how many of each. Nothing with an empty ``label``
+    (``_refits_fail``, which only asks whether any refit is there)."""
+    if not label:
+        return
     if _offset_estimated(model):
         first = _first_failure(model)
         past = (
@@ -850,8 +946,10 @@ def _covariance_draws(
     label: str,
     held: Optional[Tuple[str, str]] = None,
 ) -> list:
-    spec, params, covariance, bounds = _fit_covariance(model, label, held)
-    k = len(params)
+    spec, varied, covariance, bounds = _fit_covariance(model, label, held)
+    # A row of parameters a draw, those not varied as they were fitted.
+    drawn = np.tile(np.asarray(spec.params, dtype=float), (n, 1))
+    params = np.asarray(spec.params, dtype=float)[varied]
     scales = [_Scale(lower, upper) for lower, upper in bounds]
     # The delta method: the covariance on the unbounded scale.
     slopes = np.array([sc.slope(v) for sc, v in zip(scales, params)])
@@ -860,8 +958,8 @@ def _covariance_draws(
     scaled = 0.5 * (scaled + scaled.T)
     values, vectors = np.linalg.eigh(scaled)
     root = vectors * np.sqrt(np.clip(values, 0.0, None))
-    z = centre + rng.standard_normal((n, k)) @ root.T
-    drawn = np.column_stack(
+    z = centre + rng.standard_normal((n, len(varied))) @ root.T
+    drawn[:, varied] = np.column_stack(
         [sc.inverse(z[:, j]) for j, sc in enumerate(scales)]
     )
     return [as_own(spec.build(row)) for row in drawn]
@@ -985,6 +1083,8 @@ class _Rebuilt:
                 f"not line up with its covariance's ({self.names}). Give a "
                 "list of models instead."
             )
+        if covariance.shape == (k, k):
+            covariance = self._held_at_ends(covariance, params)
         if covariance.shape != (k, k) or not np.all(np.isfinite(covariance)):
             raise ValueError(
                 f"{label}: the fitted model's parameter covariance is not a "
@@ -999,6 +1099,21 @@ class _Rebuilt:
                 "its own parameters; give a list of models instead."
             )
         self.bounds = self._bounds()
+
+    def _held_at_ends(
+        self, covariance: np.ndarray, params: np.ndarray
+    ) -> np.ndarray:
+        """``covariance`` with no variance for the parameters, but a
+        mixture's weights, that the fit put on the edge of their range (the
+        restoration factor of a repair that leaves a unit as new, say),
+        whose row surpyval gives as ``nan`` beside others that it does not:
+        every draw keeps them, which a warning says (``_warn_held``)."""
+        held = np.all(np.isnan(covariance), axis=1)
+        if held.all() or np.any(held[len(held) - self.m :]):  # noqa: E203
+            return covariance
+        names = [name for name, at in zip(self.names, held) if at]
+        _warn_held(names, list(params[held]), self.label)
+        return _without(covariance, held)
 
     def rebuild(self, values):
         """The node model with the fit's parameters at ``values`` (in the
@@ -1053,17 +1168,15 @@ class _Rebuilt:
             value = self.params[j]
             low = None if low is None else float(low)
             high = None if high is None else float(high)
-            if (low is not None and value <= low) or (
-                high is not None and value >= high
-            ):
+            if _at_end(value, low, high):
                 what = (
                     "a fitted weight"
                     if j >= k
                     else f"its fitted {self.names[j]}"
                 )
                 raise ValueError(
-                    f"{self.label}: {what}, {value!r}, is on or past the "
-                    f"edge of its range ({low}, {high}), so it has no "
+                    f"{self.label}: {what}, {float(value)!r}, is on or past "
+                    f"the edge of its range ({low}, {high}), so it has no "
                     "normal approximation there; give a list of models "
                     "instead (refits to resampled data, say)."
                 )
@@ -1123,13 +1236,17 @@ def _held_at_fit(
     keeps them; surpyval's ``with_params`` holds them at the fitted
     values whatever it is given, so a missing value is given as 0."""
     held = np.all(np.isnan(covariance), axis=1)
-    if not held.any():
-        return covariance, params
+    params = np.where(held & ~np.isfinite(params), 0.0, params)
+    return _without(covariance, held), params
+
+
+def _without(covariance: np.ndarray, held) -> np.ndarray:
+    """``covariance`` with no variance for the entries ``held``, which
+    every draw then keeps."""
     covariance = covariance.copy()
     covariance[held, :] = 0.0
     covariance[:, held] = 0.0
-    params = np.where(held & ~np.isfinite(params), 0.0, params)
-    return covariance, params
+    return covariance
 
 
 def _unit_like(node, params, prediction=None):
@@ -1220,8 +1337,9 @@ def _rebuilt_draws(
 
 def is_fit(model) -> bool:
     """Whether ``"fit"`` can draw ``model``: a surpyval parametric fit with
-    a finite parameter covariance, its parameters inside their ranges, a
-    fitted model surpyval rebuilds by ``with_params`` (a regression, a
+    a finite parameter covariance, its parameters inside their ranges, an
+    offset fit that surpyval can refit to resampled data (``_resampled``),
+    a fitted model surpyval rebuilds by ``with_params`` (a regression, a
     degradation or repairable-unit process, a mixture), or a Bayesian fit
     (its posterior)."""
     if isinstance(model, PosteriorPredictive):
@@ -1233,16 +1351,64 @@ def is_fit(model) -> bool:
     return True
 
 
+def _refits_fail(model) -> bool:
+    """Whether an offset fit with no covariance has no refit to resampled
+    data to be drawn from either, every one of them failing (as of a fit
+    to three failures). ``is_fit`` takes it for one that can be drawn, as
+    only the refits tell; surpyval keeps them on the model, for its
+    draws."""
+    if not _resampled(model):
+        return False
+    try:
+        _covariance_draws(model, 0, np.random.default_rng(0), "")
+    except (ValueError, TypeError, AttributeError):
+        return not _bootstrap(model, "")[0]
+    return False
+
+
+def left_out(
+    models: Mapping[Hashable, Any], label: Callable[[tuple], str]
+) -> Set[Hashable]:
+    """The names of ``models`` whose model the uncertainty drawn when none
+    is given leaves as it is, since ``"fit"`` cannot draw it (``is_fit``,
+    ``_refits_fail``). Of those that surpyval fitted by maximum likelihood
+    a warning each, naming all that hold the fit (by their ``label``): a
+    band without its uncertainty is too narrow."""
+    holding: Dict[int, List[Hashable]] = {}
+    for name, model in models.items():
+        if not is_fit(model) or _refits_fail(model):
+            holding.setdefault(id(fitted_object(model)), []).append(name)
+    for names in holding.values():
+        model = models[names[0]]
+        if not _by_likelihood(model):
+            continue
+        draws = (
+            _covariance_draws if _is_distribution(model) else _rebuilt_draws
+        )
+        try:
+            draws(model, 0, np.random.default_rng(0), label(tuple(names)))
+        except (ValueError, TypeError, AttributeError) as error:
+            warnings.warn(
+                f"{error} Left as it was fitted, it makes the band drawn by "
+                "default too narrow.",
+                stacklevel=outside_level(),
+            )
+    return {name for names in holding.values() for name in names}
+
+
 def fitted_together(
-    models: Mapping, joined: Iterable[Iterable[Hashable]] = ()
+    models: Mapping,
+    joined: Iterable[Iterable[Hashable]] = (),
+    kind: str = "node",
 ) -> Dict[Hashable, str]:
     """The uncertainty drawn when none is given (#184): ``"fit"`` for each
     of ``models`` (by name) that is a surpyval fit with a parameter
     covariance, the names that share one fit (``shares_fit``), or are
-    ``joined``
-    (a common-cause group's members, say), given together in a tuple, so
-    that they share their draws."""
-    fitted = [name for name, model in models.items() if is_fit(model)]
+    ``joined`` (a common-cause group's members, say), given together in a
+    tuple, so that they share their draws; with a warning of each fit
+    left out (``left_out``), ``kind`` what the names are of."""
+    out = left_out(models, lambda names: input_label(kind, names))
+    fitted = [name for name in models if name not in out]
     parent = {name: name for name in fitted}
 
     def root(name):
@@ -1649,8 +1815,11 @@ def varied_parameters(
             )
         if getattr(model, "offset", False):
             _warn_no_estimate(model, label)
-        _, params, covariance, bounds = _fit_covariance(model, label, held)
-        return list(range(len(params))), params, covariance, bounds
+        fitted, varied, covariance, bounds = _fit_covariance(
+            model, label, held
+        )
+        params = np.asarray(fitted.params, dtype=float)[varied]
+        return varied, params, covariance, bounds
     if isinstance(spec, Mapping):
         if not spec:
             raise ValueError(f"{label}: no parameter distributions given.")

@@ -3155,7 +3155,7 @@ class Network:
         are left as they are, is warned about."""
         given = uncertainty is not None
         if uncertainty is None:
-            uncertainty = fitted_together(self.models)
+            uncertainty = fitted_together(self.models, kind="element")
             if not uncertainty:
                 raise ValueError(
                     "No link's or node's model is a surpyval fit with a "

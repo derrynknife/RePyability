@@ -1034,12 +1034,16 @@ class Repairable:
                         achievable, items=n_simulations, random_state=seed
                     )
                     break
-                except (ValueError, FloatingPointError):
+                except (ValueError, FloatingPointError) as error:
+                    reason = error
                     achievable //= 2
             if result is None:
-                raise ValueError(
-                    "could not simulate the failure process; the model may be "
-                    "degenerate."
+                raise Refused(
+                    "the times to this model's failures cannot be simulated, "
+                    "so their expected values are not known (a failure that "
+                    "may never come has an infinite one). Ask for "
+                    "optimal_overhaul_policy, which does not need them. "
+                    f"surpyval says: {reason}"
                 )
         if achievable < max_failures:
             warnings.warn(
@@ -1091,7 +1095,10 @@ class Repairable:
         If the simulation fails at a high failure count (surpyval's
         simulator can, for near-minimal repair), it is retried with the
         count halved until it succeeds, with a warning; ``ValueError`` is
-        then raised, as ``n`` failures were not reached.
+        then raised, as ``n`` failures were not reached. A model whose
+        units can stop failing for good (an ARI process of a falling
+        intensity) is refused, by surpyval from 0.36: a failure that may
+        never come has an infinite expected time.
 
         Parameters
         ----------
