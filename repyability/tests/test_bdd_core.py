@@ -2,6 +2,8 @@
 held to the path-set route on random diagrams and through the public
 methods, and run where the path sets are too many to list."""
 
+from math import comb
+
 import numpy as np
 import pytest
 import surpyval as surv
@@ -397,3 +399,47 @@ def test_looking_ahead_narrows_the_frontier():
         assert ahead <= plain
         cheaper += ahead < plain
     assert cheaper >= 4
+
+
+@pytest.mark.parametrize("need", [1, 10])
+def test_many_bridges_side_by_side_are_worked_out(need):
+    # Twenty bridges side by side, of which ``need`` are needed, their
+    # edges listed a layer at a time: the greedy orders open every bridge
+    # before they finish one, and the diagram was refused as too meshed.
+    # Back from the output, each bridge is finished before the next.
+    n, p = 20, 0.9
+    layers = "sa sb ac bc ad be cd ce dj ej jt".split()
+    edges = [
+        (u if u == "s" else f"{u}{i}", v if v == "t" else f"{v}{i}")
+        for u, v in layers
+        for i in range(n)
+    ]
+    nodes = {n for e in edges for n in e} - {"s", "t"}
+    rbd = NonRepairableRBD(
+        edges,
+        {v: FixedEventProbability.from_params(1.0 - p) for v in nodes},
+        k={"t": need},
+    )
+    assert not rbd.structure_check["is_too_meshed"]
+    one = p * (2 * p**2 + 2 * p**3 - 5 * p**4 + 2 * p**5)
+    terms = [
+        comb(n, j) * one**j * (1.0 - one) ** (n - j) for j in range(n + 1)
+    ]
+    assert rbd.sf() == pytest.approx(sum(terms[need:]), rel=1e-12)
+    assert rbd.ff() == pytest.approx(sum(terms[:need]), rel=1e-9)
+
+
+def test_the_order_from_the_output_does_not_need_the_drawing_s_order():
+    # Its cost hardly depends on the order in which the edges are listed.
+    edges = [(u, v) for u, v in bridges(6)]
+    costs = set()
+    for seed in range(5):
+        order = np.random.default_rng(seed).permutation(len(edges))
+        reduction = modular._Reduction(
+            RBD([edges[i] for i in order]).G, "s", "t"
+        )
+        reduction.run()
+        rest = (reduction.pred, reduction.succ, modular._SOURCE, modular._SINK)
+        found = bdd._from_output(sorted(reduction.alive), *rest)
+        costs.add(bdd._cost(found, *rest))
+    assert max(costs) <= 2 * min(costs)

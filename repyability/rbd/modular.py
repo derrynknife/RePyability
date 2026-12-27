@@ -1220,8 +1220,12 @@ class _Reduction:
 
     def run(self) -> None:
         work = [_SINK] + sorted(self.alive, reverse=True)
-        while work:
-            v = work.pop()
+        # The vertices fed by one that has changed and feeds nothing else:
+        # their predecessors may have become a k-out-of-n group. Looked at
+        # when nothing else is left to.
+        votes: list = []
+        while work or votes:
+            v = work.pop() if work else votes.pop()
             if v != _SINK and v not in self.alive:
                 continue
             changed = (
@@ -1232,6 +1236,9 @@ class _Reduction:
             )
             if changed:
                 work.extend(changed)
+                for u in changed:
+                    if u >= 0 and len(self.succ[u]) == 1:
+                        votes.extend(self.succ[u])
 
     def _module(self, kind: int, members: Sequence[int], k: int = 0) -> int:
         # Members of the same kind of series or parallel module are merged

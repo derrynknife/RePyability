@@ -89,11 +89,14 @@ def order(
 ) -> List[int]:
     """A topological order of ``vertices`` that keeps the frontier narrow.
 
-    Three orders are tried (``CANDIDATES``): a greedy one, which at each
+    Four orders are tried (``CANDIDATES``): a greedy one, which at each
     step takes the ready vertex (every predecessor decided) that leaves
-    the smallest frontier; the breadth-first one; and a greedy one that
+    the smallest frontier; the breadth-first one; a greedy one that
     looks a vertex ahead, taking the ready vertex that leaves the smallest
-    frontier after the best vertex to follow it. The one whose frontiers
+    frontier after the best vertex to follow it; and the depth-first one
+    back from the output, which finishes a branch before it starts the
+    next, where the greedy ones may open them all (a large diagram of
+    nested groups with a mesh here and there). The one whose frontiers
     would give the smallest diagram (the sum over the steps of two to the
     frontier's size) is kept."""
     vertices = sorted(vertices)
@@ -213,12 +216,47 @@ def _look_ahead(vertices, pred, succ, source, sink) -> List[int]:
     return _greedy(vertices, pred, succ, source, sink, ahead=True)
 
 
+def _from_output(vertices, pred, succ, source, sink) -> List[int]:
+    """The depth-first order back from the output: each vertex right after
+    what feeds it, the predecessor furthest from the input first (so that
+    the short branches, whose few vertices wait, come last)."""
+    depth = {source: 0}
+    for v in _breadth_first(vertices, pred, succ, source):
+        depth[v] = 1 + max((depth[u] for u in pred[v]), default=0)
+
+    def before(v: int) -> List[int]:
+        # What feeds v, to be taken from the end.
+        return sorted(
+            (u for u in pred[v] if u != source),
+            key=lambda u: (depth[u], -u),
+        )
+
+    out: List[int] = []
+    met = set()
+    # (The vertices that do not lead to the output, if any, come last.)
+    waiting = list(reversed(vertices)) + before(sink)
+    stack: List[tuple] = []
+    while waiting or stack:
+        # The next vertex to go back from: the last one's next
+        # predecessor, or a new start.
+        todo = stack[-1][1] if stack else waiting
+        if not todo:
+            out.append(stack.pop()[0])
+            continue
+        v = todo.pop()
+        if v not in met:
+            met.add(v)
+            stack.append((v, before(v)))
+    return out
+
+
 #: The orders ``order`` chooses from, by name; of equal costs it keeps
 #: the earlier one.
 CANDIDATES: Dict[str, Callable[..., List[int]]] = {
     "greedy": _greedy,
     "breadth first": _breadth_first,
     "look ahead": _look_ahead,
+    "from the output": _from_output,
 }
 
 
