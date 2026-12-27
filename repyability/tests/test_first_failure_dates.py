@@ -468,11 +468,27 @@ def test_against_the_simulation(case):
 
 @pytest.mark.parametrize(
     "case",
-    ["on dates", "tested off line", "some dead on arrival", "shocks"],
+    [
+        "on dates",
+        "tested off line",
+        "some dead on arrival",
+        "shocks",
+        "at given times",
+        "at an age, in a time that varies",
+    ],
 )
 def test_the_mean_is_what_the_chance_of_none_adds_up_to(case):
     rbd = SYSTEMS[case]()
     mean = rbd.mean_time_to_first_failure()
+    if case == "at an age, in a time that varies":
+        # (Its dates are lost with the first units. All but at random then.)
+        x = np.append(np.linspace(0.0, 5000.0, 1001)[1:] - 2.5, 5000.0)
+        lasts = rbd.first_failure_sf(x, rtol=5e-2)
+        ahead = rbd.first_failure_sf([5000.0, 9000.0], rtol=5e-2)
+        rate = -math.log(ahead[1] / ahead[0]) / 4000.0
+        summed = lasts[:-1].sum() * 5.0 + lasts[-1] / rate
+        assert summed == pytest.approx(mean, rel=2e-2)
+        return
     # (From six times the mean on as at random, as it all but is by then.)
     edges = np.linspace(0.0, 6.0 * mean, 1201)
     at = 0.5 * (edges[1:] + edges[:-1])
@@ -513,6 +529,32 @@ def test_dates_that_never_repeat_together():
     assert given == pytest.approx(drawn, abs=0.03)
     with pytest.raises(NotImplementedError, match="do not repeat together"):
         pair.mean_time_to_first_failure()
+
+
+def test_the_mean_once_some_dates_have_ended():
+    # One replaced at given times beside one that is tested for good, and
+    # before one replaced at given times that fails the system alone.
+    ends = {"preventive": {"replace_at": [300.0, 700.0]}}
+    pair = beside(
+        [
+            spec(E([0.002]), E([0.05]), **ends),
+            spec(E([0.001]), E([0.05]), **checked(100.0)),
+        ]
+    )
+    plain = beside(
+        [
+            spec(E([0.002]), E([0.05])),
+            spec(E([0.001]), E([0.05]), **checked(100.0)),
+        ]
+    )
+    # (Of units that do not wear, replacing one changes nothing.)
+    assert pair.mean_time_to_first_failure() == pytest.approx(
+        plain.mean_time_to_first_failure(), rel=1e-9
+    )
+    line = in_a_row([spec(E([0.002]), **ends), spec(E([0.001]), **ends)])
+    assert line.mean_time_to_first_failure() == pytest.approx(
+        1.0 / 0.003, rel=1e-5
+    )
 
 
 def test_units_that_never_fail_make_the_mean_infinite():

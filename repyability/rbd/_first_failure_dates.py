@@ -1163,9 +1163,7 @@ class Followed:
     def _on_no_dates(self) -> Tuple[np.ndarray, float]:
         """The states' chances once nothing is on dates any more, and a time
         to follow them by."""
-        now = max(
-            self.since, 1.0 / max(-np.diag(self.over.generator).min(), 1e-300)
-        )
+        now = max(self.since, self.over.span)
         for each in self.built:
             if each.dates is not None and each.until is None:
                 if each.dates.period < math.inf:
@@ -1419,10 +1417,10 @@ def _alike(rbd, nodes: list, alike: List[int]) -> List[int]:
 
 
 def _repeat(periods: List[float]) -> float:
-    """After how long dates of these periods repeat together (inf: they do
-    not)."""
-    each = sorted(set(periods), reverse=True)
-    if not each or each[0] == math.inf:
+    """After how long dates of these periods repeat together, once those that
+    come to an end (of a period without one) have (inf: they do not)."""
+    each = sorted({p for p in periods if p < math.inf}, reverse=True)
+    if not each:
         return math.inf
     for k in range(1, _CYCLES + 1):
         whole = k * each[0]
@@ -1574,6 +1572,10 @@ class Factors:
         every = [each for each in dates if each is not None]
         cycle = _repeat([each.period for each in every])
         since = max((each.since for each in every), default=0.0)
+        if cycle == math.inf and all(e.period == math.inf for e in every):
+            # Nothing is on dates any more: as long as the longest of its
+            # lives, say.
+            cycle = max([since, *(s.longest() for s in self.systems)]) or 1.0
         if cycle == math.inf:
             raise Unaffordable(
                 "The dates of its components do not repeat together, so its "
@@ -1661,4 +1663,5 @@ def settled(rbd) -> bool:
         if isinstance(each, Component)
     ]
     periods = [each.period for each in every if each is not None]
-    return not factors.runs and (not periods or _repeat(periods) < math.inf)
+    endless = [period for period in periods if period < math.inf]
+    return not factors.runs and (not endless or _repeat(periods) < math.inf)
