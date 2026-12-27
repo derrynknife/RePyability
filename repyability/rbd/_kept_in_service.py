@@ -58,6 +58,8 @@ _LIKELY = 1e-4
 _BENT = 1e-3
 _JUST = 1e-4
 _SOON = 1e-9
+#: And some are put in at a time if so many times as many as come evenly are.
+_AT_ONCE = 10.0
 #: No sooner than so much of the most that a time can be is it told how many
 #: are later, nor than when so few of all that are counted are not: how many
 #: are not has too few digits left for how soon they come.
@@ -189,17 +191,22 @@ def _together(some: _Some) -> List[PutIn]:
     return starts
 
 
-def _bent(by: Callable, edges: np.ndarray) -> np.ndarray:
+def _bent(
+    by: Callable, edges: np.ndarray, at_once: float = _AT_ONCE
+) -> np.ndarray:
     """``edges``, but for those between the first and the last at which none
     are put in, and after which as many are as before, as ``by`` counts them
-    up to each time (see ``_BENT``)."""
+    up to each time (see ``_BENT``). At one are those within its rounding, if
+    they are ``at_once`` times as many as come so soon about it or more."""
     gaps, at = np.diff(edges), edges[1:-1]
     near = np.minimum(gaps[:-1], gaps[1:])
     near = np.maximum(_JUST * near, _SOON * at)
     x = np.array([at - near, at / WITHIN, at * WITHIN, at + near])
     before, there, after = np.diff(by(x.ravel()).reshape(x.shape), axis=0)
     bent = np.abs(before - after) > _BENT * np.maximum(before, after)
-    return edges[np.concatenate([[True], bent | (there > _NONE), [True]])]
+    evenly = (before + after) * (x[2] - x[1]) / (x[3] - x[2] + x[1] - x[0])
+    bent |= there > np.maximum(_NONE, at_once * evenly)
+    return edges[np.concatenate([[True], bent, [True]])]
 
 
 def _pieces(
@@ -208,17 +215,18 @@ def _pieces(
     bends: np.ndarray,
     stop: float,
     rate: Optional[Callable] = None,
+    at_once: float = _AT_ONCE,
 ) -> _Some:
     """Those that ``by`` counts up to each time, from ``begin`` to ``stop``:
     at each of the times ``bends`` at which it may jump, and between each two
     of them, where it is smooth and rises at the ``rate`` (which may turn at
-    the others)."""
+    the others). ``at_once``: see ``_bent``."""
     from ._on_schedule import apart
 
     # (What happens at a time does within its rounding.)
     inside = (bends > begin * WITHIN) & (bends < stop / WITHIN)
     every = apart(np.append(begin, bends[inside]), stop)
-    edges = _bent(by, every)
+    edges = _bent(by, every, at_once)
     at_first = bends[(bends >= begin / WITHIN) & (bends <= begin * WITHIN)]
     pieces: _Some = []
     for start, end in zip(edges[:-1].tolist(), edges[1:].tolist()):
@@ -719,7 +727,9 @@ class Kept:
         if self.soon is not None:
             bends.append(self.soon.times)
         every = np.concatenate(bends)
-        for one in _pieces(put_in_by, begin, every, since, rate):
+        # (Apart wherever more may start to come, for what follows from each to
+        # be as close as a part of its own chance, not of that of them all.)
+        for one in _pieces(put_in_by, begin, every, since, rate, at_once=0.0):
             law = None
             if isinstance(one, _Late):
                 if one.chance <= _NONE:

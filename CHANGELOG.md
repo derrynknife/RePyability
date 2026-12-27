@@ -28,6 +28,15 @@ release between minors that only adds (0.19.1).
   and neither is it of the models in `diagram.spec()` or a plan's `spec()`,
   which no longer equals the spec the plan was read from. A model read back
   from a diagram is the diagram's own: change the one you gave, not that one.
+- A band drawn by default (no `uncertainty` given) warns of each part whose
+  life or repair surpyval fitted to data another way than by maximum
+  likelihood (`how="MSE"`, `"MPS"`, `"MOM"` or `"MPP"`). Such a fit has no
+  covariance to draw from, so it is left as it was fitted and the band is too
+  narrow; until now only the guide said so. The bands are the same.
+- The values over time of a part replaced at an age and kept in service through
+  an upgrade (`"replace_in_service": False`) take about a third to a sixth of
+  the time: seconds, where a year of them took up to half a minute. The units
+  first put in after the upgrade were followed in more groups than they need.
 
 ### Fixed
 
