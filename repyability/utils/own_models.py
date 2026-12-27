@@ -19,10 +19,13 @@ import functools
 import inspect
 import threading
 import weakref
-from typing import Any, Dict, NamedTuple, Optional
+from typing import Any, Dict, NamedTuple, Optional, TypeVar, cast
 
 import numpy as np
 from surpyval import Exponential
+
+#: A class or a function.
+_Target = TypeVar("_Target")
 
 
 class _Entry(NamedTuple):
@@ -242,20 +245,21 @@ def _owned(value: Any, made: dict) -> Any:
     return made[id(value)]
 
 
-def owns_models(target):
+def owns_models(target: _Target) -> _Target:
     """A function, or a class (its constructor), given its models as copies
     of its own (``owned``)."""
+    of: Any = target
     if inspect.isclass(target):
-        target.__init__ = owns_models(target.__init__)
-        target._owns_models = True
+        of.__init__ = owns_models(of.__init__)
+        of._owns_models = True
         return target
 
-    @functools.wraps(target)
+    @functools.wraps(of)
     def given(*args, **kwargs):
         made: dict = {}
-        return target(
+        return of(
             *[_owned(value, made) for value in args],
             **{name: _owned(value, made) for name, value in kwargs.items()},
         )
 
-    return given
+    return cast(_Target, given)
