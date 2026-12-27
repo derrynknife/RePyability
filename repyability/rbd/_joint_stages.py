@@ -294,7 +294,8 @@ class Joint:
         after, hit = here.copy(), np.zeros(len(here), dtype=bool)
         out = rows
         for i, act in struck.items():
-            strikes = act.fails.any(axis=1)[rows.states[:, i]]
+            can = np.asarray(act.fails.any(axis=1))
+            strikes = can[rows.states[:, i]]
             after[strikes, i] = False
             hit |= strikes
             out = _moved(out, i, _by_rows(act.moves + act.fails))

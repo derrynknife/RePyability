@@ -253,6 +253,16 @@ def replaced(rbd):
     return next(iter(rbd.components))
 
 
+def drawn_components(rbd):
+    """Every component, those of a sub-system each as ``(node,
+    component)``."""
+    for node, component in rbd.components.items():
+        if isinstance(component, RepairableRBD):
+            yield from ((node, c) for c in drawn_components(component))
+        else:
+            yield node
+
+
 def echelon_parts(rbd):
     """Every component a part repaired at its base or at a depot."""
     return {
@@ -263,7 +273,7 @@ def echelon_parts(rbd):
             "depot_repair_time": 40.0,
             "ship_time": 8.0,
         }
-        for i, node in enumerate(rbd.components)
+        for i, node in enumerate(drawn_components(rbd))
     }
 
 

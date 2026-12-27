@@ -34,7 +34,12 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _cheapest_stock, _echelons, _requirements
+from repyability.rbd import (
+    _cheapest_stock,
+    _echelons,
+    _requirements,
+    _spares,
+)
 from repyability.rbd._common import (
     _discount_rate,
     _horizons,
@@ -396,8 +401,14 @@ def _present(rbd, horizon, discount_rate) -> float:
 
 
 def _require_apart(rbd) -> None:
-    """Raise where a system's downtime is priced and a part waited for need
-    not put one down: what its waits cost would depend on the others'."""
+    """Raise where the diagram has sub-systems, or where a system's downtime
+    is priced and a part waited for need not put one down: what its waits
+    cost would depend on the others'."""
+    for node in _spares._nested(rbd):
+        raise NotImplementedError(
+            f"Node {node!r} is a sub-system, whose parts' levels are not "
+            "weighed yet: draw its components in the diagram itself."
+        )
     if rbd.downtime_cost_rate and not _echelons._every_part_needed(rbd):
         raise NotImplementedError(
             "repair_levels takes each part waited for as a system down, at "
@@ -410,8 +421,8 @@ def _require_apart(rbd) -> None:
 
 def require(rbd) -> None:
     """Raise unless the levels of the diagram's parts can be weighed."""
-    _echelons.require(rbd)
     _require_apart(rbd)
+    _echelons.require(rbd)
 
 
 def _waiting_cost(rbd, part: _echelons._Part) -> float:
@@ -436,8 +447,8 @@ def repair_levels(
     present = _present(rbd, horizon, discount_rate)
     pieces = _equipment(equipment, present)
     specs = _specs(parts)
-    _echelons._drawn(rbd, specs)
     _require_apart(rbd)
+    _echelons._drawn(_echelons._Apart(rbd), specs)
 
     def ways(name: Hashable, spec: Mapping) -> List[_Way]:
         """Every way to handle a part."""

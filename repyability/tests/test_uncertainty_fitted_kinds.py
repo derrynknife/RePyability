@@ -1097,11 +1097,10 @@ def with_a_share(share):
     """A Weibull fitted to 40 failures with a share that never fails
     (``lfp_p``) or is dead on arrival (``f0``), and the fit without it.
     Every unit failed and none at 0, so the share is at the end of its
-    range: exactly from surpyval 0.36, a hair inside it before."""
+    range."""
     x = 100 * np.random.default_rng(1).weibull(2, 40)
     fit = surv.Weibull.fit(x, lfp=share == "lfp_p", zi=share == "f0")
-    if getattr(fit, share) not in (0.0, 1.0):
-        pytest.skip("surpyval before 0.36 stops short of the end")
+    assert getattr(fit, share) in (0.0, 1.0)
     return fit, surv.Weibull.fit(x)
 
 

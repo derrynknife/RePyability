@@ -2493,6 +2493,7 @@ class RepairableRBD(RBD):
         objective: str = "auto",
         cannibalise: bool = False,
         pools: Optional[Sequence[Sequence[Hashable]]] = None,
+        waiting_demand: str = "full",
     ) -> List[SparesAllocation]:
         """The spend on repairable spares against a fleet's availability,
         over two echelons: the bases the systems run from, and a depot
@@ -2511,7 +2512,8 @@ class RepairableRBD(RBD):
         that stand in for each other are taken together, the base's
         backorders being holes in places drawn evenly, so a pair is
         missing both more often than two places on their own would be.
-        The demand is taken as going on while a system waits.
+        The demand is taken as going on while a system waits, unless
+        ``waiting_demand`` says otherwise.
 
         Parameters
         ----------
@@ -2528,12 +2530,15 @@ class RepairableRBD(RBD):
             - ``"ship_time"``: the mean time from a base's order to the
               part's arrival, once the depot has one to send.
             - ``"nodes"``: the diagram's components the part is (by
-              default the component of its name).
+              default the component of its name); a sub-system's are
+              each ``(node, component)``.
             - ``"demand_rate"``: failures per system per unit time. By
               default the long-run replacement rates of the part's
               nodes (as ``spares_stock`` counts them). A part with a
               ``"demand_rate"`` that is no component of the diagram is
               needed by every system.
+            - ``"demand_factor"``: how many times that demand the systems
+              ask for (by default 1), as where a base works its own harder.
             - ``"quantity"``: how many a system has (by default the
               number of its nodes).
             - ``"emergency_time"`` and ``"emergency_cost"``: with them, a
@@ -2558,6 +2563,7 @@ class RepairableRBD(RBD):
               without the wait for a module (see the
               [guide](../guide/spares.md#parts-within-parts)).
 
+            ``"demand_rate"``, ``"demand_factor"``,
             ``"base_repair_fraction"``, ``"base_repair_time"`` and
             ``"ship_time"`` each take one number, or a base's own as
             ``{base: value}`` naming every base.
@@ -2576,7 +2582,8 @@ class RepairableRBD(RBD):
             What a step of the front removes per unit of spend.
             ``"backorders"``: the bases' expected backorders, so that
             each point has the fewest of any stock at its spend or
-            less (with ``"modules"``, the fewest found: see the guide).
+            less (with ``"modules"`` or a ``waiting_demand``, the
+            fewest found: see the guide).
             ``"availability"``: the fleet availability lost to
             holes, each step the best from the stock reached (with one
             part, the most available stock at its spend or less; with
@@ -2585,6 +2592,12 @@ class RepairableRBD(RBD):
             series system) and ``"availability"`` otherwise, where a
             backorder of a part with a stand-in costs less than one
             that grounds a system, and with ``cannibalise=True``.
+            ``"log-availability"``: the logarithm of the bases'
+            availabilities, by their systems, for a system that needs every
+            part. With one base each point is then sure to be the most
+            available stock at its spend or less; with several it is their
+            product that is (see the
+            [guide](../guide/spares.md#bases-and-a-depot)).
         cannibalise : bool, optional
             Whether a base takes parts from its systems that are down to
             fill the holes of others, so that they are gathered into as
@@ -2602,6 +2615,15 @@ class RepairableRBD(RBD):
             (or an emergency order is placed). A base in no pool is on its
             own (see the
             [guide](../guide/spares.md#spares-sent-from-base-to-base)).
+        waiting_demand : str, optional
+            What a system goes on asking for while it waits for a part.
+            ``"full"`` (the default): every part, as METRIC takes it.
+            ``"part"``: every part but those it waits for, so that a base
+            asks for less as it waits for more. ``"system"``: nothing, as a
+            system that needs every part is down and fails no more. Not with
+            ``"modules"``, emergency orders, ``pools`` or ``cannibalise``
+            (see the
+            [guide](../guide/spares.md#demand-while-systems-wait)).
 
         Returns
         -------
@@ -2613,15 +2635,15 @@ class RepairableRBD(RBD):
         Raises
         ------
         ValueError
-            On invalid input; or, by availability, if a base is never
-            up (two parts each owed in every place it has):
-            ``objective="backorders"`` gives the front.
+            On invalid input.
         NotImplementedError
-            If the diagram has a sub-system, or is too meshed to work
+            If the diagram is too meshed to work
             out and not a series system, or a part's demand cannot be
             taken from its components (as ``spares_stock`` refuses
             them): give its ``"demand_rate"``. For a part with
             ``"modules"`` and emergency orders or a ``"transfer_time"``.
+            For what ``waiting_demand`` does not take, and where
+            ``objective="log-availability"`` would not be sure.
             With ``cannibalise=True``,
             for a system that can run on more of one part and fewer of
             another, or fewer and more.
@@ -2694,6 +2716,7 @@ class RepairableRBD(RBD):
             objective=objective,
             cannibalise=cannibalise,
             pools=pools,
+            waiting_demand=waiting_demand,
         )
 
     def spares_allocation(
@@ -2709,6 +2732,7 @@ class RepairableRBD(RBD):
         objective: str = "auto",
         cannibalise: bool = False,
         pools: Optional[Sequence[Sequence[Hashable]]] = None,
+        waiting_demand: str = "full",
     ) -> SparesAllocation:
         """The stock of repairable spares at each base and the depot for
         a fleet availability target at the least spend, or the best
@@ -2741,9 +2765,9 @@ class RepairableRBD(RBD):
             ``"vari-metric"`` (the default) or ``"metric"``, as for
             ``spares_front``.
         objective : str, optional
-            ``"auto"`` (the default), ``"backorders"`` or
-            ``"availability"``: what the front removes per unit of
-            spend, as for ``spares_front``.
+            ``"auto"`` (the default), ``"backorders"``,
+            ``"availability"`` or ``"log-availability"``: what the front
+            removes per unit of spend, as for ``spares_front``.
         cannibalise : bool, optional
             Whether a base's holes are gathered into as few of its
             systems as can be, by taking parts from those already down,
@@ -2751,6 +2775,10 @@ class RepairableRBD(RBD):
             availability that gives. By default False.
         pools : list of lists, optional
             The groups of bases that send each other spares, as for
+            ``spares_front``.
+        waiting_demand : str, optional
+            ``"full"`` (the default), ``"part"`` or ``"system"``: what a
+            system goes on asking for while it waits, as for
             ``spares_front``.
 
         Returns
@@ -2817,6 +2845,7 @@ class RepairableRBD(RBD):
             base_stock=base_stock,
             cannibalise=cannibalise,
             pools=pools,
+            waiting_demand=waiting_demand,
         )
 
     def repair_levels(

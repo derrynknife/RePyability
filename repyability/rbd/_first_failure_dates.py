@@ -789,6 +789,23 @@ class System(NamedTuple):
                     out = max(out, whole)
         return out
 
+    def none_yet(self, x: np.ndarray) -> np.ndarray:
+        """Whether it is sure not to have failed by each time: no component
+        can have, or those that cannot, and that nothing takes down, keep it
+        working by themselves."""
+        struck = {i for _, members in self.causes for i in members}
+        none = np.ones(np.size(x), dtype=bool)
+        kept = np.zeros((np.size(x), len(self.components)), dtype=bool)
+        for i, each in enumerate(self.components):
+            if not isinstance(each, Component) or i in struck:
+                none[:] = False
+                continue
+            sound = each.sound(np.ravel(x))
+            none &= sound
+            if each.takes is None:
+                kept[:, i] = sound
+        return (none | self.works(kept)).reshape(np.shape(x))
+
 
 def _together(first: float, second: float) -> bool:
     """Whether two times are one instant."""
@@ -1652,28 +1669,19 @@ class Factors:
     def chances(self, x: np.ndarray, to_end: bool = False) -> np.ndarray:
         """The chance of no failure by each time, and that of one, each
         worked out as itself."""
-        lasts, gone = np.ones(np.shape(x)), np.zeros(np.shape(x))
+        x = np.asarray(x, dtype=float)
+        lasts, gone = np.ones(x.shape), np.zeros(x.shape)
+        # (No stages say that a guaranteed life has none failed in it.)
+        none = [np.zeros(x.shape, dtype=bool) for _ in self.alone]
+        none += [system.none_yet(x) for system in self.systems]
         factors: List[Any] = [*self.alone, *self.chains]
-        for each in factors:
-            left, failed = each.chances(x)
+        for each, yet in zip(factors, none):
+            left, failed = np.ones(x.shape), np.zeros(x.shape)
+            if not yet.all():
+                left[~yet], failed[~yet] = each.chances(x[~yet])
             gone = gone + lasts * failed
             lasts = lasts * left
-        # (No stages say that a guaranteed life has none failed in it.)
-        none = self._none_yet(np.asarray(x, dtype=float))
-        return np.stack(
-            [np.where(none, 1.0, lasts), np.where(none, 0.0, gone)]
-        )
-
-    def _none_yet(self, x: np.ndarray) -> np.ndarray:
-        """Whether no component can have failed by each time: each is up at
-        the start, in a life that is not over by then."""
-        none = np.ones(np.shape(x), dtype=bool)
-        for system in self.systems:
-            for each in system.components:
-                if not isinstance(each, Component) or system.causes:
-                    return np.zeros(np.shape(x), dtype=bool)
-                none &= each.sound(x)
-        return none if not self.alone else np.zeros(np.shape(x), dtype=bool)
+        return np.stack([lasts, gone])
 
     def off(self, x: np.ndarray, lasts: np.ndarray) -> np.ndarray:
         """How far off a small chance of no failure is known to be."""

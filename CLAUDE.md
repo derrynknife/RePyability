@@ -8,7 +8,7 @@ first. This file adds the internals and conventions it does not cover.
 release; the latest published release is on PyPI
 (`https://pypi.org/pypi/repyability/json`) and the CHANGELOG's newest
 dated section. New work goes under the CHANGELOG's `[Unreleased]`. The
-minimum surpyval is in `pyproject.toml` (0.35, the release it is built
+minimum surpyval is in `pyproject.toml` (0.36, the release it is built
 and tested against).
 
 ## Architecture & scope
@@ -171,7 +171,10 @@ and tested against).
   written from the streams' definition. What the compiled engine does not
   simulate, `_compiled.unsupported` sends to Python: numba's own loop takes
   `numba=True`, as it also runs maintenance, inspections, repair crews,
-  standby groups, nested RBDs and capacities (#155), while engines from
+  standby groups, nested RBDs, capacities (#155) and the shelves of spares
+  of the system's own plain units (`_kernel._take` is `_shelves._Stock.take`,
+  and the put-off task `_event_loop._put_off`: a change to either goes into
+  both), while engines from
   other packages keep the plain-components contract. Inside `_kernel`, one
   loop (`_simulate`) takes every level's events, the system's and its
   nested RBDs' (#206), and keeps whether each level works up to date in
@@ -401,6 +404,15 @@ and tested against).
   with its copies drawn out. Likewise a standby group's chain (`_standby_chain.py`) copies
   `_events._StandbyGroup`'s rules (switching, spares, repairs), checked by
   `test_repairable_standby.py`.
+- **What waits for a spare has one set of rules** (`_shelves`' text): a
+  failure waits down, work that is due waits with the unit running
+  (`_event_loop._put_off`), an early renewal is not made without one
+  (`_spare_for`), and a crew leaves a test whose spare is not in
+  (`_test_over`). `_replicate` and the sub-systems' `next_event` both take
+  them from there. A sub-system that shares a shelf with what is outside it
+  goes in step with its parent (`_events._Step`); any other runs ahead to its
+  next change. `test_spares_shelf_walked.py` walks the rules and
+  `test_spares_shelf_levels.py` holds a nested system to the flat one.
 - **Whether a job can wait for a crew is asked of the design's copies too**
   (`_crews._with_copies`): an allocation of spare units gives more jobs for
   the same crews, so an allocation asks `_crews_couple` of the diagram as it
@@ -1410,12 +1422,24 @@ and tested against).
   backorders in places drawn evenly, and `_given_holes` the diagram's
   chance of working given each number, from the diagram at the chances
   `k / z`, exact to its condition number times the rounding, so up to
-  `MOST_TOGETHER` places), and its repair fraction, repair time
+  `MOST_TOGETHER` places), and its demand (UC-230), repair fraction, repair time
   and ship time may be its own (UC-76). The front by availability
   (`_Fleet.losses`) uses the same hull on a loss that depends on the
   other parts' stocks, so every hull is drawn again from the count
   reached after each step; it is exact for one part and a heuristic for
-  several.
+  several. Each hull rests on the best split of each count
+  between the bases (`_spread`), found a spare at a time only where each
+  removes less than the one before: a base that is never up gains nothing
+  from its first. Where a base is never up whatever one part it has
+  (`_Fleet.stuck`), `_several`
+  takes a step of several at once (UC-231; the cheaper steps of one part are
+  listed on the way there, or the spends between are worse off), along the sum of the
+  logarithms of the parts' own availabilities (`_Fleet.logs`), which is
+  also the loss of `objective="log-availability"` (UC-234): sure at one
+  base, and refused wherever it is not a sum over the parts. A diagram's
+  sub-systems are taken apart in one place (`_echelons._Apart`): what asks
+  for its components, their rates, its path sets or its probability here
+  asks that, never the `rbd`.
   `test_spares_echelons.py` checks it against the model written out term
   by term, a search of every stock vector, every placing of a base's
   holes counted, `spares_stock` for one site, and a simulation of the
@@ -1434,6 +1458,13 @@ and tested against).
   closer answer. At one site an emergency order is exact, or the
   simulation's shelf (`_shelves._Stock`). Holes gathered into few systems
   (`cannibalise`) are `_Fleet.gathered`'s.
+- **What a system that waits goes on asking for** (UC-232,
+  `_echelons._Slowed`): `_thinned` is the one statement of a pipeline whose
+  demand falls with the places that wait. A base's own demand is the full
+  one there, and the slowed one only as the other bases see it at the depot;
+  slowed in both it is slowed twice. `_settle` takes the parts together where
+  a grounded system asks for nothing. `test_spares_waiting_demand.py` holds
+  them to closed forms, whole chains and a simulated fleet.
 - **A repair-level analysis (`_repair_levels.py`, UC-144) stocks nothing of
   its own**: each way to handle a part is a part as `spares_front` has it
   (`_stocked_as`), and its spares are that model's, held while they save more
@@ -1695,8 +1726,9 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 
 ## surpyval workarounds to remove
 
-surpyval 0.35 is the minimum (0.31 was 0.21's): a joint model's
-prediction is right where the marker acts strongly on the life (#2234),
+surpyval 0.36 is the minimum: its renewal models work out their expected
+failures (`mcf(t, method="exact")`), which `Repairable` takes. 0.35 was
+0.22's (and 0.31 0.21's): a joint model's prediction is right where the marker acts strongly on the life (#2234),
 the density of a gamma process's life and of a destructive test's keeps
 its digits to the end (#2276), and so do the quantiles of a small hazard
 ratio (#1910). 0.34 gave `conditional_gaps` a model's hazard ratio

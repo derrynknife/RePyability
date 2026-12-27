@@ -159,6 +159,14 @@ Not yet single:
 | UC-222 | A duty pump and its standby, which wear: how long until neither runs | **Built**: `first_failure_sf`, `mean_time_to_first_failure` with `"standby"` or `"load_sharing"` units of any lives, and with a `Shocks` group's |
 | UC-223 | Three pumps, two needed, the third on the bench: how often are we short of one, and for how much of the time | **Built**: the long-run and the over-time values of a `"standby"` group of more than two units |
 | UC-224 | A warm standby whose changeover valve may stick: the first year, not only the long run | **Built**: the same, over time |
+| UC-230 | A base that works its systems harder than the others: the stock when each base asks for spares at a rate of its own | **Built**: `"demand_rate"` by base, `"demand_factor"` |
+| UC-231 | A base that waits for two parts in every system it has: the first spares to send it, by availability | **Built**: `spares_front` takes a step of several parts at once |
+| UC-232 | A small fleet, or few spares: the stock when a system that waits for a part asks for no more | **Built**: `spares_front(waiting_demand=)`, `spares_allocation(waiting_demand=)` |
+| UC-233 | Spares over bases for systems drawn with sub-systems | **Built**: a part's `"nodes"` as `(node, component)` |
+| UC-234 | The most available stock that a sum of money buys for one base, and be sure of it | **Built**: `spares_front(objective="log-availability")` |
+| UC-235 | A shelf of spares with work found by inspection, done at a group's stop or by a crew that also tests: what waits for a spare, and what does not | **Built**: a component's `"spares"` with these, simulated |
+| UC-236 | One bin of spares for pumps drawn at several levels, and a sub-system's own tasks, tests and crews with a shelf | **Built**: `spares_stock(method="simulate", parts=)`, a component's `"spares"` at any level |
+| UC-237 | Sizing a shelf by simulation in seconds and not minutes | **Built**: numba's loop takes the shelves of plain components |
 
 ## How a use case is added
 
@@ -3677,8 +3685,9 @@ with 20 h repairs, one crew: `q` never waits for `p`, so its uptime is
 the run with no crews' (to 1e-12), and `p` is down `200 + π_q / μ` per
 failure, `π_q = 2λ / (2λ + μ)` being `q`'s share under repair when the
 spare comes. Checks: `test_spares_shelf.py`. Still refused, with the
-reason: replacement on condition, maintenance groups, early renewals at
-shutdowns, and with crews, tested units and units a shutdown pauses.
+reason: with crews, units a shutdown pauses. (Replacement on condition,
+maintenance groups, early renewals at shutdowns, and tested units with crews
+are UC-235.)
 
 **The shelf in the diagram (added after).** "Our pump holds two spares
 with a 12-week lead time: what is its availability and cost over the
@@ -3706,8 +3715,8 @@ check first. Hand-worked answer: the spec's shelf is the shelf given to
 the loop, bit for bit, on every kind of node it takes, so (1) of the
 first shelf answer holds for it (0.901396 exact). Checks:
 `test_spares_shelf.py`, and the catalogue's two diagrams with a shelf
-(`test_analysis_routes.py`, `test_catalogue.py`). Still not simulated:
-a shelf across levels, and the compiled engine's shelf.
+(`test_analysis_routes.py`, `test_catalogue.py`). (A shelf across
+levels is UC-236, and the compiled engine's UC-237.)
 
 ### UC-61: "Our plan has two outages a year that cost 300 each, and at each we renew the pump if it is past 500 hours. The expected NPV is fine; how bad could a run be?"
 
@@ -4821,9 +4830,8 @@ coarsest grid's refusal.
   0.3167 and 0.4657 and METRIC's 0.2425 and 0.4162 (bounds as UC-74's,
   fixed before running: four standard errors where exact, VARI-METRIC
   closer than METRIC elsewhere).
-- **Learned / open questions:** the demand per system is still one
-  number for every base (a base that flies more would have its own);
-  the depot is one site.
+- **Learned / open questions:** the depot is one site. (A base's own
+  demand is UC-230.)
 
 ### UC-77: "Three aircraft ferry to a remote site (three flights each), fly a sortie a day there for 60 days with a kit of one engine and two generators and no resupply, then ferry home. Each starts with its real component ages. What is the chance each leg, and the whole campaign, is completed; how many failures and part demands should we expect in each leg; and what state is each aircraft in at the end of each leg?"
 
@@ -8450,3 +8458,276 @@ coarsest grid's refusal.
   valve as a place of its own, which a repair leaves.
 - **Learned / open questions.** Within 0.1% of the simulation and the chain of
   steady rates, so no method of the pair's own was needed.
+
+### UC-230: "The south flies its aircraft twice as hard as the north. Why does the stock say they are alike?"
+
+- **Status.** Built: a part's `"demand_rate"` by base, and its
+  `"demand_factor"`.
+- **Who asks, and why.** UC-74's planner (UC-76 left it open): a base that
+  works its systems harder asks for more of every part.
+- **What they know.** UC-74's, and how hard each base works its systems
+  beside the rest, or each base's own failures per system.
+- **What they want back.** UC-74's.
+- **How it is solved.** UC-74's sums take each base's demand already, so
+  only `m_j = N_j x rate x factor_j` changes. The factor multiplies the rate
+  that the diagram's lives give (or the `"demand_rate"`): a unit run twice as
+  hard is replaced twice as often.
+- **Today** (by hand). UC-74's fleet, the south at twice the north: the
+  pumps' depot has `(12 + 16) / 2000 x 0.7 x 600 = 5.88` in repair and not
+  4.2, and with nothing held the south waits for `16 / 2000 x (0.3 x 48 +
+  0.7 x 672) = 3.8784` pumps, twice what it did. The stock for 95% (246,000)
+  then gives 0.8733, the south 0.7845.
+- **Checks.** The numbers above; every value again from the model written out
+  term by term with each base's systems counted by how hard they are worked;
+  a front against a search of every stock; the same for every base against
+  one number, equal in full; a base that asks for none, alone, in a pool and
+  with emergency orders. `accuracy/spares.py`, `bases_worked_harder`.
+- **Learned / open questions.** For 95% the fleet needs 332,000, and so it
+  does with both bases at the average, 1.4. But that stock is then in the
+  wrong place: it leaves the south at 0.9047.
+
+### UC-231: "We are buying the first spares for a new base. It says that it cannot be done by availability."
+
+- **Status.** Built.
+- **Who asks, and why.** UC-75's planner, for a base so short of two parts
+  that every system waits for both. One more of either then brings none back,
+  and the front by availability, which takes one part's spares at a step,
+  ended with an error.
+- **What they know, and want back.** As in UC-75.
+- **How it is solved.** Where no one part's spares gain anything, the front
+  takes a step of several parts at once. Take the parts one at a time with
+  the others all there: the logarithm of a base's availability is the sum of
+  theirs where every part is needed, so the best way on for that base is
+  marginal analysis on the logarithms, from the first stock at which it is up
+  at all. The step goes to the stock along that way which gains the most
+  availability per unit of spend, within the budget and no further past the
+  target than it must.
+- **Today** (by hand). Two systems, two parts at 1 each, each Poisson with
+  mean 3 in repair. A place holds one with chance `1 - EBO(s) / 2`: 0 with
+  one held, 0.3755 with two, 0.6639 with three, 0.8403 with four. Its square
+  over the `2 s` spent is greatest at four of each: 8 spent, 0.7061.
+- **Checks.** The numbers above; forty drawn fleets against every stock; a
+  pair, modules, emergency orders, pools and cannibalising.
+- **Learned / open questions.**
+  - The step of several was first taken only once no one part's step was left,
+    so that a base which was up had everything spent on it first. It is now
+    weighed from the start wherever a base is never up. At 400 budgets for 80
+    drawn fleets of two bases and two or three parts, 288 bought the best there
+    is before and 330 after; short on average by 0.0093 and 0.0026, at most by
+    0.26 and 0.09. 53 buy more, and one 0.04 less: each step is the best for its
+    money, which is no proof of the whole.
+  - A step of several is a long one. Taken at once it left nothing listed at the
+    spends that it passed, where the front was up to 0.39 worse than before, so
+    the steps of one part that cost less are listed on the way to it. The share
+    of a front's points that are the best does not show this: the front must be
+    compared at every spend. On 1,907 drawn fleets of two or three bases,
+    at 49,582 spends, it is now better than steps of one part alone at 3,647, by
+    0.17 on average, and worse at 111, by 0.08 at most.
+  - Weighing the two by what they gain per dollar was worse than running the
+    steps of one part as far as the step of several costs, and comparing there
+    (317 of the 400 the best, and 0.21 short at most).
+  - Ten bases and ten parts, one base so short, take 12 s and not 5; five and
+    six, two so short, 6 s and not 1.7. With none it takes what it did.
+  - One base alone that starts so, whose systems need every part, has the front
+    by the logarithm (UC-234), which is sure.
+  - The first spares at a base gain it nothing and the next ones do, so the
+    spares of one part must not be shared out one at a time between bases:
+    every split is now weighed. Fronts by availability of one part, which are
+    promised to be the best, were up to 0.015 short for want of it.
+
+### UC-232: "We have four aircraft. When one is down for a pump it is not wearing out another. Is your stock counting pumps for aircraft that are not flying?"
+
+- **Status.** Built: `waiting_demand="part"` or `"system"`, by default
+  `"full"`.
+- **Who asks, and why.** UC-74's planner with a small fleet or few spares.
+  METRIC's demand goes on however many systems wait, which overstates it.
+- **What they know, and want back.** As in UC-74.
+- **How it is solved.** A base's demand for a part is that of its places that
+  do not wait. Where parts come back independently, a pipeline's chances are
+  then the old ones, each times the share of places still asking at every
+  smaller number: `p(k) c(0) ... c(k - 1)`, `c(j) = 1 - (j - s)+ / P`. That is
+  a machine repairman's formula, exact whatever the repair times'
+  distributions. Behind a depot with stock the same is taken of VARI-METRIC's
+  pipeline. The depot's demand rests on how much less every base asks for, and
+  that on the depot: repeated until it stays. For a system that asks for
+  nothing while it is down, each part's demand is also that of the systems that
+  wait for no other part, which is found the same way.
+- **Today** (by hand). UC-74's north with nothing held, for pumps alone: 12
+  systems and a load of `(0.3 x 48 + 0.7 x 672) / 2000 = 0.2424` each. A
+  system is up `1 / 1.2424 = 0.8049` of the time, where METRIC has `1 - 0.2424
+  = 0.7576`.
+- **Checks.** `test_spares_waiting_demand.py`: the machine repairman's closed
+  form; `spares_stock`'s shelf at one site; nothing at the depot, every base
+  by its closed form; a pair by hand; twelve bases behind a depot with stock
+  and twelve with two parts against every state of their chains; ten finite
+  fleets of each kind simulated. `accuracy/spares.py`,
+  `bases_that_ask_for_less_as_they_wait`.
+- **Learned / open questions.**
+  - At UC-74's stock for 95%, 0.9578, it is 0.9618 with `"part"` and 0.9648
+    with `"system"`: the backorders are 10% and 18% fewer. For 95% `"system"`
+    needs 218,000, not 246,000. With nothing held 0.5631 becomes 0.6161 and
+    0.6565.
+  - A fixed point on each base's mean demand alone (its pipeline then as
+    METRIC has it) was tried first. It was off by 0.002 on average and 0.010 at
+    most in 67 bases behind a depot with stock, where the pipelines slowed
+    number by number are off by 0.001 and 0.005; and it is not exact where they
+    are.
+  - A base's own demand on the depot must be the full one in its own pipeline:
+    slowed there as well it was slowed twice, by up to 0.022.
+
+### UC-233: "Our diagram has the pump skid as a block of its own. You want it drawn out again to stock its seals?"
+
+- **Status.** Built.
+- **Who asks, and why.** UC-74's planner, with a diagram drawn for something
+  else, in which a skid that comes twice is a `RepairableRBD` in it.
+- **What they know, and want back.** As in UC-75, the parts named as
+  `spares_demand` names them: `(node, component)`.
+- **How it is solved.** The components of every sub-system stand among the
+  diagram's own. Each one's demand is its long-run replacement rate in its own
+  diagram; a system works if the diagram does, a sub-system's chance worked out
+  first from its components'. One part may have places at the top and inside.
+- **Today** (by hand). One system, two of three pumps needed, two of the three
+  in a skid of which one is enough, 900 h each to repair and 2,000 h to fail:
+  1.35 are waited for on average. The pump at the top is missing with chance
+  1.35 / 3 = 0.45 and both in the skid with `E[h (h - 1)] / 6`, `h` the empty
+  places of the three.
+- **Checks.** The numbers above; a valve and two skids, one enough, against the
+  same drawn flat, by every objective, cannibalised and with a demand that
+  falls; UC-74's fleet with its controllers two levels down;
+  `accuracy/spares.py`, `one_base_s_best_stocks`. A sub-system named as a part
+  and one with repair crews of its own are refused.
+- **Learned / open questions.** `repair_levels` still refuses a sub-system: it
+  prices a system's downtime, and a sub-system may have a price of its own.
+
+### UC-234: "I have 150,000 for the new base's first spares. Is this really the best that it buys?"
+
+- **Status.** Built: `objective="log-availability"`.
+- **Who asks, and why.** UC-74's planner, whose stock someone will check. A
+  front by backorders is the best by backorders; one by availability takes the
+  best next step, which need not lead to the best stock (UC-75).
+- **What they know, and want back.** As in UC-74.
+- **How it is solved.** Where every part is needed a base's availability is a
+  product over its parts, so its logarithm is a sum, and marginal analysis on
+  it is sure of the best at each point, as it is for backorders. A stock with
+  which the base is never up has no logarithm: the front goes from nothing held
+  to the cheapest stock that brings it up (UC-231). With several bases the sum
+  is of the bases' logarithms, by their systems: the best product of their
+  availabilities, not the best mean.
+- **Today** (by hand). UC-231's base: with `1 - EBO(s) / 2` of 0.3755, 0.6639
+  and 0.8403 at two, three and four held, 4 buys `0.3755^2 = 0.1410`, 5 buys
+  `0.3755 x 0.6639 = 0.2493` and 6 `0.6639^2 = 0.4408`.
+- **Checks.** Every point against every stock at 25 drawn bases of two parts,
+  in the tests, and 1,181 points outside them; with two bases, the products
+  against every stock at each; `accuracy/spares.py`,
+  `one_base_s_best_stocks`.
+- **Learned / open questions.** For several bases nothing sure is claimed of the
+  fleet's availability. By the logarithms no base may be left down, which costs
+  the fleet's mean 0.05 on average where little is held; by the availability a
+  base may be, where another gains more.
+
+### UC-235: "The seal was found worn on Monday and there was none in the store. What does your model do on Tuesday?"
+
+- **Status.** Built: a component's `"spares"` with replacement on condition,
+  maintenance groups, a shutdown's early renewals, and tests with repair
+  crews. Simulated, in Python.
+- **Who asks, and why.** The owner of a shelf, whose diagram was refused as
+  soon as its maintenance was one of these.
+- **What they know.** The diagram, its stock and its lead time.
+- **What they want back.** Every simulated value, as with a shelf before.
+- **How it is solved.** What a maintainer would do, on the rule there was
+  (planned work waits for its spare with the unit running, a failure waits
+  down):
+  - *Found due by an inspection*: a spare is taken then. With none, one is
+    ordered and the unit runs on until it comes, or until it fails, which
+    takes that spare. It is not inspected again meanwhile: what the next one
+    would say is known. The inspection is paid for on its day, whether the
+    replacement comes or the failure does.
+  - *A stop of a group, or a shutdown*: the units old enough are renewed
+    with the spares there are, in the group's order. One with none is left as
+    it is and nothing is ordered for it, as it is not due: it has its own date,
+    or the next stop. Work that *is* due orders its spare and waits for it, as
+    alone; when that is done it opens a stop of its own.
+  - *Tested by a crew*: the crew that finds a failure goes on with the repair
+    if the spare is in by the end of the test. Otherwise it leaves, and the
+    repair asks for a crew when the spare comes.
+- **Today** (by hand, with lives of fixed lengths). A life of 1,000 h looked at
+  every 300 h, replaced if it is likely to fail before the next look, nothing
+  held. At 900 it is found due. With a lead time of 80 h it is replaced at 980.
+  With 250 h it fails at 1,000 and is down until 1,150. The next, looked at
+  300 h later and on, is found due at 2,100, 950 h old, and is down from 2,150 to
+  2,350.
+- **Checks.** `test_spares_shelf_walked.py`: histories by hand, as above, of
+  each rule, with what they cost; and 19 drawn systems, each walked one event at
+  a time by a program written from these words, every unit's time down within 5
+  standard errors. `test_spares_shelf.py`: a stock no run uses up is the run
+  with no shelf, bit for bit.
+- **Learned / open questions.**
+  - By its measured level, a unit kept waiting for its spare is past its limit,
+    so its failure is drawn afresh from the level found.
+  - An early renewal was first thought of as work that waits for its spare too.
+    Done weeks after the stop, it takes the system down again for a unit that is
+    not due, which is what the stop was to save.
+
+### UC-236: "The skid's pumps and the transfer pump are the same model. They come out of the same bin. You want a bin for each?"
+
+- **Status.** Built, simulated.
+- **Who asks, and why.** The planner of UC-233's kind of diagram, sizing or
+  running with a shelf: one across levels was refused, as was a sub-system's
+  with tasks, tests or crews of its own, and one two levels down.
+- **What they know, and want back.** As for a shelf before.
+- **How it is solved.** A sub-system's simulation is a loop of its own. Its
+  parent asks it for its next change of state, and it runs ahead to that, with
+  whatever its components took on the way: so a shelf shared with the parent
+  would see a demand of next month before one of today. Such a sub-system now
+  goes in step. It tells its parent when the next event inside it is, whatever
+  that is, and stops; the parent's queue comes to that time in its turn, and the
+  sub-system goes on from there. Its own rules are the top level's.
+- **Today** (by hand). A pump at the top and one in a skid both last 1,000 h,
+  with one spare and 300 h for the next. The top's is taken first, and the
+  skid's pump is down from 1,000 to 1,300.
+- **Checks.** `test_spares_shelf_levels.py`: with every time fixed, a system's
+  history is one list of dates, and the nested system's is the flat system's to
+  the last date: 72 drawn systems with their three units in a sub-system and two
+  levels down, and 72 more with six units over three levels, off one shelf, for
+  each kind of maintenance. With lives that vary, a sub-system made to go in step
+  gives bit for bit the runs of one that runs ahead, and the shared shelf's time
+  up is within 5 standard errors of the flat system's.
+- **Learned / open questions.**
+  - No redesign was needed: the parent already asked for the time of a
+    sub-system's next change, and is now told of a time at which nothing need
+    change.
+  - Only sub-systems that share a shelf go in step, as each event inside one is
+    then an event of the parent's too.
+  - A stop of a group must take its own failure's spare before it renews the
+    others early. The first version of the sub-system's loop had these the other
+    way round, which the exact histories showed. And how a sub-system's downtime
+    splits into planned and not was once told to its parent an event late, two
+    levels down, in 2 of 400 systems.
+
+### UC-237: "Ten stocks, ten thousand years each, and I change the lead time and start again. Can it take less than my coffee?"
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever sizes a shelf by simulation: each stock tried
+  is a run, and one shelf put the whole diagram on the Python loop.
+- **What they know.** The diagram, and the seed of a run they have.
+- **What they want back.** The same numbers, to the last bit, sooner.
+- **How it is solved.** The compiled loop takes the plain cases: components of
+  the system itself, whose failures are seen, plain or replaced at an age or on
+  a block, with a crew for each repair. A demand is `_shelves._Stock.take` over
+  arrays (`_kernel._take`), and a task that finds no spare is put back in the
+  heap for when one is in, or for the unit's failure. What each shelf saw is not
+  worked out in the loop: it keeps the dates of the demands, from which the
+  shelf's own code gives its record when that is asked for.
+- **Measured first.** What a port could save, from the same runs with no shelf:
+  a pump and a seal for a year 1.50 s in Python and 0.05 s compiled (10,000
+  runs), 16 pumps under age replacement for five years 12.7 s and 2.2 s, and 20
+  systems off two shelves 4.0 s and 0.3 s (4,000 runs each). With the shelves
+  compiled they take 0.06, 2.3 and 0.35 s: 19, 5 and 10 times as fast. Sizing the
+  pump's shelf and the seal's, 4.6 s and 1.5 s.
+- **Checks.** `test_simulation_engines.py`: six systems on both engines to the
+  last bit, held, antithetic, on threads, to a tolerance and by cut sets, with
+  costs, capacities and planned downtime; what each shelf saw in every
+  simulation; their histories; and `spares_stock`'s table of stocks. The runs
+  with no shelf take as long as before.
+- **Learned / open questions.** The rest is left to Python: crews, tests,
+  inspections, groups, sub-systems' shelves and emergency orders.

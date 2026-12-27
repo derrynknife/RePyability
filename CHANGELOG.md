@@ -12,6 +12,43 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- **Bases that work their systems harder.** In `spares_front` and
+  `spares_allocation`, a part's `"demand_rate"` may be given by base, and its
+  `"demand_factor"` (one number or by base) multiplies the demand that the
+  diagram's lives give. With the south base of the guide's fleet flying twice
+  as much, the stock for 95% costs 332,000 and not 246,000.
+- **Demand that falls while systems wait.** `spares_front` and
+  `spares_allocation` take `waiting_demand`: `"part"`, where a system asks for
+  no more of a part it waits for, or `"system"`, where one that waits for any
+  part is down and asks for nothing. By default (`"full"`) the demand goes on,
+  as before. The guide's stock for 95% gives 0.9578 so, 0.9618 with `"part"`
+  and 0.9648 with `"system"`.
+- **Spares over bases for systems with sub-systems.** `spares_front` and
+  `spares_allocation` take a diagram with nested `RepairableRBD`s, their parts
+  named `(node, component)` as elsewhere.
+- **A front by availability that is sure to be the best at one base.**
+  `spares_front(objective="log-availability")`, for systems that need every
+  part: no stock at a point's spend or less is more available. With several
+  bases it is the product of their availabilities that is the best, not the
+  fleet's mean.
+- **A shelf of spares with more kinds of maintenance.** A component's
+  `"spares"`, and `spares_stock(method="simulate")`, take replacement on
+  condition, maintenance groups, a shutdown's early renewals, and tested units
+  with repair crews, which were refused. A unit found due waits for its spare
+  running; a stop renews early only the units whose spares are on the shelf; and
+  a crew leaves a failure that its test has found while the spare is on its way.
+- **Shelves of spares and sub-systems.** A sub-system's component draws on a
+  shelf whatever its own tasks, tests or crews, at any depth, and one shelf
+  serves components at several levels: `spares_stock(method="simulate",
+  parts={"pump": ["p", ("skid", "p1")]})`.
+- **Shelves of spares on the compiled engine.** With numba, the shelves of a
+  system's own components, plain or under age or block replacement, are
+  simulated compiled, to the same results: 5 to 19 times as fast as in Python on
+  three diagrams of 2 to 40 components.
+- **The first spares for a base that is never up.** Where a base waits for two
+  parts in every system it has, no one part's spares bring one back, and the
+  front by availability ended with an error. It now takes a step of several
+  parts at once.
 - **The first failure of systems with tests and planned replacements, worked
   out.** `first_failure_sf` and `mean_time_to_first_failure` take components
   tested at an interval (on the same dates or staggered, by tests that take
@@ -63,6 +100,28 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- **The cost and the best overhaul of a unit under imperfect repair are worked
+  out, not simulated.** `Repairable`'s `cost`, `cost_rate`,
+  `find_optimal_overhaul_interval` and `optimal_overhaul_policy`, of a surpyval
+  `GeneralizedRenewal` (Kijima I or II), `GeneralizedOneRenewal`, `ARA` or
+  `ARI` model, take the expected failures surpyval 0.36 works out, to about six
+  digits, in a tenth of a second to a second, and the best interval is no
+  longer one of 250 ages but the minimum between them.
+  `is_simulated` is `False` for such a unit and its `analysis_routes()` say
+  numerical. Give `mc_samples` for the simulation, whose results for a `seed`
+  are as they were; a `seed` alone no longer simulates. The failure limits are
+  simulated as before.
+- **surpyval 0.36 is the least RePyability runs with** (it was 0.35).
+- `spares_front` and `spares_allocation` by availability, where a base waits for
+  two parts in every system it has while another is up, spent on the other until
+  nothing was left to gain there. A step of several parts at once is now weighed
+  from the start, so these fronts and allocations change. At 400 budgets for 80
+  drawn fleets of two bases, 53 buy more availability than they did, by up to
+  0.26, and one less, by 0.04; on average they are 0.003 short of the best and
+  not 0.009. (In a wider draw, 0.2% of the spends on a front have less than
+  before, by up to 0.08, and 7% have more, by 0.17 on average.) Such a front takes
+  longer (ten bases and ten parts, 12 s and not 5). Where one part's spares are
+  enough to bring every base up, the front is as it was.
 - A diagram, and everything else that takes models, holds a copy of each model
   it is given, so `diagram.reliabilities["pump"] is life` is no longer true,
   and neither is it of the models in `diagram.spec()` or a plan's `spec()`,
@@ -105,6 +164,12 @@ release between minors that only adds (0.19.1).
   `failure_finding_window` and `optimal_failure_finding_interval`, given the
   model of a life in place of a part, raised an `AttributeError` about the
   package's own names. They now say to give `NonRepairable(model)`.
+- `spares_front(objective="availability")` could split a part's spares badly
+  between bases where one is never up until it has several, as its first ones
+  gain it nothing. With one part, whose every point is promised to be the best
+  at its spend, a point of a drawn front gave 0.8106 where 0.8257 was to be had
+  for the same money; 8 points of 665 were short, by up to 0.015. Every split
+  is now weighed there. Other fronts are as they were.
 - **Large diagrams refused as too meshed that are not.** The vertices of what
   the reduction leaves are decided in the cheapest of a few orders, and none of
   them kept to one branch before starting the next. A fourth now does, back
@@ -150,6 +215,10 @@ release between minors that only adds (0.19.1).
   refused with surpyval 0.36's reason and with what to ask instead, where the
   message only said that the model "may be degenerate". Such a time is
   infinite; with surpyval 0.35 it was given as a number near 1e18.
+- The search for the best overhaul of an `ARI` process stopped at 15 units of
+  time, whatever the unit, with its warning that the cost was still falling
+  there. It now goes to 15 times the mean time to the first failure, as for
+  every other process.
 - With limited `repair_crews`, a hidden failure (`"inspection"`) that no test
   was left to find took a repair crew and never gave it back, so with one crew
   nothing else in the diagram was repaired from then on. It happened after the
