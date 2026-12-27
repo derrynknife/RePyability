@@ -265,10 +265,22 @@ def test_two_parts_at_once_by_hand():
         budget=9.0,
         objective="availability",
     )
-    assert [p.spend for p in front] == [0.0, 8.0, 9.0]
+    # (One base alone has every point on the way, from the first stock that
+    # brings it up.)
+    assert [p.spend for p in front] == [0.0, *map(float, range(4, 10))]
     assert front[0].availability == 0.0
-    assert front[1].base_stock == {"x": {"a": 4, "b": 4}}
-    assert front[1].availability == pytest.approx(works[4] ** 2, rel=1e-12)
+    eight = front[-2]
+    assert eight.base_stock == {"x": {"a": 4, "b": 4}}
+    assert eight.availability == pytest.approx(works[4] ** 2, rel=1e-12)
+    # Beside a base that wants nothing the step goes straight there.
+    beside = rbd.spares_front(
+        {"x": 2, "y": 2},
+        {n: slow(demand_factor={"x": 1.0, "y": 0.0}) for n in "ab"},
+        budget=9.0,
+        objective="availability",
+    )
+    assert [p.spend for p in beside] == [0.0, 8.0, 9.0]
+    assert beside[1].base_stock["x"] == {"a": 4, "b": 4}
     # With less to spend, the best that it buys; with too little, nothing.
     for budget, held in ((7.0, None), (6.0, (3, 3)), (3.0, None)):
         front = rbd.spares_front(
@@ -343,6 +355,8 @@ def test_drawn_fronts_from_bases_never_up_against_every_stock():
             assert point.availability <= best + 1e-12
             points += 1
             short.append(best - point.availability)
+            if len(bases) == 1:  # by the logarithm, which is sure
+                assert short[-1] < 1e-12
         if max(up for _, up in everything) > 0.0:
             assert len(front) > 1
     # With several parts and bases the steps are the best from where the
@@ -351,6 +365,69 @@ def test_drawn_fronts_from_bases_never_up_against_every_stock():
     assert points > 40
     assert np.mean(short < 1e-9) > 0.9
     assert short.max() < 0.1
+
+
+def test_a_base_never_up_is_weighed_beside_one_that_is():
+    # x is up from the start, and y waits for both parts in its one system:
+    # 0.85 of the best and more at every spend, where y had nothing until x
+    # was all but always up.
+    parts = {
+        "a": slow(base_repair_time={"x": 20.0, "y": 150.0}),
+        "b": slow(base_repair_time={"x": 30.0, "y": 150.0}),
+    }
+    bases = {"x": 2, "y": 1}
+    front = series({"a": E([1e-3]), "b": E([1e-3])}).spares_front(
+        bases, parts, budget=11.0, objective="availability"
+    )
+    everything = every_availability(
+        parts, bases, 11.0, "vari-metric", lambda a, b: a * b
+    )
+    best = max(row[1] for row in everything)
+    assert front[-1].base_availability["y"] > 0.5
+    assert front[-1].availability == pytest.approx(best, abs=0.02)
+
+
+def test_fronts_with_no_base_so_short_are_as_they_were(monkeypatch):
+    # The guide's fleet, and drawn ones in which every base is up, or would
+    # be with enough of one part: without the step of several, the same.
+    rng = np.random.default_rng(20280103)
+    cases = [(BASES, PARTS, 200000.0)]
+    for _ in range(12):
+        bases = {f"b{j}": int(rng.integers(1, 6)) for j in range(3)}
+        times = {
+            "a": {b: float(rng.uniform(20, 220)) for b in bases},
+            "b": {b: float(rng.uniform(5, 90)) for b in bases},
+        }
+        cases.append(
+            (
+                bases,
+                {n: slow(base_repair_time=t) for n, t in times.items()},
+                15.0,
+            )
+        )
+
+    def fronts():
+        return [
+            [
+                point.to_dict()
+                for point in (
+                    fleet()
+                    if parts is PARTS
+                    else series({"a": E([1e-3]), "b": E([1e-3])})
+                ).spares_front(
+                    bases, parts, budget=budget, objective="availability"
+                )
+            ]
+            for bases, parts, budget in cases
+        ]
+
+    now = fronts()
+    monkeypatch.setattr(_echelons._Fleet, "stuck", lambda self: False)
+    assert fronts() == now
+    short = sum(
+        min(front[0]["base_availability"].values()) == 0.0 for front in now
+    )
+    assert short > 3
 
 
 def test_a_base_never_up_with_a_pair_and_with_modules():

@@ -1545,7 +1545,7 @@ class _Fleet:
         their sum over ``u = 1, ..., N``."""
         assert self.needed is not None
         systems = int(self.fleets[base])
-        up: Any = 1.0
+        up = np.ones(systems)
         for curve, needed in zip(self.curves, self.needed):
             if needed:
                 room = systems * curve.part.quantity
@@ -1564,6 +1564,21 @@ class _Fleet:
         at = self.in_place if self.needed is None else self.gathered
         every = range(len(self.fleets))
         return np.array([float(np.ravel(at(base))[0]) for base in every])
+
+    def stuck(self) -> bool:
+        """Whether a base is never up at the stocks reached, whichever one
+        part there were enough of."""
+        without = [
+            _Fleet(
+                self.fleets,
+                self.drawn,
+                [*self.curves[:i], *self.curves[i + 1 :]],
+                self.needed and [*self.needed[:i], *self.needed[i + 1 :]],
+            )
+            for i in range(len(self.curves))
+        ]
+        never = [each.up() <= _NOISE for each in (self, *without)]
+        return bool(np.any(np.all(never, axis=0)))
 
     def losses(self, curve: _Curve, depot_stock: int) -> List[np.ndarray]:
         """Each base's share of the fleet availability lost to a part's
@@ -2516,6 +2531,16 @@ def spares_front(
     logs = objective == "log-availability"
     if logs:
         _require_a_sum(curves, drawn, needed)
+    elif (
+        fleet is not None
+        and len(sites) == 1
+        and _why_no_sum(curves, drawn, needed) is None
+        and fleet.stuck()
+    ):
+        # By its logarithm the front is sure to be the best, and gets past
+        # a base that is never up.
+        logs, fleet = True, None
+    if logs:
         for curve in curves:
             # A loss of its own, whatever is held of the others.
             curve.fleet = _Fleet(
@@ -2528,15 +2553,13 @@ def spares_front(
             sites, fleets, curves, valued, method, drawn, objective, needed
         )
 
-    front, stuck = [point()], False
+    front = [point()]
     while front[-1].availability < target:
         best = _next(curves)
-        stuck = stuck or best is None
         gain = 0.0
         there: List[Tuple[Any, _Held]] = []
-        if stuck and fleet is not None:
-            # No one part's spares were enough: from here on a step of
-            # several is weighed too, for as long as a base is never up.
+        if fleet is not None and fleet.stuck():
+            # Beside what one part's spares gain at the other bases.
             gain, there = _several(curves, fleet, most, target)
         if best is not None and best[0] >= gain:
             best[1].take(best[2])
@@ -2556,30 +2579,38 @@ def spares_front(
     return front
 
 
-def _require_a_sum(curves: Sequence[_Stock], drawn, needed) -> None:
-    """Raise unless the logarithm of a base's availability is a sum over the
-    parts, each part's the least that its count can leave."""
+def _why_no_sum(curves: Sequence[_Stock], drawn, needed) -> Optional[str]:
+    """Why the logarithm of a base's availability is not a sum over the
+    parts, each part's the least that its count can leave, or None."""
     others = "the front by objective='availability' takes it."
     if drawn is not None:
-        raise NotImplementedError(
+        return (
             "objective='log-availability' is for a system that needs every "
             "part, whose availability is a product over the parts, and this "
             f"one can run without some: {others}"
         )
     if needed is not None:
-        raise NotImplementedError(
+        return (
             "With cannibalise=True a base's availability is not a product "
             "over the parts, which objective='log-availability' takes it "
             f"for: {others}"
         )
     for curve in curves:
         if type(curve) is not _Curve:
-            raise NotImplementedError(
+            return (
                 f"Part {curve.part.name!r}: objective='log-availability' is "
                 "sure to give the best stocks, and with modules, emergency "
                 "orders, a transfer_time or a waiting_demand the best split "
                 f"of a part's spares is not sure to be found: {others}"
             )
+    return None
+
+
+def _require_a_sum(curves: Sequence[_Stock], drawn, needed) -> None:
+    """Raise unless the front by the logarithm is sure (``_why_no_sum``)."""
+    reason = _why_no_sum(curves, drawn, needed)
+    if reason is not None:
+        raise NotImplementedError(reason)
 
 
 def _waiting(
