@@ -748,3 +748,51 @@ def test_a_member_certain_to_work_leaves_its_partners_no_importance():
     assert (R, Q) == (pytest.approx(0.9), pytest.approx(0.1))
     assert gradient.get("a", 0.0) == 0.0
     assert gradient["c"] == pytest.approx(1.0)
+
+
+def test_no_vote_is_left_to_reduce():
+    # 2 can never matter ("s" feeds 3 too), and once it is out, the two
+    # that feed the vote 4 have the same predecessor: a 2-out-of-2 group.
+    # Whether it was seen depended on the order of the nodes: in most of
+    # them a core was left of a diagram that reduces fully.
+    edges = [
+        ("s", 0),
+        (0, 1),
+        ("s", 2),
+        (2, 3),
+        ("s", 3),
+        (1, 4),
+        (3, 4),
+        (4, 5),
+        (5, "t"),
+    ]
+    for names in itertools.permutations(range(6)):
+        renamed = [
+            tuple(names[x] if isinstance(x, int) else x for x in edge)
+            for edge in edges
+        ]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            rbd = RBD(sorted(renamed, key=str), k={names[4]: 2})
+        assert rbd.core_structure() is None, names
+        structure = rbd._decomposition()
+        assert structure.root is not None
+        p = {names[x]: 0.5 + 0.05 * x for x in range(6)}
+        works = structure.probabilities(p)[0]
+        needed = [p[names[x]] for x in (0, 1, 3, 4, 5)]
+        assert works == pytest.approx(np.prod(needed), rel=1e-14)
+
+
+def test_no_rule_is_left_to_use():
+    # What ``run`` leaves, no rule changes, on random diagrams.
+    for seed in range(300):
+        rng = np.random.default_rng(seed)
+        composition = Composition(rng, int(rng.integers(1, 6)))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            rbd = RBD(composition.edges, k=composition.k)
+        reduction = modular._Reduction(rbd.G, "s", "t")
+        reduction.run()
+        for v in [modular._SINK, *sorted(reduction.alive)]:
+            for rule in ("_bypass", "_series", "_parallel", "_koon"):
+                assert not getattr(reduction, rule)(v), (seed, rule, v)
