@@ -1684,22 +1684,31 @@ class Factors:
             return self.chains[0].mean()
         return self._summed()
 
-    def _unreplaced(self) -> List[Time]:
-        """The lives of the units that no planned work replaces."""
+    def _unreplaced(self) -> List[Tuple[float, Time]]:
+        """The lives that no planned work replaces, each with when it starts
+        at the latest: at the start, or at the last of the unit's dates if
+        they come to an end."""
         parts = [one.component for one in self.alone]
         parts += [one for system in self.systems for one in system.components]
-        out: List[Time] = []
+        out: List[Tuple[float, Time]] = []
         for one in parts:
             if isinstance(one, Units):
-                out.append(begun(one.group.life)[0])
-            elif isinstance(one, Component) and one.schedule is None:
+                out.append((0.0, begun(one.group.life)[0]))
+            if not isinstance(one, Component):
+                continue
+            if one.schedule is None:
                 first = one.first()
-                out += [one.lives()[0]] + ([] if first is None else [first])
+                out += [] if first is None else [(0.0, first)]
+                out.append((0.0, one.lives()[0]))
+                continue
+            dates = one.dates()
+            if dates is not None and dates.period == math.inf:
+                out.append((dates.since, one.lives()[0]))
         return out
 
-    def _may_last(self, lives: List[Time]) -> bool:
+    def _may_last(self, lives: List[Tuple[float, Time]]) -> bool:
         """Whether it may never fail."""
-        return any(life.never > 0.0 for life in lives) or any(
+        return any(life.never > 0.0 for _, life in lives) or any(
             chain.may_last for chain in self.chains
         )
 
@@ -1716,10 +1725,17 @@ class Factors:
         # the last only if these are not short beside it, or beside the
         # system's own.
         lives = self._unreplaced()
-        bends = [float(b) for life in lives for b in life.breaks]
+        bends = [
+            after + float(b) for after, life in lives for b in life.breaks
+        ]
         since = max([since, *bends])
         long = max(
-            (t.typical for t in lives if t.typical < math.inf), default=0
+            (
+                after + life.typical
+                for after, life in lives
+                if life.typical < math.inf
+            ),
+            default=0,
         )
         if cycle == math.inf and all(e.period == math.inf for e in every):
             cycle = max([long, since, *(c.long for c in self.chains)]) or 1.0
