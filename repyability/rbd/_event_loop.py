@@ -84,6 +84,7 @@ from repyability.rbd._events import (
     _Standby,
     _StandbyDraws,
     _StandbyGroup,
+    _Step,
     _TiedLives,
     _Unit,
     due_on,
@@ -138,9 +139,10 @@ class _StreamedRBD:
         self._rbd = rbd
         self._sources = sources
 
-    def initialize_event_queue(self, t_simulation, state=None):
+    def initialize_event_queue(self, t_simulation, state=None, shelf=None):
         """Start the nested RBD's simulation, its components from
-        ``state`` (checked; see ``RepairableRBD._simulation_states``)."""
+        ``state`` (checked; see ``RepairableRBD._simulation_states``), its
+        shelves of spares its parent's (``shelf``, see ``_shelves.inner``)."""
         _start_queue(
             self._rbd,
             t_simulation,
@@ -150,6 +152,7 @@ class _StreamedRBD:
             self._sources,
             state or {},
             follow=True,
+            shelf=shelf,
         )
 
     def next_event(self):
@@ -1970,8 +1973,10 @@ def initialize_event_queue(
     method: str,
     sources: Optional[dict],
     state,
+    shelf=None,
 ):
-    """See ``RepairableRBD.initialize_event_queue``."""
+    """See ``RepairableRBD.initialize_event_queue`` (``shelf``: a nested
+    RBD's, of its parent, see ``_shelves.inner``)."""
     from repyability.rbd import _shutdowns
 
     _shutdowns.require_none(rbd, _shutdowns.STEPPING)
@@ -1986,7 +1991,14 @@ def initialize_event_queue(
     _ccf_groups._require_groups_simulated(rbd, states)
     states = _starts.drawn(states, lambda _: float(np.random.random()))
     _start_queue(
-        rbd, t_simulation, working_nodes, broken_nodes, method, sources, states
+        rbd,
+        t_simulation,
+        working_nodes,
+        broken_nodes,
+        method,
+        sources,
+        states,
+        shelf=shelf,
     )
 
 
@@ -2000,6 +2012,7 @@ def _start_queue(
     states: dict,
     follow: bool = False,
     works: Optional[Callable] = None,
+    shelf=None,
 ) -> None:
     """``initialize_event_queue``, with ``states`` checked (see
     ``_simulation_states``) and drawn, where a component may fail to start
@@ -2011,8 +2024,11 @@ def _start_queue(
 
     rbd._run_state = _Run()
     # The shelves of spares the components draw on, full (see _shelves),
-    # before the first events, which note when a task's unit fails.
-    rbd._run_state._shelf = _shelves.start(_shelves.of(rbd))
+    # before the first events, which note when a task's unit fails; a nested
+    # RBD's are its parent's.
+    rbd._run_state._shelf = (
+        _shelves.start(_shelves.of(rbd)) if shelf is None else shelf
+    )
     # What the components draw their events from: themselves (an
     # imperfectly repaired one through a stand-in keeping its virtual
     # age, and one started from a state through one whose next draw can
@@ -2130,22 +2146,28 @@ def _start_queue(
         start = states.get(component_id)
         first: Optional[Event]
         if isinstance(component, RepairableRBD):
-            source.initialize_event_queue(t_simulation, state=start)
             nested_shelf = _shelves.inner(rbd._run_state._shelf, component_id)
-            if nested_shelf is not None:
-                # Its components' shelves, in its own loop (see _shelves).
-                getattr(source, "_rbd", source)._run_state._shelf = (
-                    nested_shelf
+            if isinstance(source, _StreamedRBD):
+                source.initialize_event_queue(
+                    t_simulation, start, nested_shelf
+                )
+            else:
+                initialize_event_queue(
+                    source,
+                    t_simulation,
+                    None,
+                    None,
+                    method,
+                    None,
+                    start,
+                    nested_shelf,
                 )
             component_status[component_id] = source.system_state
             if follow:
                 failed_at_start[component_id] = source.unplanned_down
-            t_event, event = source.next_event()
+            first = _nested_follow_up(component_id, source, 0.0)
             if follow:
                 nested_starts.append(component_id)
-            first = Event(
-                t_event, component_id, event, _planned(source, event)
-            )
         elif start is not None and not start.new:
             up, first = _started(rbd, component_id, source, start)
             component_status[component_id] = up
@@ -2536,14 +2558,26 @@ def _follow_up(rbd, event: Event, source) -> Event:
     inspection = rbd._inspection.get(node)
     if inspection is not None:
         return _inspected_follow_up(rbd, event, source, inspection)
+    if isinstance(rbd.components[node], RepairableRBD):
+        return _nested_follow_up(node, source, event.time)
     _clock(source, event.time)
     t, status = source.next_event()
-    if isinstance(rbd.components[node], RepairableRBD):
-        # (Another's event may have put this one's a rounding later, past
-        # what is left of its own instant: see _EventQueue.)
-        t = max(t, event.time)
-        return Event(t, node, status, _planned(source, status))
     return Event(event.time + t, node, status)
+
+
+def _nested_follow_up(node, source, now: float) -> Event:
+    """The next event of nested RBD ``node``, from ``now``: its next change
+    of state; or, in step with its parent, the next event inside it, where
+    that comes first (a ``_Step``)."""
+    run = getattr(source, "_rbd", source)._run_state
+    was = run.system_state
+    t, status = source.next_event()
+    # (Another's event may have put this one's a rounding later, past what is
+    # left of its own instant: see _EventQueue.)
+    t = max(t, now)
+    if status == was and t < run.t_simulation:
+        return _Step(t, node, True)
+    return Event(t, node, status, _planned(source, status))
 
 
 def _tie(rbd, event: Event) -> None:
@@ -3381,6 +3415,15 @@ def _inspected_next(
     return Event(due, node, inspection.duration is None, inspection=True)
 
 
+def _queued(rbd, node, event: Optional[Event]) -> None:
+    """Queue ``node``'s next event, if it falls inside the window."""
+    run = rbd._run_state
+    if event is not None and event.time < run.t_simulation:
+        run._event_queue.put(event)
+    if node in run._ccf_members:
+        run._ccf_pending[node] = event
+
+
 def next_event(rbd, method, sources: Optional[dict]):
     """See ``RepairableRBD.next_event``."""
     run = rbd.__dict__.get("_run_state")
@@ -3398,8 +3441,23 @@ def next_event(rbd, method, sources: Optional[dict]):
 
     # Use a while loop to find the next time/event at which the system
     # status changes.
+    shelf = rbd._run_state._shelf
+    in_step = shelf is not None and shelf.in_step
     while new_system_state == rbd._run_state.system_state:
         queue = rbd._run_state._event_queue
+        if in_step and rbd._run_state._reached < queue.next_time() < (
+            rbd._run_state.t_simulation / WITHIN
+        ):
+            # Its parent takes what comes before this first (see _shelves).
+            if sound is not None:
+                # What its own nested RBDs have changed so far, for it.
+                sound.catch_up(
+                    rbd._run_state._reached,
+                    rbd._run_state.component_status,
+                    rbd._run_state.system_state,
+                )
+            rbd._run_state._reached = queue.next_time()
+            return rbd._run_state._reached, rbd._run_state.system_state
         event: Any = queue.get() if queue.qsize() else None
         # (What falls at the end of the window is outside it.)
         if event is None or event.time >= rbd._run_state.t_simulation / WITHIN:
@@ -3434,6 +3492,14 @@ def next_event(rbd, method, sources: Optional[dict]):
             for started in event.component.open(event.time):
                 _crew_started(rbd, started)
             continue
+        if event.__class__ is _Step:
+            # A nested RBD goes on from here (see _shelves).
+            step = _follow_up(rbd, event, sources[event.component])
+            if sound is not None:
+                sound.take(event.component, sources[event.component])
+            if step.time < rbd._run_state.t_simulation:
+                queue.put(step)
+            continue
         renewing_early = False
         if (
             rbd._run_state._early
@@ -3461,10 +3527,50 @@ def next_event(rbd, method, sources: Optional[dict]):
                     event.component, not now, event.time, new_system_state
                 )
             continue  # the group has queued its next event
-        was = rbd._run_state.component_status[event.component]
-        rbd._run_state.component_status[event.component] = event.status
-        _tie(rbd, event)
         node = event.component
+        was = rbd._run_state.component_status[node]
+        ready = event.time
+        if shelf is not None and node in shelf.of:
+            if node in shelf.testing:
+                # A crew has tested a unit whose spare is not in.
+                _queued(rbd, node, _test_over(rbd, event, sources[node]))
+                continue
+            stock, repairs = shelf.of[node]
+            if event.preventive and was:
+                if _task_replaces(rbd, node, sources[node]):
+                    # The task waits for its spare (see _shelves).
+                    put_off = _put_off(
+                        rbd,
+                        event,
+                        shelf,
+                        rbd._run_state.t_simulation,
+                        sources[node],
+                    )
+                    if put_off is not False:
+                        _queued(rbd, node, put_off)
+                        continue
+            elif (
+                not (event.status or event.preventive or event.missed)
+                # (A hidden failure's, at the test that finds it.)
+                and (event.inspection and not was) == (node in rbd._inspection)
+                and (
+                    repairs
+                    or node not in rbd._imperfect
+                    or sources[node].replacing
+                )
+            ):
+                # A replacement takes a spare (a repair, if its shelf says
+                # so), before any stop that it opens, and its repair waits for
+                # one: after its test, if that is on.
+                spare_at = shelf.ready.pop(node, None)
+                if spare_at is None:
+                    spare_at = stock.take(event.time)
+                if event.inspection:
+                    shelf.ready[node] = spare_at
+                else:
+                    ready = spare_at
+        rbd._run_state.component_status[node] = event.status
+        _tie(rbd, event)
         if node in rbd._member_group and not renewing_early:
             # A failure, or a scheduled replacement starting (or done in
             # place), opens a stop of its maintenance group.
@@ -3494,55 +3600,23 @@ def next_event(rbd, method, sources: Optional[dict]):
                 new_system_state,
             )
 
-        shelf = rbd._run_state._shelf
-        takes = None
-        if (
-            shelf is not None
-            and node in shelf.of
-            and not event.status
-            and not (event.preventive or event.inspection)
-        ):
-            # A replacement takes a spare (a repair, if its shelf says
-            # so), and its repair waits for one (see _shelves).
-            stock, repairs = shelf.of[node]
-            if (
-                repairs
-                or node not in rbd._imperfect
-                or sources[node].replacing
-            ):
-                takes = stock
-        follow = _follow_up(rbd, event, sources[event.component])
-        if takes is not None:
-            ready = takes.take(event.time)
-            if ready > event.time and follow is not None:
-                follow = Event(
-                    follow.time + (ready - event.time),
-                    node,
-                    follow.status,
-                    follow.preventive,
-                    follow.inspection,
-                    follow.missed,
-                )
+        follow = _follow_up(rbd, event, sources[node])
+        if ready > event.time and follow is not None:
+            follow = Event(
+                follow.time + (ready - event.time), node, follow.status
+            )
         if sound is not None and isinstance(sources[node], _StreamedRBD):
             sound.take(node, sources[node])
         next_event: Optional[Event] = (
             follow
             if rbd._run_state._crews is None
-            else _crew_follow_up(rbd, event, follow, sources[node])
+            else _crew_follow_up(rbd, event, follow, sources[node], ready)
         )
         tied = rbd._run_state._tied
         if tied is not None and next_event is not None and tied.holds(node):
             if event.status:
                 next_event = tied.started(next_event, event.time)
-        # But only queue up the event if it occurs before the end
-        # of the simulation
-        if (
-            next_event is not None
-            and next_event.time < rbd._run_state.t_simulation
-        ):
-            rbd._run_state._event_queue.put(next_event)
-        if node in rbd._run_state._ccf_members:
-            rbd._run_state._ccf_pending[node] = next_event
+        _queued(rbd, node, next_event)
 
     rbd._run_state.system_state = new_system_state
     # A system taken down by maintenance or a test is a planned outage.
@@ -4008,6 +4082,14 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             # A shift of the repair crews starts (see _Crews.open).
             for started in node.open(event.time):
                 _crew_started(rbd, started)
+            continue
+        if event.__class__ is _Step:
+            # A nested RBD goes on from here (see _shelves).
+            step = _follow_up(rbd, event, sources[node])
+            if sound is not None:
+                sound.take(node, sources[node])
+            if step.time < t_simulation:
+                push(heap, entry(step))
             continue
         if node.__class__ is _Shut:
             # A shutdown's window starts (status False) or ends: its nodes

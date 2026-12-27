@@ -160,6 +160,7 @@ Not yet single:
 | UC-233 | Spares over bases for systems drawn with sub-systems | **Built**: a part's `"nodes"` as `(node, component)` |
 | UC-234 | The most available stock that a sum of money buys for one base, and be sure of it | **Built**: `spares_front(objective="log-availability")` |
 | UC-235 | A shelf of spares with work found by inspection, done at a group's stop or by a crew that also tests: what waits for a spare, and what does not | **Built**: a component's `"spares"` with these, simulated |
+| UC-236 | One bin of spares for pumps drawn at several levels, and a sub-system's own tasks, tests and crews with a shelf | **Built**: `spares_stock(method="simulate", parts=)`, a component's `"spares"` at any level |
 
 ## How a use case is added
 
@@ -3709,7 +3710,7 @@ the loop, bit for bit, on every kind of node it takes, so (1) of the
 first shelf answer holds for it (0.901396 exact). Checks:
 `test_spares_shelf.py`, and the catalogue's two diagrams with a shelf
 (`test_analysis_routes.py`, `test_catalogue.py`). Still not simulated:
-a shelf across levels, and the compiled engine's shelf.
+the compiled engine's shelf. (A shelf across levels is UC-236.)
 
 ### UC-61: "Our plan has two outages a year that cost 300 each, and at each we renew the pump if it is past 500 hours. The expected NPV is fine; how bad could a run be?"
 
@@ -8505,3 +8506,39 @@ coarsest grid's refusal.
   - An early renewal was first thought of as work that waits for its spare too.
     Done weeks after the stop, it takes the system down again for a unit that is
     not due, which is what the stop was to save.
+
+### UC-236: "The skid's pumps and the transfer pump are the same model. They come out of the same bin. You want a bin for each?"
+
+- **Status.** Built, simulated.
+- **Who asks, and why.** The planner of UC-233's kind of diagram, sizing or
+  running with a shelf: one across levels was refused, as was a sub-system's
+  with tasks, tests or crews of its own, and one two levels down.
+- **What they know, and want back.** As for a shelf before.
+- **How it is solved.** A sub-system's simulation is a loop of its own. Its
+  parent asks it for its next change of state, and it runs ahead to that, with
+  whatever its components took on the way: so a shelf shared with the parent
+  would see a demand of next month before one of today. Such a sub-system now
+  goes in step. It tells its parent when the next event inside it is, whatever
+  that is, and stops; the parent's queue comes to that time in its turn, and the
+  sub-system goes on from there. Its own rules are the top level's.
+- **Today** (by hand). A pump at the top and one in a skid both last 1,000 h,
+  with one spare and 300 h for the next. The top's is taken first, and the
+  skid's pump is down from 1,000 to 1,300.
+- **Checks.** `test_spares_shelf_levels.py`: with every time fixed, a system's
+  history is one list of dates, and the nested system's is the flat system's to
+  the last date: 72 drawn systems with their three units in a sub-system and two
+  levels down, and 72 more with six units over three levels, off one shelf, for
+  each kind of maintenance. With lives that vary, a sub-system made to go in step
+  gives bit for bit the runs of one that runs ahead, and the shared shelf's time
+  up is within 5 standard errors of the flat system's.
+- **Learned / open questions.**
+  - No redesign was needed: the parent already asked for the time of a
+    sub-system's next change, and is now told of a time at which nothing need
+    change.
+  - Only sub-systems that share a shelf go in step, as each event inside one is
+    then an event of the parent's too.
+  - A stop of a group must take its own failure's spare before it renews the
+    others early. The first version of the sub-system's loop had these the other
+    way round, which the exact histories showed. And how a sub-system's downtime
+    splits into planned and not was once told to its parent an event late, two
+    levels down, in 2 of 400 systems.

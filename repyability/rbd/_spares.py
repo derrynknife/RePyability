@@ -1296,14 +1296,11 @@ def spares_stock_simulated(
     )
     montecarlo.check_count(n, False, "mc_samples")
     seed = _npv_runs._seed(seed)
-    chosen, pools, counted = _spares_counted(rbd, nodes, parts)
+    chosen, pools, counted = _spares_counted(rbd, nodes, parts, True)
     if nodes is None and parts is None:
         # Each sub-system's components too, on shelves of their own in
         # its own loop, as (node, component).
-        for node in _nested(rbd):
-            inner = rbd.components[node]
-            chosen += [(node, c) for c in _spares_nodes(inner, None)]
-            counted += [(node, c) for c in _spares_nodes(inner, None)]
+        chosen = counted = _shelves.components(rbd)
     for node in counted:
         _shelves.require(rbd, node, "spares_stock(method='simulate')")
     members: Dict[Hashable, Tuple[Hashable, ...]] = {

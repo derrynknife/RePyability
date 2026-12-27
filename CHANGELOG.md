@@ -37,6 +37,10 @@ release between minors that only adds (0.19.1).
   with repair crews, which were refused. A unit found due waits for its spare
   running; a stop renews early only the units whose spares are on the shelf; and
   a crew leaves a failure that its test has found while the spare is on its way.
+- **Shelves of spares and sub-systems.** A sub-system's component draws on a
+  shelf whatever its own tasks, tests or crews, at any depth, and one shelf
+  serves components at several levels: `spares_stock(method="simulate",
+  parts={"pump": ["p", ("skid", "p1")]})`.
 - **The first spares for a base that is never up.** Where a base waits for two
   parts in every system it has, no one part's spares bring one back, and the
   front by availability ended with an error. It now takes a step of several

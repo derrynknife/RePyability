@@ -1349,6 +1349,25 @@ def repairable_kinds():
                     {"x": unit(spares={"stock": 0, "lead_time": 100.0})},
                 )
             ),
+            # Two levels down, with tests and a crew of the sub-system's.
+            "a shelf of spares two levels down, tests and a crew": system(
+                RepairableRBD(
+                    [("s", "x"), ("x", "t")],
+                    {
+                        "x": RepairableRBD(
+                            [("s", "y"), ("y", "z"), ("z", "t")],
+                            {
+                                "y": unit(
+                                    spares={"stock": 1, "lead_time": 100.0},
+                                    inspection={"interval": 50.0},
+                                ),
+                                "z": unit(),
+                            },
+                            repair_crews=1,
+                        )
+                    },
+                )
+            ),
             # A repair that waits a time first, fixed or not: the unit
             # is down for the delay and then the repair, one time to the
             # exact methods (UC-131 of the maintenance README).

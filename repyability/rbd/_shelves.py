@@ -42,14 +42,16 @@ nothing is ordered for it, as it is not due. The members take what there is in
 the group's order.
 
 A sub-system's (a nested RBD's) component draws on a shelf keyed
-``(node, component)``, run in the sub-system's own loop, which takes its
-events in time order (its parent asks it for its next change, and it
-runs ahead to it): a replacement there takes a spare as at the top
-level, its plain components and groups alike. So a shelf is either one
-sub-system's or the top level's: shared across levels, or across
-sub-systems, its demands would come out of time order, and it is
-refused. A fleet's systems draw on one shelf as one diagram of their
-copies (``fleet``).
+``(node, component)``, run in the sub-system's own loop, by the same
+rules. Its parent asks it for its next change, and it runs ahead to it. A
+shelf that it shares with components outside it (the parent's, or another
+sub-system's) would then see its demands out of time order. Such a
+sub-system goes *in step*: its loop gives the parent the time of the next
+event inside it, whatever that is, and goes on only as the parent comes to
+it (``_events._Step``). At one instant it is taken where a restoration of
+the sub-system would be. A sub-system with shelves of its own alone runs
+ahead as ever, and what either draws is the same. A fleet's systems draw
+on one shelf as one diagram of their copies (``fleet``).
 
 The shelf is the Python event loop's alone (``_compiled.unsupported``
 gives the reason to the compiled engine, which refuses rather than
@@ -73,6 +75,7 @@ from dataclasses import dataclass
 from typing import (
     Any,
     Dict,
+    FrozenSet,
     Hashable,
     List,
     NamedTuple,
@@ -204,63 +207,43 @@ _MARKOV = (
 )
 
 
-def _inner_why_not(inner, node) -> Optional[str]:
-    """Why component ``node`` of a sub-system ``inner`` cannot draw on a
-    shelf in the sub-system's own loop, or None: it takes the plain
-    replacements (and a group's units) alone."""
-    from repyability.rbd import _crews
+def _home(rbd, key) -> Optional[Tuple[Any, Hashable]]:
+    """The diagram that a component is drawn in, and its name there: the
+    diagram's own, or a sub-system's as ``(node, component)``, whose
+    ``component`` may be such a pair itself; None if ``key`` names none."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    if isinstance(inner.components[node], RepairableRBD):
-        return (
-            "it is a nested RBD within a sub-system, two levels down, "
-            "which a shelf is not simulated for: give it no shelf"
-        )
-    if _crews._markov(inner, node):
-        return _MARKOV
-    if node in inner._preventive or node in inner._inspection:
-        return (
-            "it has a preventive task or tests, which a sub-system's own "
-            "loop does not put off for a spare yet: give the shelf to the "
-            "sub-system simulated as a diagram of its own, or give the "
-            "component no shelf"
-        )
-    if node in inner._member_group or node in inner._outage_members:
-        return (
-            "it is renewed early, which a shelf is not simulated for yet: "
-            "take it out of its maintenance group and the shutdowns' "
-            "renewals, or give it no shelf"
-        )
-    if _crews._crews_limited(inner):
-        return (
-            "the sub-system has repair crews, which its own loop does not "
-            "take with a shelf yet: give the sub-system no repair_crews "
-            "(each repair then has a crew of its own), or give the "
-            "component no shelf"
-        )
-    return None
+    while key not in rbd.components:
+        if not (isinstance(key, tuple) and len(key) == 2):
+            return None
+        inner = rbd.components.get(key[0])
+        if not isinstance(inner, RepairableRBD):
+            return None
+        rbd, key = inner, key[1]
+    return rbd, key
+
+
+def components(rbd) -> List[Hashable]:
+    """Every component of a diagram, and then its sub-systems', each as
+    ``(node, component)``."""
+    from repyability.rbd import _spares
+
+    nested = _spares._nested(rbd)
+    return [node for node in rbd.components if node not in nested] + [
+        (node, c) for node in nested for c in components(rbd.components[node])
+    ]
 
 
 def is_inner(rbd, key) -> bool:
     """Whether ``key`` names a sub-system's component, ``(node,
     component)``."""
-    from repyability.rbd.repairable_rbd import RepairableRBD
-
-    return (
-        isinstance(key, tuple)
-        and key not in rbd.components
-        and len(key) == 2
-        and isinstance(rbd.components.get(key[0]), RepairableRBD)
-        and key[1] in rbd.components[key[0]].components
-    )
+    return key not in rbd.components and _home(rbd, key) is not None
 
 
 def why_not(rbd, node) -> Optional[str]:
     """Why component ``node`` (or a sub-system's, ``(node, component)``)
     cannot draw on a shelf in the simulation, or None."""
-    if is_inner(rbd, node):
-        return _inner_why_not(rbd.components[node[0]], node[1])
-    return _why_not(rbd, node)
+    return _why_not(*(_home(rbd, node) or (rbd, node)))
 
 
 def why_none(rbd, nodes) -> Optional[str]:
@@ -309,22 +292,6 @@ def require(rbd, node, what: str) -> None:
         )
 
 
-def _require_one_level(rbd, shelves: Shelves) -> None:
-    """Refuse a shelf shared across levels, or across sub-systems (see
-    the module's notes)."""
-    level: Dict[Hashable, Any] = {}
-    for key, name in shelves.of.items():
-        here = key[0] if is_inner(rbd, key) else None  # type: ignore[index]
-        if level.setdefault(name, here) != here:
-            raise NotImplementedError(
-                f"The shelf {name!r} is drawn on at two levels (the top "
-                "level's components, or one sub-system's, each have their "
-                "own loop, whose demands on one shelf would come out of "
-                "time order): a shelf across levels is not simulated yet; "
-                "give each level its own."
-            )
-
-
 def own(rbd) -> Optional[Shelves]:
     """The shelves the components' specs give (their ``"spares"``), each
     named ``Own(node)``, a sub-system's components' as ``(node,
@@ -353,14 +320,7 @@ def check_own(rbd, given: Dict[Hashable, Shelf]) -> Optional[Shelves]:
         if inner is None:
             continue
         for key, name in inner.of.items():
-            where = f"The 'spares' of component {key!r} of sub-system {node!r}"
-            if isinstance(key, tuple) and is_inner(component, key):
-                raise NotImplementedError(
-                    f"{where}: component {key[1]!r} is two levels down, in "
-                    f"a sub-system of sub-system {node!r}, which a shelf "
-                    "is not simulated for: give it no shelf."
-                )
-            require(rbd, (node, key), where)
+            # (Checked as the sub-system was built.)
             shelves[Own((node, key))] = inner.shelves[name]
             of[(node, key)] = Own((node, key))
     return Shelves(shelves, of) if shelves else None
@@ -382,12 +342,9 @@ def shelved(rbd, shelves: Shelves):
     """A copy of ``rbd`` whose simulations draw on ``shelves``, over its
     components' own (see ``merged``). Its other methods are not for use:
     only the simulated routes that build it run it."""
-    out_shelves = merged(rbd, shelves)
-    if out_shelves is not None:
-        _require_one_level(rbd, out_shelves)
     out = copy.copy(rbd)
     out.__dict__.pop("_run_state", None)
-    out._shelves = out_shelves
+    out._shelves = merged(rbd, shelves)
     return out
 
 
@@ -528,7 +485,11 @@ class Running(NamedTuple):
     whose inspection has found them due and whose replacement was put off
     (``looked``), and those in a test by a repair crew whose spare will not
     be in by the end of it, with when it is and how long the repair takes
-    (``testing``)."""
+    (``testing``).
+
+    ``outside`` are the shelves that components outside the diagram (a
+    sub-system) draw on too; ``in_step``, whether it draws on one of them
+    itself, and so goes in step with its parent."""
 
     stocks: Dict[Hashable, _Stock]
     of: Dict[Hashable, Tuple[_Stock, bool]]
@@ -536,6 +497,8 @@ class Running(NamedTuple):
     ends: Dict[Hashable, float]
     looked: Set[Hashable]
     testing: Dict[Hashable, Tuple[float, float]]
+    outside: FrozenSet[_Stock] = frozenset()
+    in_step: bool = False
 
 
 def start(shelves: Optional[Shelves]) -> Optional[Running]:
@@ -569,7 +532,14 @@ def inner(running: Optional[Running], node) -> Optional[Running]:
     }
     if not of:
         return None
-    return Running(running.stocks, of, {}, {}, set(), {})
+    others = {
+        stock
+        for key, (stock, _) in running.of.items()
+        if not (isinstance(key, tuple) and len(key) == 2 and key[0] == node)
+    }
+    outside = running.outside | others
+    in_step = any(stock in outside for stock, _ in of.values())
+    return Running(running.stocks, of, {}, {}, set(), {}, outside, in_step)
 
 
 class Record(NamedTuple):

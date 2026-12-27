@@ -6,7 +6,6 @@ the spares lever of ``least_spend_for_downtime``."""
 
 import dataclasses
 import math
-import re
 
 import numpy as np
 import pytest
@@ -801,12 +800,6 @@ def test_the_simulated_stock_counts_a_sub_system_components():
     assert found[("q", "b")].stock == 8
 
 
-def test_a_shelf_across_levels_is_refused():
-    rbd = nested_unit()
-    with pytest.raises(NotImplementedError, match="two levels"):
-        shelved(rbd, 1, 10.0, of={"p": "x", ("q", "a"): "x"})
-
-
 def test_a_fleet_draws_on_one_shelf():
     rbd = unit()
     found = rbd.spares_stock(
@@ -943,7 +936,7 @@ def spec_shelved():
         for name, rbd in repairable_kinds().items()
         if _shelves.of(rbd) is not None
     }
-    assert len(out) == 4
+    assert len(out) == 5
     for name, rbd, of in kinds():
         out[name] = with_spares(rbd, of, 1, 500.0)
     return out
@@ -1017,61 +1010,6 @@ def test_the_spares_spec_is_checked():
     ):
         with pytest.raises(ValueError, match="component 'p'|Component 'p'"):
             unit(spares=bad)
-
-
-def sub_system(more=None, **options):
-    """A system whose sub-system ``q``'s component ``x`` has a shelf in
-    its spec (and ``more`` in it)."""
-    x = {
-        "reliability": E([FAIL]),
-        "repairability": E([0.1]),
-        "spares": {"stock": 1, "lead_time": 10.0},
-        **(more or {}),
-    }
-    inner = RepairableRBD(
-        [("s", "x"), ("x", "y"), ("y", "t")],
-        {"x": x, "y": {"reliability": E([FAIL]), "repairability": E([0.1])}},
-        **options,
-    )
-    return RepairableRBD(
-        [("s", "p"), ("p", "q"), ("q", "t")],
-        {
-            "p": {"reliability": E([FAIL]), "repairability": "instant"},
-            "q": inner,
-        },
-    )
-
-
-@pytest.mark.parametrize(
-    "build, words",
-    [
-        (
-            lambda: sub_system({"preventive": {"interval": 300.0}}),
-            "simulated as a diagram of its own",
-        ),
-        (
-            lambda: sub_system({"inspection": {"interval": 300.0}}),
-            "simulated as a diagram of its own",
-        ),
-        (
-            lambda: sub_system(repair_crews=1),
-            "give the sub-system no repair_crews",
-        ),
-        (
-            lambda: RepairableRBD(
-                [("s", "r"), ("r", "t")],
-                {"r": sub_system()},
-            ),
-            "two levels down",
-        ),
-    ],
-)
-def test_what_a_spec_shelf_does_not_take_is_refused_saying_what_to_do(
-    build, words
-):
-    # Refused when the diagram is built, so no analysis can run it.
-    with pytest.raises(NotImplementedError, match=re.escape(words)):
-        build()
 
 
 def test_the_spares_spec_is_saved_and_loaded():

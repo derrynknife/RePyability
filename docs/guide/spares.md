@@ -48,8 +48,9 @@ the same as the system drawn flat, or by simulation from its own runs on
 the same seed (nothing in the parent changes them, but a shutdown that
 stands it still or a group that renews it, refused). A part may pool
 spares across levels (`parts={"seal": ["p", ("q", "a")]}`): their demands
-are independent, so its count is their sum. (The long-run stock and the
-simulated shelf still refuse a part across levels.)
+are independent, so its count is their sum. (So does the simulated shelf,
+[below](#how-many-to-hold-to-be-sure); the long-run stock still refuses a part
+across levels.)
 
 The seals' count is Poisson, as for any constant failure rate with instant
 replacement. The pumps' is not:
@@ -266,13 +267,27 @@ sure["pump"].by_stock[2]["no_stockout"]   # -> 0.8169
   diagram of their components (refused where repair crews, maintenance or
   common-cause groups, shutdowns or sub-systems would couple them).
 - **A sub-system's components** each have a shelf of their own, keyed
-  `(node, component)`, run in the sub-system's own loop. A shelf shared
-  across levels (a top-level component and a sub-system's) is refused, as
-  the two loops' demands would come out of time order.
+  `(node, component)`, run in the sub-system's own loop with its own tasks,
+  tests and crews. With `parts=` one shelf serves components at several
+  levels, each demand met in its turn. At one instant the failures of the top
+  level are taken first, and then the sub-systems in the diagram's order. Three
+  pumps, one at the top and two in a skid, for a year in which each fails once
+  on average and a spare takes twelve weeks:
+
+  ```python
+  swapped = {"reliability": surv.Exponential.from_params([1 / 8760.0]),
+             "repairability": "instant"}
+  skid = RepairableRBD([("s", "p1"), ("p1", "p2"), ("p2", "t")],
+                       {"p1": swapped, "p2": swapped})
+  plant = RepairableRBD([("s", "p"), ("p", "skid"), ("skid", "t")],
+                        {"p": swapped, "skid": skid})
+  plant.spares_stock(
+      2016.0, method="simulate", horizon=8760.0, no_stockout=0.9, seed=1,
+      parts={"pump": ["p", ("skid", "p1"), ("skid", "p2")]})["pump"].stock   # -> 3
+  ```
 - `parts=` pools shelves. The shelf is simulated in Python only (the
-  compiled engine refuses it), and not yet for a sub-system's tasks, tests or
-  crews, nor (with repair crews) for a unit a shutdown pauses, which are
-  refused with the reason.
+  compiled engine refuses it), and not yet, with repair crews, for a unit a
+  shutdown pauses, which is refused with the reason.
 
 To keep a bad year's *downtime* under a limit rather than avoid every
 stock-out, the spares are a lever of `least_spend_for_downtime` (see
@@ -317,11 +332,10 @@ with a pump always on hand, to 0.9854.
   `repairs` are the lever's defaults, so `spares={"pump": {"price":
   1500.0}}` is enough. A node's copies draw on its shelf.
 - **A sub-system's component** keeps its shelf in the sub-system's own
-  loop, as `(node, component)` above. A shelf two levels down is refused.
+  loop, as `(node, component)` above, with the sub-system's own tasks, tests
+  and crews, at any depth.
 - **What it does not take** is refused when the diagram is built, saying
-  what to do: in a sub-system, tasks, tests or repair crews (simulate the
-  sub-system as a diagram of its own). The diagram saves and loads with its
-  shelves.
+  what to do. The diagram saves and loads with its shelves.
 
 ## Bases and a depot
 
