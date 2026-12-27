@@ -93,6 +93,7 @@ from repyability.rbd import _crew_chain as crew_chain
 from repyability.rbd import (
     _crews,
     _curves,
+    _first_failure_dates,
     _overrides,
     _phase_type,
     _requirements,
@@ -156,6 +157,7 @@ MAX_PHASE_STATES = 400_000
 _FLOOR = 1e-12
 #: How the exact values are worked out (``_require_exact``).
 AS_SERIES, AS_CHAIN, AS_PHASES = "series", "chain", "phases"
+AS_DATES = "dates"
 #: A step's survival probability below this has ended: the rest of the
 #: chain's survival is within it.
 _ENDED = 1e-18
@@ -183,6 +185,12 @@ def _coupling(rbd) -> Optional[str]:
     if rbd._shutdowns:
         return "shutdowns"
     return None
+
+
+_WORKING_HOURS = (
+    "The exact values do not follow the repair crews' working hours "
+    "(crew_hours)"
+)
 
 
 def _flat(rbd, state=None):
@@ -951,6 +959,12 @@ def _require_exact(rbd) -> str:
     structure = rbd._decomposition()
     if isinstance(structure, GraphStructure):
         raise NotImplementedError(structure.reason)
+    if _first_failure_dates.on_dates(rbd):
+        _first_failure_dates.require(rbd)
+        if rbd.crew_hours is not None:
+            _refuse(_WORKING_HOURS)
+        _first_failure_dates.require_sizes(rbd)
+        return AS_DATES
     _components_are_plain(rbd)
     if _is_series(rbd):
         return AS_SERIES
@@ -962,10 +976,7 @@ def _require_exact(rbd) -> str:
                 "has (its repair_delay)"
             )
     if rbd.crew_hours is not None:
-        _refuse(
-            "The exact values do not follow the repair crews' working hours "
-            "(crew_hours)"
-        )
+        _refuse(_WORKING_HOURS)
     rates = _rates(rbd)
     if rates is not None and _own_phases(rbd, list(rates), {}) is not None:
         _chain_fits(rbd, rates)
@@ -1440,6 +1451,8 @@ class _Factored:
         ]
         self.factors = [_followed(rbd, states, module) for module in modules]
         self.runs = [f for f in self.factors if isinstance(f, _Runs)]
+        self.longest = max((runs.longest for runs in self.runs), default=0.0)
+        self.levels = _any_lives.LEVELS
         self.chains: list = [
             f for f in self.factors if isinstance(f, _Absorbing)
         ]
@@ -1544,9 +1557,17 @@ def _check_rtol(rtol) -> float:
     return float(rtol)
 
 
+def _by_factors(rbd, states: dict) -> Any:
+    """The diagram's series factors, by their chains: those of its dates
+    (``_first_failure_dates``) where it has tests or planned work."""
+    if _first_failure_dates.on_dates(rbd):
+        return _first_failure_dates.Factors(rbd, states)
+    return _Factored(rbd, states)
+
+
 def _settled(
-    factored: _Factored,
-    value: Callable[[_Factored], Tuple[np.ndarray, np.ndarray]],
+    factored: Any,
+    value: Callable[[Any], Tuple[np.ndarray, np.ndarray]],
     rtol: float,
     size: Callable[[np.ndarray], np.ndarray],
     last: float = math.inf,
@@ -1556,11 +1577,15 @@ def _settled(
     until they agree to ``rtol * size(values)`` (``_any_lives.settled``)."""
     if not factored.runs:
         try:
-            return value(factored)[0]
+            return value(factored.at(factored.levels[-1], last))[0]
         except _phase_type.Unaffordable as error:
             _refuse(str(error))
     return _any_lives.settled(
-        lambda level: value(factored.at(level, last)), rtol, size, _SIMULATE
+        lambda level: value(factored.at(level, last)),
+        rtol,
+        size,
+        _SIMULATE,
+        factored.levels,
     )
 
 
@@ -1568,12 +1593,12 @@ def _sf_by_phases(rbd, states: dict, x: np.ndarray, rtol: float) -> np.ndarray:
     """``first_failure_sf`` at the times ``x``: of the chance of no failure
     by a time and that of one, the levels agree on the lesser, whose digits
     the other would lose."""
-    factored = _Factored(rbd, states)
+    factored = _by_factors(rbd, states)
     out = np.empty(x.shape)
     # Where others change how fast lives run, a time's chances are those of a
     # chain that is followed to it, or to at most twice as long; up to the
     # longest of those lives.
-    longest = max((runs.longest for runs in factored.runs), default=0.0)
+    longest = factored.longest
     with np.errstate(divide="ignore"):
         halvings = np.ceil(np.log2(longest / x)) if longest else 0.0 * x
     halvings = np.where(x > 0.0, np.maximum(halvings, 0.0), 0.0)
@@ -1619,6 +1644,8 @@ def _exact_sf(rbd, x: np.ndarray, state, rtol: float) -> np.ndarray:
     rbd = _flat(rbd, state)
     states = _curves._states(rbd, state)
     how = _require_exact(rbd)
+    if how == AS_DATES:
+        _first_failure_dates.check_states(rbd, states)
     if any(s.stationary for s in states.values()):
         how = AS_CHAIN
     elif how == AS_SERIES:
@@ -1626,7 +1653,7 @@ def _exact_sf(rbd, x: np.ndarray, state, rtol: float) -> np.ndarray:
         if up == 0.0:
             return np.zeros(x.shape)
         return up * _series_sf(_series_parts(rbd, states), x)
-    elif how == AS_PHASES or _own_lives(states):
+    elif how in (AS_PHASES, AS_DATES) or _own_lives(states):
         out = _sf_by_phases(rbd, states, x.ravel(), rtol)
         return np.clip(out, 0.0, 1.0).reshape(x.shape)
     try:
@@ -1639,6 +1666,8 @@ def _exact_mean(rbd, state, rtol: float) -> float:
     rbd = _flat(rbd, state)
     states = _curves._states(rbd, state)
     how = _require_exact(rbd)
+    if how == AS_DATES:
+        _first_failure_dates.check_states(rbd, states)
     if any(s.stationary for s in states.values()):
         how = AS_CHAIN
     elif how == AS_SERIES:
@@ -1646,10 +1675,10 @@ def _exact_mean(rbd, state, rtol: float) -> float:
         if up == 0.0:
             return 0.0
         return up * _series_mean(_series_parts(rbd, states))
-    elif how == AS_PHASES or _own_lives(states):
+    elif how in (AS_PHASES, AS_DATES) or _own_lives(states):
         return float(
             _settled(
-                _Factored(rbd, states),
+                _by_factors(rbd, states),
                 lambda factored: (np.array([factored.mean()]), np.zeros(1)),
                 rtol,
                 lambda value: np.maximum(np.abs(value), 1e-300),
