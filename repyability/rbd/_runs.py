@@ -1634,7 +1634,10 @@ def _exact_means(
     """The system's own expected values over the window, where the
     exact methods work them out (#187): its mean availability, if it is
     priced its expected cost, and against a ``demand`` the fraction of
-    it delivered (see ``_twin_exact``); else None."""
+    it delivered (see ``_twin_exact``); else None, as where they take long to
+    (``_curves.slow_over_time``)."""
+    if _curves.slow_over_time(diagram, {*working, *broken}):
+        return None
     try:
         return _twin_exact(
             diagram,

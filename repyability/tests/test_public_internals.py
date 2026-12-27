@@ -15,6 +15,7 @@ hand where there is one. The private calls keep working as they were."""
 import functools
 import itertools
 import json
+import re
 import warnings
 from fractions import Fraction
 
@@ -955,6 +956,23 @@ def test_the_first_failure_s_solver_is_named(name):
     for method in named:
         assert routes[method].solver == refused
         assert routes[method].to_dict()["solver"] == refused
+
+
+@pytest.mark.parametrize("name", sorted(repairable_kinds()))
+def test_a_refused_first_failure_names_only_what_is_not(name):
+    rbd = repairable_kinds()[name]
+    routes = rbd.analysis_routes()
+    for method in ("first_failure_sf", "mean_time_to_first_failure"):
+        route = routes[method]
+        said = route.reason if route.route == "refused" else route.may_refuse
+        for named in (
+            "first_failure_bounds",
+            "mean_time_to_first_failure_bound",
+        ):
+            if re.search(rf"\b{named}\b", said):
+                assert routes[named].route != "refused", (method, named)
+        if "method='simulate'" in said:
+            assert routes["simulate_timelines"].route != "refused", method
 
 
 def test_the_solvers_of_a_series_a_chain_and_phases():

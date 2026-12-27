@@ -74,6 +74,8 @@ bound is the integral of ``max(0, 1 - D - W(t))``.
 import copy
 import math
 import warnings
+from contextlib import contextmanager
+from functools import partial
 from typing import (
     Any,
     Callable,
@@ -91,6 +93,7 @@ import numpy as np
 
 from repyability.rbd import (
     _any_lives,
+    _ccf_groups,
 )
 from repyability.rbd import _crew_chain as crew_chain
 from repyability.rbd import (
@@ -136,6 +139,12 @@ from repyability.rbd.dependencies import (
 )
 from repyability.rbd.modular import NODE, SERIES, GraphStructure
 from repyability.rbd.results import ConfidenceInterval, FirstFailureBounds
+from repyability.rbd.routes import (
+    NUMERICAL,
+    REFUSED,
+    AnalysisRoute,
+    refusal,
+)
 from repyability.utils.checks import (
     is_number,
     nonnegative_times,
@@ -165,15 +174,48 @@ AS_DATES = "dates"
 #: chain's survival is within it.
 _ENDED = 1e-18
 
-_SIMULATE = (
-    " Estimate it with method='simulate' (with t_simulation and "
-    "mc_samples), or bracket it with first_failure_bounds(t) (and its mean "
-    "with mean_time_to_first_failure_bound()), from the expected failures."
-)
+
+class _Unfollowed(NotImplementedError):
+    """Why the exact values are refused, before what to do instead."""
 
 
 def _refuse(why: str) -> NoReturn:
-    raise NotImplementedError(why + "." + _SIMULATE)
+    raise _Unfollowed(why + ".")
+
+
+@contextmanager
+def _saying_what_to_do(rbd):
+    """Whatever is refused within says what to do of this diagram instead:
+    simulate it, or bracket it where the bounds are worked out."""
+    try:
+        yield
+    except (_Unfollowed, _phase_type.NotSettled) as error:
+        unplayed = refusal(partial(_ccf_groups._require_groups_simulated, rbd))
+        instead = (
+            f"It is not simulated either: {unplayed}"
+            if unplayed
+            else "Estimate it with method='simulate' (with t_simulation and "
+            "mc_samples)"
+        )
+        if _bracketed(rbd):
+            instead += ", or bracket it with first_failure_bounds(t)"
+            if not refusal(partial(_requirements._require_tested_settle, rbd)):
+                instead += (
+                    " (and its mean with mean_time_to_first_failure_bound())"
+                )
+            instead += ", from the expected failures"
+        instead = instead.removesuffix(".")
+        settled = isinstance(error, _phase_type.NotSettled)
+        kind = _phase_type.NotSettled if settled else NotImplementedError
+        raise kind(f"{error} {instead}.") from error
+
+
+def _bracketed(rbd) -> bool:
+    """Whether ``first_failure_bounds`` are worked out of the diagram."""
+    return all(
+        _curves._over_time(rbd, kind=kind).route != REFUSED
+        for kind in ("window", "availability")
+    )
 
 
 def _coupling(rbd) -> Optional[str]:
@@ -953,6 +995,12 @@ def _runs_fit(rbd) -> None:
 
 
 def _require_exact(rbd) -> str:
+    """``_way``; a refusal says what to do instead."""
+    with _saying_what_to_do(rbd):
+        return _way(rbd)
+
+
+def _way(rbd) -> str:
     """Raise if the first failure's exact values do not cover the diagram;
     otherwise how it is worked out: ``AS_SERIES``, ``AS_CHAIN`` (the
     Markov chain of exponential components), ``AS_PHASES`` (chains
@@ -1039,23 +1087,33 @@ _MAY_REFUSE = {
     "when no two levels agree to rtol within the states and the steps that "
     "they may take, which grow with each level (a looser rtol takes them), "
     "and when a chance of lasting is so small that it comes of a few long "
-    "lives, which they do not follow closely enough: method='simulate' "
-    "estimates them, and first_failure_bounds brackets them.",
+    "lives, which they do not follow closely enough.",
     AS_DATES: "the values are refused (NotSettled, a NotImplementedError) "
     "when no two levels agree to rtol within the states that they may take, "
     "which grow with each level (a looser rtol takes them), as may be where "
     "two redundant units are replaced at an age in work that takes time; "
     "and when the dates never repeat together and there are too many of "
-    "them for the times asked: method='simulate' estimates them, and "
-    "first_failure_bounds brackets them.",
+    "them for the times asked.",
 }
 
 
-def may_refuse(rbd) -> str:
-    """When the exact values can still be refused once asked for (the
-    route's ``may_refuse``): "" for a series structure and a small
-    chain."""
+def exact_route(rbd, bracketed: bool) -> AnalysisRoute:
+    """The route of the exact values, for ``analysis_routes``: raise if they
+    are refused. ``bracketed`` says whether their bounds are worked out."""
     way = _require_exact(rbd)
+    may_refuse = _may_refuse(rbd, way)
+    if may_refuse and way != AS_CHAIN:
+        may_refuse += " method='simulate' estimates them" + (
+            ", and first_failure_bounds brackets them." if bracketed else "."
+        )
+    return AnalysisRoute(
+        NUMERICAL, _how(rbd, way), may_refuse=may_refuse, solver=way
+    )
+
+
+def _may_refuse(rbd, way: str) -> str:
+    """When the exact values can still be refused once asked for: "" for a
+    series structure and a small chain."""
     if way == AS_DATES and _first_failure_dates.settled(_flat(rbd)):
         return ""
     if way == AS_CHAIN:
@@ -1065,9 +1123,8 @@ def may_refuse(rbd) -> str:
     return _MAY_REFUSE.get(way, "")
 
 
-def exact_route(rbd) -> str:
-    """How the exact values are worked out, for ``analysis_routes``."""
-    way = _require_exact(rbd)
+def _how(rbd, way: str) -> str:
+    """How the exact values are worked out."""
     flat = _flat(rbd)
     return (
         _ROUTES[way]
@@ -1609,7 +1666,6 @@ def _settled(
         lambda level: value(factored.at(level, last)),
         rtol,
         size,
-        _SIMULATE,
         factored.levels,
     )
 
@@ -1669,7 +1725,7 @@ def _own_lives(states: dict) -> bool:
 def _exact_sf(rbd, x: np.ndarray, state, rtol: float) -> np.ndarray:
     rbd = _flat(rbd, state)
     states = _curves._states(rbd, state)
-    how = _require_exact(rbd)
+    how = _way(rbd)
     if _first_failure_dates.followed(rbd):
         _first_failure_dates.check_states(rbd, states)
     if any(s.stationary for s in states.values()):
@@ -1691,7 +1747,7 @@ def _exact_sf(rbd, x: np.ndarray, state, rtol: float) -> np.ndarray:
 def _exact_mean(rbd, state, rtol: float) -> float:
     rbd = _flat(rbd, state)
     states = _curves._states(rbd, state)
-    how = _require_exact(rbd)
+    how = _way(rbd)
     if _first_failure_dates.followed(rbd):
         _first_failure_dates.check_states(rbd, states)
     if any(s.stationary for s in states.values()):
@@ -1739,7 +1795,8 @@ def first_failure_sf(
                 "engine": None if engine == "auto" else engine,
             },
         )
-        out = _exact_sf(rbd, times, state, rtol)
+        with _saying_what_to_do(rbd):
+            out = _exact_sf(rbd, times, state, rtol)
     else:
         first = _simulated(
             rbd,
@@ -1791,7 +1848,8 @@ def mean_time_to_first_failure(
                 "engine": None if engine == "auto" else engine,
             },
         )
-        return _exact_mean(rbd, state, rtol)
+        with _saying_what_to_do(rbd):
+            return _exact_mean(rbd, state, rtol)
     if t_simulation is None:
         raise ValueError(
             "method='simulate' needs t_simulation, the time each "

@@ -38,10 +38,11 @@ release between minors that only adds (0.19.1).
   closer until two answers in a row agree to 0.1%; a warning says how far
   apart they were where they do not. More units than some three or four, units
   dead on arrival and lives of a fixed length are refused as before. What
-  could be worked out before is worked out as it was, to the last bit; but
-  the means of `availability()` and `cost()` for a system with such a group,
-  which were estimates, are now its expected values (`control_variate=False`
-  keeps the simulations' own).
+  could be worked out before is worked out as it was, to the last bit, and
+  `availability()`, `cost()`, `compare()` and the others that simulate by
+  default simulate these groups as they did, as following one over time may
+  take a minute: ask for the worked-out value (`mission_availability`,
+  `expected_events`, `expected_cost`, ...).
 - **The first failure of a system with a standby or a load-sharing group of
   units that wear** is worked out too (`first_failure_sf`,
   `mean_time_to_first_failure`), from new: 18.7 years on average for the three

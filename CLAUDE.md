@@ -510,7 +510,11 @@ and tested against).
   too. Over time a small chance is right to a share of itself only if the
   lives are followed no further than the time asked for, so a curve is cut
   into spans of time (`_Span`), each worked out by itself at one of the
-  `LEVELS` after another until two agree, all within one budget of work. A
+  `LEVELS` after another until two agree, all within one budget of work.
+  That may take a minute, so what simulates by default does not take it
+  (`_curves.slow_over_time`: a run's means, `compare`, `delivery`,
+  `maintenance_effect`, costs and events by window), and a new default that
+  prefers worked-out values asks there too. A
   block of identical units with a crew each is left to its units drawn out,
   whose own curves are closer. `test_standby_stages.py` holds it to the chain
   of exponential units, the pairs' methods, a chain with every unit told apart

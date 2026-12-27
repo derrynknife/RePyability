@@ -305,10 +305,8 @@ def test_modules_and_exact_nodes_dead_on_arrival():
 
 
 #: A pair whose values over time only a simulation gives, as these tests
-#: need of a module: its spare ages while it waits, its switch can fail, and
-#: next to none of its units, but some, are ``DEAD`` on arrival (without
-#: any of these, they are worked out).
-DEAD = 1e-9
+#: need of a module: its spare ages while it waits, and its switch can fail
+#: (without either, they are worked out).
 SIMULATED_PAIR = {
     "units": 2,
     "dormancy_factor": 0.5,
@@ -341,7 +339,7 @@ def plant(**more):
         for i in range(6)
     }
     pair = {
-        "reliability": W([500.0, 2.0], f0=DEAD),
+        "reliability": W([500.0, 2.0]),
         "repairability": W([30.0, 1.5]),
         "standby": SIMULATED_PAIR,
         "repair_cost": 50.0,
@@ -922,9 +920,9 @@ def test_the_routes_say_when_it_applies():
 def standby_and_valve(scale: float = 500.0) -> RepairableRBD:
     """The issue's plant: a pair of pumps on standby (the module) before a
     valve; the pair rarely goes down in a window of 500. (Its spare
-    ages a thousandth as fast while it waits, its switch next to never fails,
-    and next to none are dead on arrival: next to a cold pair's histories, but
-    simulated, as ``SIMULATED_PAIR`` is.)"""
+    ages a thousandth as fast while it waits, and its switch next to never
+    fails: next to a cold pair's histories, but simulated, as
+    ``SIMULATED_PAIR`` is.)"""
     from surpyval import LogNormal
 
     def unit(life):
@@ -935,7 +933,6 @@ def standby_and_valve(scale: float = 500.0) -> RepairableRBD:
 
     pair = {
         **unit(scale),
-        "reliability": W([scale, 2.0], f0=DEAD),
         "standby": {
             **SIMULATED_PAIR,
             "dormancy_factor": 1e-3,
@@ -1042,7 +1039,7 @@ def test_the_delivered_fraction_is_taken_given_the_modules():
         for i in range(3)
     }
     pumps = {
-        "reliability": W([8.0, 2.0], f0=DEAD),
+        "reliability": W([8.0, 2.0]),
         "repairability": E([0.5]),
         "standby": SIMULATED_PAIR,
     }

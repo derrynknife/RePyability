@@ -470,3 +470,37 @@ def test_no_value_goes_by_what_was_asked_before():
     first = rbd.expected_failures(times)
     assert rbd.point_unavailability(1e-3) >= 0.0
     assert np.array_equal(rbd.expected_failures(times), first)
+
+
+@pytest.mark.parametrize("case", ["two of three", "a warm pair"])
+def test_what_simulates_by_default_still_does(case, monkeypatch):
+    # Following a group in stages over time may take a minute: a run by
+    # default never starts to, of the group alone or in a nested diagram.
+    arrangement = dict(units=3, k=2)
+    if case == "a warm pair":
+        arrangement = dict(
+            units=2, dormancy_factor=0.3, switching_probability=0.9
+        )
+    alone = group(LIFE, MENDED, **arrangement)
+    valve = {"reliability": E([1e-3]), "repairability": E([0.1])}
+    nested = RepairableRBD(
+        [("s", "g"), ("g", "v"), ("v", "t")], {"g": alone, "v": valve}
+    )
+
+    def never(*_):
+        raise AssertionError("followed in stages")
+
+    monkeypatch.setattr(_standby_stages, "over_time", never)
+    options = dict(mc_samples=50, seed=3)
+    given = alone.availability(2000.0, **options)
+    plain = alone.availability(2000.0, control_variate=False, **options)
+    assert given.mean_availability == plain.mean_availability
+    assert np.array_equal(given.availability, plain.availability)
+    beside = nested.availability(2000.0, **options)
+    assert beside.mean_availability_interval().method == "conditional"
+    assert nested.compare(alone, 2000.0, **options).standard_error > 0.0
+    assert alone.maintenance_effect(2000.0, **options).method == "simulated"
+    for route in ("compare", "maintenance_effect", "availability"):
+        assert alone.analysis_routes()[route].route == "simulated"
+    with pytest.raises(AssertionError, match="followed in stages"):
+        alone.maintenance_effect(2000.0, method="exact")

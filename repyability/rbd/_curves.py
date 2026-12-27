@@ -14,6 +14,7 @@ from functools import partial
 from typing import (
     Any,
     Callable,
+    Collection,
     Dict,
     Hashable,
     NamedTuple,
@@ -308,6 +309,38 @@ def _settling(curves) -> Tuple[float, Optional[float]]:
         return settle, _common_period(periods)
     except NotImplementedError:  # no common period
         return np.inf, None
+
+
+#: What a route that simulates such a system by default says of it.
+ASKED_FOR = (
+    ", as following a group's units in stages may take a minute "
+    "(method='exact' does)"
+)
+
+
+def followed_in_stages(rbd, node) -> bool:
+    """Whether a component's values over time come from the chain of a
+    group's units in stages (``_standby_stages``), or a nested RBD has such a
+    component. These may take a minute, so what simulates by default does so
+    of such a system, and works its values out where they are asked for."""
+    component = rbd.components[node]
+    if isinstance(component, type(rbd)):
+        return slow_over_time(component)
+    if node not in rbd._standby or not _long_run._standby_by_cycle(rbd, node):
+        return False
+    try:
+        return _long_run._standby_in_stages(rbd, node, over_time=True)
+    except NotImplementedError:
+        return False
+
+
+def slow_over_time(rbd, held: Collection = ()) -> bool:
+    """Whether any component but those ``held`` is ``followed_in_stages``."""
+    return any(
+        followed_in_stages(rbd, node)
+        for node in rbd.components
+        if node not in held
+    )
 
 
 def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:

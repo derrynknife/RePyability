@@ -1807,7 +1807,12 @@ the pair is up 0.9910.)
   they are short of a pump with the chance 0.00055 a year from new, by when
   that has happened 0.0308 times (400,000 runs: 0.0307, -0.6 standard
   errors). A value in the long run takes under a second, and one over time
-  some seconds for a pair and up to a minute for three units. The chain has
+  some seconds for a pair and up to a minute for three units. So what
+  simulates by default (`availability`, `cost`, `compare`, `delivery`,
+  `maintenance_effect`) still simulates these groups: ask for the worked-out
+  value by its own method (`mission_availability`, `expected_events`,
+  `expected_cost`), or give `delivery` or `maintenance_effect`
+  `method="exact"`. The chain has
   2,400 states at the most: enough for three units of most lives and repairs,
   or four where the lives or the repairs are exponential. A larger group is
   refused, and so are units dead on arrival, lives of a fixed length and, over
