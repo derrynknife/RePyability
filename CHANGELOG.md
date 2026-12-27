@@ -42,10 +42,16 @@ release between minors that only adds (0.19.1).
   unit had 14 replacements by 1,399 h, and now has the 13 that fall due.
 - **A unit repaired imperfectly and replaced at a shutdown once
   `"older_than"` an age** had that age started again by each repair, on a plan
-  or off one (since 0.20), and so was hardly ever replaced: one failing every
+  or off one (since 0.17), and so was hardly ever replaced: one failing every
   2 h on average, repaired as bad as old, with a shutdown every 7 h that
   replaces it from 10 h old, had 0.02 replacements by 28 h in place of 2. Its
   age is its time in service since it was put in as new.
+- **The share of a life dead on arrival (`f0`) was left out of the simulation
+  of a component that is also called on at set times or on a demand plan**
+  (since 0.21): it was as the same component without it. A Weibull life of
+  100 h and shape 2, 4 in 10 dead on arrival, failing 1 time in 5 at a demand
+  every 30 h to 180 h, with repairs of 5 h on average, was down 6.2% of 200 h
+  in place of 11.6%.
 - Seeded results on a duty plan that changes over time move for units dead on
   arrival: tested ones as above, and others by a rounding of the time of their
   failures (some 1e-14 of an hour in 300 h).

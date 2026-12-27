@@ -1172,6 +1172,11 @@ class LifeWithPlannedDemands(ClockLife):
         left = 0.0 - math.log(u) if u > 0.0 else math.inf
         if not math.isfinite(left):
             return math.inf
+        if age == 0.0:
+            # New: dead on arrival, or it has outlived that share.
+            left -= float(self._life("Hf", np.zeros(1))[0])
+            if not left > 0.0:
+                return 0.0
         k = int(np.searchsorted(self._knots, t0, side="right"))
         s = 0.0
         while True:
