@@ -14,10 +14,10 @@ import os
 
 import numpy as np
 import surpyval as surv
-from scipy import special, stats
+from scipy import interpolate, linalg, special, stats
 from surpyval import recurrent
 
-from repyability import CCFGroup, RepairableRBD, Shocks
+from repyability import CCFGroup, Repairable, RepairableRBD, Shocks
 from repyability.tests.accuracy.repairable import SHAPES, TAKES
 from repyability.tests.accuracy.shared import (
     a_component,
@@ -235,6 +235,140 @@ def by_a_poisson_process(rng):
             right,
         )
         yield failures_seen(rng, rbd, until, right, 0.0)
+
+
+def after_the_last(gone, until: float) -> tuple:
+    """Times to ``until``, and the failures expected by each of a unit whose
+    next failure goes by when its last was: ``gone(s, t)`` is the hazard it
+    has run through from a failure at ``s``, or from new at 0, to ``t``.
+
+    The failures by ``t`` are the first, and the next after each at ``s``: ``M
+    = F(0, .) + (the integral of F(s, .) dM(s))``, summed at the middle of
+    each step, at two steps that give the answer at none."""
+
+    def summed(steps):
+        t = np.linspace(0.0, until, steps + 1)
+        middle = (t[1:] + t[:-1]) / 2
+        seen = np.zeros(steps + 1)
+        for i in range(1, steps + 1):
+            by = -np.expm1(-gone(middle[:i], t[i]))
+            rest = np.diff(seen[:i]) @ by[:-1] - seen[i - 1] * by[-1]
+            seen[i] = (rest - np.expm1(-gone(0.0, t[i]))) / (1 - by[-1])
+        return seen
+
+    few, more = summed(1000), summed(2000)[::2]
+    return np.linspace(0.0, until, 1001), more + (more - few) / 3
+
+
+@drawn("the failures' own integral equation, or a closed form")
+def overhauled_between_mends(rng):
+    """What a unit mended in part costs, overhauled at an age, and the best
+    age: by each rule whose next failure goes by when the last was."""
+    scale = a_mean(rng)
+    shape = float(rng.uniform(1.2, 4))
+    share = float(rng.uniform(0.05, 0.95))
+    mend = float(10 ** rng.uniform(0, 5))
+    overhaul = mend * float(10 ** rng.uniform(0.05, 1.5))
+    until = scale * float(rng.uniform(2, 5))
+
+    def hazard(t):
+        return (t / scale) ** shape
+
+    def older(s, t):
+        # (A share of its age is taken off at each failure.)
+        return hazard(t - share * s) - hazard((1 - share) * s)
+
+    def eased(s, t):
+        # (A share of the rate it has reached is.)
+        rate = shape / scale * (s / scale) ** (shape - 1)
+        return hazard(t) - hazard(s) - share * rate * (t - s)
+
+    life = [scale, shape]
+    stages, of_each = int(rng.integers(2, 5)), 1 / scale
+    grows = float(rng.uniform(0.02, 0.5))
+    t = np.linspace(0.0, until, 1001)
+
+    def renewed():
+        """The renewals of a life of exponential stages."""
+        z = np.exp(2j * np.pi * np.arange(1, stages) / stages)
+        early = -np.expm1(-of_each * t[:, None] * (1 - z)) * z / (1 - z)
+        return (of_each * t + early.real.sum(axis=1)) / stages
+
+    def slower():
+        """The failures of a unit each of whose exponential lives is longer
+        than the last by the same share."""
+        rates = of_each / (1 + grows) ** np.arange(80)
+        moves = np.diag(-rates) + np.diag(rates[:-1], 1)
+        step = linalg.expm(moves * t[1])
+        chance = np.eye(80)[0]
+        seen = [0.0]
+        for _ in t[1:]:
+            chance = chance @ step
+            seen.append(chance @ np.arange(80))
+        return np.array(seen)
+
+    kijima = recurrent.GeneralizedRenewal.from_params
+    for kind, model, seen in (
+        (
+            "kijima i",
+            kijima(life, 1 - share, kijima="i"),
+            lambda: after_the_last(older, until)[1],
+        ),
+        (
+            "age",
+            recurrent.ARA.from_params(life, share, m=1),
+            lambda: after_the_last(older, until)[1],
+        ),
+        (
+            "intensity",
+            recurrent.ARI.from_params(life, share, m=1),
+            lambda: after_the_last(eased, until)[1],
+        ),
+        ("as it was", kijima(life, 1.0, kijima="ii"), lambda: hazard(t)),
+        (
+            "as new",
+            kijima([stages, of_each], 0.0, kijima="ii", dist=surv.Gamma),
+            renewed,
+        ),
+        (
+            "slower",
+            recurrent.GeneralizedOneRenewal.from_params(
+                [of_each], grows, dist=surv.Exponential
+            ),
+            slower,
+        ),
+    ):
+        unit = Repairable(model)
+        unit.set_repair_and_overhaul_costs(cr=mend, co=overhaul)
+        costs = mend * seen() + overhaul
+        i = int(rng.integers(50, 1001))
+        yield Answer(
+            f"Repairable.cost {kind}",
+            lambda unit=unit, i=i: unit.cost(t[i]),
+            costs[i],
+        )
+        yield Answer(
+            f"Repairable.cost_rate {kind}",
+            lambda unit=unit, i=i: unit.cost_rate(t[i]),
+            costs[i] / t[i],
+        )
+        rate = interpolate.CubicSpline(t[20:], costs[20:] / t[20:])
+        flat = rate.derivative().roots(extrapolate=False)
+        if not len(flat) or rate(flat).min() > 0.99 * rate(until):
+            # (The best age, if there is one, is past the times followed.)
+            continue
+        yield Answer(
+            f"Repairable.find_optimal_overhaul_interval {kind}",
+            lambda unit=unit, rate=rate: float(
+                rate(unit.find_optimal_overhaul_interval())
+            ),
+            rate(flat).min(),
+        )
+        yield Answer(
+            f"Repairable.optimal_overhaul_policy {kind}",
+            lambda unit=unit: unit.optimal_overhaul_policy().cost_rate,
+            rate(flat).min(),
+        )
 
 
 def times(expected, k):

@@ -253,6 +253,16 @@ def replaced(rbd):
     return next(iter(rbd.components))
 
 
+def drawn_components(rbd):
+    """Every component, those of a sub-system each as ``(node,
+    component)``."""
+    for node, component in rbd.components.items():
+        if isinstance(component, RepairableRBD):
+            yield from ((node, c) for c in drawn_components(component))
+        else:
+            yield node
+
+
 def echelon_parts(rbd):
     """Every component a part repaired at its base or at a depot."""
     return {
@@ -263,7 +273,7 @@ def echelon_parts(rbd):
             "depot_repair_time": 40.0,
             "ship_time": 8.0,
         }
-        for i, node in enumerate(rbd.components)
+        for i, node in enumerate(drawn_components(rbd))
     }
 
 
@@ -1397,14 +1407,14 @@ def test_the_readme_says_what_is_simulated():
             (repairable["capacities"], "mission_capacity", "numerical"),
         ],
         "The reliability and mean time to the first failure of a "
-        "repairable system with maintenance or tests, with common-cause "
-        "or standby groups of units that are not exponential, or with too "
-        "many lives and repairs that are not exponential in one redundant "
-        "part": [
+        "repairable system with maintenance on condition, in groups or at "
+        "shutdowns, with common-cause or standby groups of units that are "
+        "not exponential, or with too many lives and repairs that are not "
+        "exponential in one redundant part": [
             (rbd, analysis, route)
             for rbd in (
-                repairable["maintained"],
-                repairable["inspected"],
+                repairable["replaced on condition"],
+                repairable["grouped block replacements"],
                 crowd,
             )
             for analysis, route in (
@@ -1423,6 +1433,9 @@ def test_the_readme_says_what_is_simulated():
                 "fitted life",
                 "koon",
                 "instrument air",
+                "inspected",
+                "block replacement",
+                "age replacement, priced",
             )
             for analysis in ("first_failure_sf", "mean_time_to_first_failure")
         ],

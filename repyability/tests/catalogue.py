@@ -1303,6 +1303,43 @@ def repairable_kinds():
                     repair_cost=5.0,
                 )
             ),
+            # A shelf with the planned work that waits for it: a unit
+            # renewed at its group's stops only with a spare that is in,
+            # and one replaced on condition once its spare is.
+            "shelves of spares, a group and on condition": RepairableRBD(
+                EDGES,
+                {
+                    "a": unit(
+                        spares={"stock": 1, "lead_time": 200.0},
+                        preventive={"interval": 300.0, "opportunity": 100.0},
+                        group="g",
+                    ),
+                    "b": unit(group="g"),
+                    "c": unit(
+                        spares={"stock": 0, "lead_time": 60.0},
+                        preventive={
+                            "interval": 100.0,
+                            "policy": "condition",
+                            "threshold": 0.1,
+                            "inspection_cost": 1.0,
+                        },
+                    ),
+                },
+                maintenance_groups={"g": {"setup_cost": 2.0}},
+            ),
+            # Tested by a crew that leaves while the spare is on its way.
+            "a shelf of spares, tests and crews": RepairableRBD(
+                EDGES,
+                {
+                    "a": unit(
+                        spares={"stock": 0, "lead_time": 60.0},
+                        inspection={"interval": 100.0, "duration": E([0.5])},
+                    ),
+                    "b": unit(),
+                    "c": unit(),
+                },
+                repair_crews=1,
+            ),
             # A sub-system's component on a shelf of its own, in the
             # sub-system's loop: the system's exact methods refuse it
             # through the sub-system's.
@@ -1310,6 +1347,25 @@ def repairable_kinds():
                 RepairableRBD(
                     [("s", "x"), ("x", "t")],
                     {"x": unit(spares={"stock": 0, "lead_time": 100.0})},
+                )
+            ),
+            # Two levels down, with tests and a crew of the sub-system's.
+            "a shelf of spares two levels down, tests and a crew": system(
+                RepairableRBD(
+                    [("s", "x"), ("x", "t")],
+                    {
+                        "x": RepairableRBD(
+                            [("s", "y"), ("y", "z"), ("z", "t")],
+                            {
+                                "y": unit(
+                                    spares={"stock": 1, "lead_time": 100.0},
+                                    inspection={"interval": 50.0},
+                                ),
+                                "z": unit(),
+                            },
+                            repair_crews=1,
+                        )
+                    },
                 )
             ),
             # A repair that waits a time first, fixed or not: the unit

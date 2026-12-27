@@ -213,9 +213,9 @@ def _require_no_shelf(rbd, node) -> None:
             f"Component {node!r} draws on a shelf of spares (its "
             "'spares'), whose waits for a spare the exact methods do not "
             "take: simulate it (availability(), cost(), "
-            "simulate_timelines() or spares_demand(method='simulate'), "
-            "in Python), or leave 'spares' out of its spec for the exact "
-            "values with a spare always at hand."
+            "simulate_timelines() or spares_demand(method='simulate')), "
+            "or leave 'spares' out of its spec for the exact values with a "
+            "spare always at hand."
         )
 
 

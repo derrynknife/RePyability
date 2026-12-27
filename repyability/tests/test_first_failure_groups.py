@@ -261,16 +261,18 @@ def test_a_standby_group_of_units_that_wear_is_refused():
     assert "first_failure_bounds" in str(e.value)
 
 
-def test_tests_and_maintenance_at_fixed_intervals_stay_refused():
-    scheduled = unit(0.01, 0.1) | {"preventive": {"interval": 100.0}}
-    tested = {
-        "reliability": E([0.01]),
-        "repairability": E([0.1]),
-        "inspection": {"interval": 50.0},
-    }
-    for spec, what in ((scheduled, "maintenance"), (tested, "inspections")):
-        rbd = RepairableRBD(PAIR, {"a": spec, "b": unit(0.01, 0.1)})
-        with pytest.raises(NotImplementedError, match=what) as e:
-            rbd.first_failure_sf(10.0)
-        assert "fixed interval" in str(e.value)
-        assert "first_failure_bounds" in str(e.value)
+def test_replacing_units_that_do_not_wear_changes_nothing():
+    # In no time: the exact chain without it, though the lives are followed
+    # to the age that they are replaced at.
+    plain = RepairableRBD(PAIR, {n: unit(0.01, 0.1) for n in "ab"})
+    times = np.array([10.0, 100.0, 250.0, 2000.0])
+    exact = plain.first_failure_sf(times)
+    for policy in ("age", "block"):
+        work = {"preventive": {"interval": 100.0, "policy": policy}}
+        rbd = RepairableRBD(PAIR, {n: unit(0.01, 0.1) | work for n in "ab"})
+        given = rbd.first_failure_sf(times)
+        off = np.abs(given - exact) / np.minimum(exact, 1.0 - exact)
+        assert off.max() <= 1e-3
+        assert rbd.mean_time_to_first_failure() == pytest.approx(
+            plain.mean_time_to_first_failure(), rel=1e-3
+        )

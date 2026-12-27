@@ -19,9 +19,8 @@ in surpyval, already provides. A node's uncertainty is one of
   limited failure population's share that ever fails (``lfp_p``) and a
   zero-inflated one's share dead on arrival (``f0``) (#267). A parameter
   that the fit put at the end of its range, to which surpyval's covariance
-  gives no spread (a share, exactly from surpyval 0.36, or a renewal
-  process's restoration factor), is held there, as in surpyval's own Wald
-  bounds, with a warning. An offset
+  gives no spread (a share, or a renewal process's restoration factor), is
+  held there, as in surpyval's own Wald bounds, with a warning. An offset
   fit's draws are surpyval's refits to resampled data (its
   ``bootstrap()``, 200 refits, picked with replacement), which carry the
   offset's uncertainty too, since its covariance leaves the offset out.
@@ -518,9 +517,9 @@ def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
     its uncertainty varies, their positions, covariance (surpyval's
     ``covariance()``) and bounds, checked; with ``held`` (why, and what to
     do instead), a warning that an estimated offset is held where it was
-    fitted. A share that the fit put at the end of its range (exactly,
-    from surpyval 0.36), to which the covariance gives no spread, is not
-    varied, with a warning (``_warn_held``)."""
+    fitted. A share that the fit put at the end of its range, to which the
+    covariance gives no spread, is not varied, with a warning
+    (``_warn_held``)."""
     spec = _spec(model, label)
     try:
         covariance = covariance_of(model, label)
@@ -742,7 +741,7 @@ REFITS_CAUTION = "[0-9]+ of the [0-9]+ bootstrap refits (did not|failed)"
 MODEL_CAUTION = "This model's likelihood has no finite maximum"
 
 #: The start of its caution about the covariance of a fit that is not at a
-#: maximum of its likelihood (``covariance()``'s, from surpyval 0.36),
+#: maximum of its likelihood (``covariance()``'s),
 #: which the draws say again too (``covariance_of``).
 COVARIANCE_CAUTION = "This .*fit is not at a maximum"
 

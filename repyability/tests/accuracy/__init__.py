@@ -24,6 +24,7 @@ FAMILIES = (
     "event_trees",
     "failing_soon",
     "fault_trees",
+    "first_failures_on_dates",
     "forecasts",
     "large",
     "levels",

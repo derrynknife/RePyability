@@ -30,6 +30,7 @@ from repyability.rbd import (
     _conditional,
     _curves,
     _requirements,
+    _shelves,
     _timeline_runs,
     _windows,
 )
@@ -1011,7 +1012,7 @@ class _Tally:
         self.replacements: Optional[List[List[int]]] = None
         # Each replication's record of each shelf of spares (see
         # _shelves), when the run has any.
-        self.shelves: Optional[list] = None
+        self.shelves: Optional[_shelves.Records] = None
         # Per node: its early renewals at stops of its maintenance group.
         self.opportunistic = [0] * n
         # Per start of a shutdown that renews components opportunistically
@@ -1075,6 +1076,7 @@ class _Tally:
         if self.replacements is not None:
             self.replacements.append(rec.replacements)
         if self.shelves is not None:
+            assert rec.shelves is not None  # a run with shelves
             self.shelves.append(rec.shelves)
         for c, count in enumerate(rec.opportunistic):
             if count:

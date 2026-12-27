@@ -83,6 +83,11 @@ sil_band(9.99e-4, "low_demand").sil   # -> 3
 function.sil("high_demand").sil       # -> 2   from the PFH
 ```
 
+In high demand the level also rests on what your system does about a
+failure that its diagnostics find: see
+[detected failures that trip](#detected-failures-that-trip) before you
+quote it.
+
 The PFH's bands are per hour. For channels whose rates are in another
 unit, say how many hours it is: `function.sil("high_demand",
 hours_per_unit=8760)` for rates per year.
@@ -128,9 +133,10 @@ Here 78% of the PFDavg is the undetected failures' common cause.
 ### Detected failures that trip
 
 By default a channel with a detected dangerous failure stays dangerous
-until it is repaired. Where the logic takes a detected failure as a vote
-to trip, pass `detected_trips=True`: the detected failures then leave the
-dangerous diagram and count as safe ones.
+until it is repaired, as it does where the diagnostics only raise an
+alarm. Where the logic takes a detected failure as a vote to trip, pass
+`detected_trips=True`: the detected failures then leave the dangerous
+diagram and count as safe ones.
 
 ```python
 tripping = SafetyFunction(
@@ -140,6 +146,34 @@ tripping = SafetyFunction(
 tripping.pfh()                  # -> 2.8278e-07
 tripping.spurious_trip_rate()   # -> 8.0258e-07
 ```
+
+**The SIL in high demand can turn on it.** The level is read from `pfh()`,
+which counts every dangerous failure of the function. IEC 61508-6's
+formulas count only those that an undetected failure completes, as they
+take a detected one to be answered by bringing the equipment to a safe
+state. If yours is, `detected_trips=True` is what says so, and the level is
+then the one the standard's formulas are about. If it is not, those
+formulas leave out failures that your function has, and the default is the
+one to quote. Two of the transmitters voted 1oo2, with little common cause:
+
+```python
+def voted_1oo2(detected_trips):
+    return SafetyFunction(
+        {"a": transmitter, "b": transmitter}, k=1, beta=0.02,
+        beta_detected=0.01, beta_safe=0.02, detected_trips=detected_trips,
+    )
+
+voted_1oo2(False).sil("high_demand").sil     # -> 2   an alarm: PFH 1.54e-7
+voted_1oo2(True).sil("high_demand").sil      # -> 3   a trip: PFH 7.3e-8
+voted_1oo2(False).spurious_trip_rate()       # -> 9.8992e-06
+voted_1oo2(True).spurious_trip_rate()        # -> 1.5838e-05
+```
+
+The safer answer is paid for in trips with no demand, more than half as many
+again here. To see what the standard's formulas count without changing what
+the function does, ask for `pfh(undetected_only=True)`. In low demand the
+level is read from the PFDavg, in which a detected failure counts for as
+long as its repair, so it seldom matters there.
 
 A channel holding an undetected failure is still counted dangerous while
 a detected failure has it voting to trip, which is conservative: each
