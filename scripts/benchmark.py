@@ -538,7 +538,11 @@ def digests(found: Dict[str, Callable]) -> None:
 def docs(only: List[str], slowest: int) -> None:
     """Time each top-level statement of the docs' python blocks, a page's
     blocks sharing one namespace, and print the slowest."""
-    pages = sorted((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md"]
+    pages = [
+        page
+        for page in sorted((ROOT / "docs").rglob("*.md"))
+        if ".lake" not in page.parts  # the libraries Lean keeps
+    ] + [ROOT / "README.md"]
     block = re.compile(r"^([ \t]*)```python\n(.*?)^[ \t]*```", re.S | re.M)
     rows = []
     for page in pages:
