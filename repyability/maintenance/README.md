@@ -8438,13 +8438,23 @@ coarsest grid's refusal.
 - **Learned / open questions.**
   - The step of several was first taken only once no one part's step was left,
     so that a base which was up had everything spent on it first. It is now
-    weighed from the start wherever a base is never up. In 60 drawn fleets of
-    one to three bases, 346 of 422 points were the best stock at their spend
-    before and 349 of 373 after; the furthest off, with three bases, 0.21 and
-    0.08. A front of five bases and six parts, two of the bases so short, takes
-    9.5 s and not 1.6; one with none so short takes what it did.
-    One front of the 60 ends lower (0.366 and not 0.375): each step is the
-    best for its money, which is no proof of the whole.
+    weighed from the start wherever a base is never up. At 400 budgets for 80
+    drawn fleets of two bases and two or three parts, 288 bought the best there
+    is before and 330 after; short on average by 0.0093 and 0.0026, at most by
+    0.26 and 0.09. 53 buy more, and one 0.04 less: each step is the best for its
+    money, which is no proof of the whole.
+  - A step of several is a long one. Taken at once it left nothing listed at the
+    spends that it passed, where the front was up to 0.39 worse than before, so
+    the steps of one part that cost less are listed on the way to it. The share
+    of a front's points that are the best does not show this: the front must be
+    compared at every spend. On 1,907 drawn fleets of two or three bases,
+    at 49,582 spends, it is now better than steps of one part alone at 3,647, by
+    0.17 on average, and worse at 111, by 0.08 at most.
+  - Weighing the two by what they gain per dollar was worse than running the
+    steps of one part as far as the step of several costs, and comparing there
+    (317 of the 400 the best, and 0.21 short at most).
+  - Ten bases and ten parts, one base so short, take 12 s and not 5; five and
+    six, two so short, 6 s and not 1.7. With none it takes what it did.
   - One base alone that starts so, whose systems need every part, has the front
     by the logarithm (UC-234), which is sure.
   - The first spares at a base gain it nothing and the next ones do, so the

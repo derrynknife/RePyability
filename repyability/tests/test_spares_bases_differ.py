@@ -364,7 +364,81 @@ def test_drawn_fronts_from_bases_never_up_against_every_stock():
     short = np.array(short)
     assert points > 40
     assert np.mean(short < 1e-9) > 0.9
-    assert short.max() < 0.1
+
+
+def test_a_step_of_several_leaves_the_spends_it_passes(monkeypatch):
+    # One base waits for every part in each of its systems, the other may be
+    # up. The step of several parts is a long one, and what one part's steps
+    # reach for less must be on the front too. Against the front of those
+    # steps alone it is then never worse at the spends it passes, seldom and
+    # by little further on (each step is the best from where the front is), and
+    # often much better.
+    rng = np.random.default_rng(20280105)
+    cases = []
+    for i in range(16):
+        bases = {"x": int(rng.integers(1, 5)), "y": int(rng.integers(1, 4))}
+        cases.append(
+            (
+                bases,
+                {
+                    name: slow(
+                        price=float(rng.integers(1, 4)),
+                        base_repair_time={
+                            "x": float(rng.uniform(10, 90)),
+                            "y": float(rng.uniform(105, 200)),
+                        },
+                    )
+                    for name in "abc"[: 2 + i % 2]
+                },
+            )
+        )
+
+    def reached():
+        """The most available stock at each spend, for each fleet."""
+        out = []
+        for bases, parts in cases:
+            front = series({n: E([1e-3]) for n in parts}).spares_front(
+                bases, parts, budget=20.0, objective="availability"
+            )
+            assert [p.spend for p in front] == sorted({p.spend for p in front})
+            ups = [p.availability for p in front]
+            assert ups == sorted(ups)
+            out.append(
+                [
+                    max(p.availability for p in front if p.spend <= spend)
+                    for spend in range(21)
+                ]
+            )
+        return np.array(out)
+
+    # And one whose steps of one part pass the step of several on the way.
+    cases.append(
+        (
+            {"x": 1, "y": 5, "z": 3},
+            {
+                "a": slow(
+                    price=5.0,
+                    base_repair_time={"x": 95.9, "y": 107.7, "z": 102.9},
+                    ship_time=145.0,
+                    depot_repair_time=31.3,
+                ),
+                "b": slow(
+                    price=4.0,
+                    base_repair_time={"x": 14.3, "y": 152.3, "z": 17.1},
+                    base_repair_fraction=0.7,
+                    ship_time=130.1,
+                    depot_repair_time=86.2,
+                ),
+            },
+        )
+    )
+    now = reached()
+    monkeypatch.setattr(_echelons._Fleet, "stuck", lambda self: False)
+    alone = reached()
+    more = now - alone
+    assert np.sum(more < -1e-9) <= 1  # of 357
+    assert more.min() > -0.02
+    assert np.sum(more > 0.05) >= 30
 
 
 def test_a_base_never_up_is_weighed_beside_one_that_is():

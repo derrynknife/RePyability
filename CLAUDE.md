@@ -1413,7 +1413,8 @@ and tested against).
   removes less than the one before: a base that is never up gains nothing
   from its first. Where a base is never up whatever one part it has
   (`_Fleet.stuck`), `_several`
-  takes a step of several at once (UC-231), along the sum of the
+  takes a step of several at once (UC-231; the cheaper steps of one part are
+  listed on the way there, or the spends between are worse off), along the sum of the
   logarithms of the parts' own availabilities (`_Fleet.logs`), which is
   also the loss of `objective="log-availability"` (UC-234): sure at one
   base, and refused wherever it is not a sum over the parts. A diagram's

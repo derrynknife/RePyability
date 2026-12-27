@@ -93,14 +93,16 @@ release between minors that only adds (0.19.1).
   are as they were; a `seed` alone no longer simulates. The failure limits are
   simulated as before.
 - **surpyval 0.36 is the least RePyability runs with** (it was 0.35).
-- `spares_front` and `spares_allocation` by availability, where one base waits
-  for two parts in every system it has while another is up, spent on the other
-  until nothing was left to gain there. A step of several parts at once is now
-  weighed from the start. In 60 drawn fleets 94% of the points are the best
-  stock at their spend and not 82%, and with three bases the furthest off is
-  0.08 short and not 0.21. Such a front takes longer (five bases and six parts,
-  9.5 s and not 1.6). Where one part's spares are enough to bring every base up,
-  the front is as it was.
+- `spares_front` and `spares_allocation` by availability, where a base waits for
+  two parts in every system it has while another is up, spent on the other until
+  nothing was left to gain there. A step of several parts at once is now weighed
+  from the start, so these fronts and allocations change. At 400 budgets for 80
+  drawn fleets of two bases, 53 buy more availability than they did, by up to
+  0.26, and one less, by 0.04; on average they are 0.003 short of the best and
+  not 0.009. (In a wider draw, 0.2% of the spends on a front have less than
+  before, by up to 0.08, and 7% have more, by 0.17 on average.) Such a front takes
+  longer (ten bases and ten parts, 12 s and not 5). Where one part's spares are
+  enough to bring every base up, the front is as it was.
 - A diagram, and everything else that takes models, holds a copy of each model
   it is given, so `diagram.reliabilities["pump"] is life` is no longer true,
   and neither is it of the models in `diagram.spec()` or a plan's `spec()`,

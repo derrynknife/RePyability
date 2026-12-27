@@ -1655,13 +1655,28 @@ def _go(curves: Sequence[_Stock], to: Sequence[Tuple[Any, _Held]]) -> None:
         curve.place(held)
 
 
+def _spent(curves: Sequence[_Stock]) -> float:
+    """What the stocks reached cost."""
+    return math.fsum(curve.spend() for curve in curves)
+
+
+class _Several(NamedTuple):
+    """A step of several parts at once: the availability it gains per unit
+    of spend (0: there is none), the availability there, what the stocks cost
+    in all, and where it takes each curve, with the split there."""
+
+    gain: float
+    up: float
+    spend: float
+    held: List[Tuple[Any, _Held]]
+
+
 def _several(
     curves: Sequence[_Stock], fleet: _Fleet, most: float, target: float
-) -> Tuple[float, List[Tuple[Any, _Held]]]:
-    """The best step of several parts at once, for a base that is never up:
-    the availability it gains per unit of spend (0: there is none), and where
-    it takes each curve, with the split there. It spends ``most`` or less in
-    all, and goes no further past the ``target`` than it must.
+) -> _Several:
+    """The best step of several parts at once, for a base that is never up.
+    It spends ``most`` or less in all, and goes no further past the
+    ``target`` than it must.
 
     At a base that waits for two parts in every place it has, a system has
     the one or the other missing whichever of the two it is sent. For each
@@ -1676,7 +1691,7 @@ def _several(
 
     def reached() -> Tuple[float, float]:
         up = float(systems @ fleet.up() / systems.sum())
-        return min(up, target), math.fsum(curve.spend() for curve in curves)
+        return min(up, target), _spent(curves)
 
     def start(fleets: Sequence[_Fleet]) -> None:
         """Back to the stocks the front has reached, in these fleets."""
@@ -1689,8 +1704,7 @@ def _several(
     first, spent = reached()
     working = fleet.up() > _NOISE
     from_here = [(curve.at, curve.held()) for curve in curves]
-    best: float = 0.0
-    there: List[Tuple[Any, _Held]] = []
+    best = _Several(0.0, first, spent, from_here)
     for base in np.flatnonzero(~working):
         logs = np.where(working, systems, 0.0) / systems.sum()
         logs[base] = systems[base] / systems.sum()
@@ -1711,13 +1725,17 @@ def _several(
             up, spend = reached()
             if spend > most:
                 break
-            if up - first > best * (spend - spent):
-                best = (up - first) / (spend - spent)
-                there = [(curve.at, curve.held()) for curve in curves]
-            if best > 0.0 and 1.0 - first <= best * (spend - spent):
+            if up - first > best.gain * (spend - spent):
+                best = _Several(
+                    (up - first) / (spend - spent),
+                    up,
+                    spend,
+                    [(curve.at, curve.held()) for curve in curves],
+                )
+            if best.gain > 0.0 and 1.0 - first <= best.gain * (spend - spent):
                 break
     start([fleet] * len(curves))
-    return best, there
+    return best
 
 
 def _allocation(
@@ -2554,19 +2572,26 @@ def spares_front(
         )
 
     front = [point()]
+    several: Optional[_Several] = None
     while front[-1].availability < target:
         best = _next(curves)
-        gain = 0.0
-        there: List[Tuple[Any, _Held]] = []
-        if fleet is not None and fleet.stuck():
-            # Beside what one part's spares gain at the other bases.
-            gain, there = _several(curves, fleet, most, target)
-        if best is not None and best[0] >= gain:
+        if several is not None and several.up <= front[-1].availability:
+            several = None  # the steps of one part have passed it
+        if several is None and fleet is not None and fleet.stuck():
+            found = _several(curves, fleet, most, target)
+            if found.gain > 0.0:
+                several = found
+        if best is not None:
             best[1].take(best[2])
-        elif gain > 0.0:
-            _go(curves, there)
-        else:
+        elif several is None:
             break
+        if several is not None and (
+            best is None or _spent(curves) >= several.spend
+        ):
+            # The steps of one part that cost less were points on the way, and
+            # none of them is as available.
+            _go(curves, several.held)
+            several = None
         if fleet is not None:
             # Every part's loss is at the others' stocks: drawn again.
             for curve in curves:
