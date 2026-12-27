@@ -1675,7 +1675,9 @@ class Factors:
         parts += [one for system in self.systems for one in system.components]
         out: List[Time] = []
         for one in parts:
-            if isinstance(one, Component) and one.schedule is None:
+            if isinstance(one, Units):
+                out.append(begun(one.group.life)[0])
+            elif isinstance(one, Component) and one.schedule is None:
                 first = one.first()
                 out += [one.lives()[0]] + ([] if first is None else [first])
         return out

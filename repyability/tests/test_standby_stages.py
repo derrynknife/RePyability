@@ -560,3 +560,39 @@ def test_a_range_over_time_is_refused_at_once(monkeypatch):
     ):
         with pytest.raises(NotImplementedError, match="afresh for each draw"):
             refused()
+
+
+def test_a_guaranteed_life_over_time_is_followed_or_refused():
+    # Just after none can have failed no level follows a stretch to its end
+    # alone: whole lives are followed, with a warning; what no level takes at
+    # all is a refusal, and not an error from within.
+    rbd = group(
+        W([700.0, 3.2], gamma=100.0),
+        G([3.0, 0.1]),
+        1,
+        units=3,
+        k=2,
+        switching_probability=0.9,
+    )
+    times, count = np.array([80.0, 350.0, 900.0]), 40_000
+    with pytest.warns(RuntimeWarning, match="two levels in a row"):
+        failures = rbd.expected_failures(times)
+    assert failures[0] == 0.0
+    for end, given in zip(times[1:], failures[1:]):
+        drawn = rbd.simulate_timelines(end, mc_samples=count, seed=8).system
+        each = np.asarray(drawn.failures, dtype=float)
+        error = each.std(ddof=1) / math.sqrt(count)
+        assert abs(each.mean() - given) <= 5.0 * error
+
+
+def test_what_no_level_follows_over_time_is_a_refusal(monkeypatch):
+    rbd = group(W([900.0, 2.0]), MENDED, units=3, k=2)
+    _standby_stages._over_time.cache_clear()
+    _standby_stages._AT_REST.clear()
+
+    def never(*_, **__):
+        raise _standby_stages.Unaffordable("Too many states")
+
+    monkeypatch.setattr(_standby_stages, "_Over", never)
+    with pytest.raises(NotImplementedError, match="simulate it"):
+        rbd.point_unavailability(500.0)

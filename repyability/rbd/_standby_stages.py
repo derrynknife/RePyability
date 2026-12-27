@@ -755,7 +755,12 @@ class _Span:
             pieces = _Pieces(chain, self.begins, self.end, self.first)
         except Unaffordable:
             if self.found is None:
-                raise
+                if self.on:
+                    raise
+                # (Whole lives may take fewer: one just after the time by
+                # which none ends has a sharp edge.)
+                self.on = True
+                return self.follow(group, place, work)
             self.done = True
             return
         numbers, apart = pieces(self.at)[:3], math.inf
@@ -929,7 +934,10 @@ class StagedCurve:
             while len(self.like.spans) <= len(self.spans):
                 self.like._one_more()
             like = [self.like.spans[len(self.spans)]]
-        _follow(self.group, [span], like)
+        try:
+            _follow(self.group, [span], like)
+        except Unaffordable as error:
+            raise _too_much(error) from error
         assert span.found is not None
         _told(span.found)
         self.spans.append(span)
@@ -964,6 +972,15 @@ class StagedCurve:
         return edges[(edges >= start) & (edges <= stop)]
 
 
+def _too_much(error: Unaffordable) -> NotImplementedError:
+    """The refusal of a group that no level can follow over time."""
+    return NotImplementedError(
+        "A standby or a load-sharing group whose lives or repairs are not "
+        f"exponential is followed in stages over time. {error}: simulate it "
+        "with availability() or cost()."
+    )
+
+
 #: The curves that have settled, by the group and what it was before a slope:
 #: each is its group's for any horizon past where it did.
 _AT_REST: Dict[Tuple[Group, Optional[Group]], StagedCurve] = {}
@@ -983,7 +1000,10 @@ def over_time(group: Group, horizon: float) -> StagedCurve:
     was = _was(group)
     curve = _AT_REST.get((group, was))
     if curve is None or reach < curve.settle:
-        curve = _over_time(group, was, reach)
+        try:
+            curve = _over_time(group, was, reach)
+        except Unaffordable as error:
+            raise _too_much(error) from error
         if curve.settle < math.inf:
             if len(_AT_REST) >= _KEPT:
                 _AT_REST.clear()

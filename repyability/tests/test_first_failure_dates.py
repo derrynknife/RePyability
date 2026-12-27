@@ -21,6 +21,7 @@ from repyability import (
     Shocks,
 )
 from repyability.rbd import _joint_stages
+from repyability.rbd._phase_type import NotSettled
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -41,6 +42,10 @@ def by_age(interval, **more):
 
 def block(interval, **more):
     return by_age(interval, policy="block", **more)
+
+
+def by_dates(times):
+    return {"preventive": {"replace_at": times}}
 
 
 def checked(interval, **more):
