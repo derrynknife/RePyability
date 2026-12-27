@@ -65,6 +65,14 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- `spares_front` and `spares_allocation` by availability, where one base waits
+  for two parts in every system it has while another is up, spent on the other
+  until nothing was left to gain there. A step of several parts at once is now
+  weighed from the start. In 60 drawn fleets 94% of the points are the best
+  stock at their spend and not 82%, and with three bases the furthest off is
+  0.08 short and not 0.21. Such a front takes longer (five bases and six parts,
+  9.5 s and not 1.6). Where one part's spares are enough to bring every base up,
+  the front is as it was.
 - A diagram, and everything else that takes models, holds a copy of each model
   it is given, so `diagram.reliabilities["pump"] is life` is no longer true,
   and neither is it of the models in `diagram.spec()` or a plan's `spec()`,

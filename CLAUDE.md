@@ -1394,7 +1394,8 @@ and tested against).
   several. Each hull rests on the best split of each count
   between the bases (`_spread`), found a spare at a time only where each
   removes less than the one before: a base that is never up gains nothing
-  from its first. Where no one part's spares gain anything, `_several`
+  from its first. Where a base is never up whatever one part it has
+  (`_Fleet.stuck`), `_several`
   takes a step of several at once (UC-231), along the sum of the
   logarithms of the parts' own availabilities (`_Fleet.logs`), which is
   also the loss of `objective="log-availability"` (UC-234): sure at one

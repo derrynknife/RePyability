@@ -447,14 +447,14 @@ front[-1].availability               # -> 0.7217
   `objective="log-availability"` gives points each with the highest
   availability of any stock at its spend or less. A stock between two of its
   points may still be cheaper for a target between theirs. The other
-  objectives' points were not always the best: of 860 by `"availability"` on
-  drawn single bases of two parts 42 fell short, and of 1,468 by
-  `"backorders"` 168, by up to 0.29 and 0.11. With several bases what is sure is the product of the bases'
-  availabilities, each as often as it has systems: the most at each spend. No
+  objectives' points were not always the best: of 1,846 by `"availability"`
+  on drawn single bases of two parts 56 fell short, and of 2,693 by
+  `"backorders"` 300, by up to 0.34 and 0.11. With several bases what is sure
+  is the product of the bases' availabilities, each as often as it has systems: the most at each spend. No
   base is left down for another's sake, and the *fleet's* availability is then
-  often short of what another stock gives, by 0.05 on average in 1,246 points
-  on drawn pairs of bases: take `"availability"` for that, which was 0.004
-  short on average, and at worst 0.39. Nothing here is sure of the best
+  often short of what another stock gives, by 0.05 on average in 1,119 points
+  on drawn pairs of bases: take `"availability"` for that, which was 0.001
+  short on average, and at worst 0.13. Nothing here is sure of the best
   availability of several bases together.
 
 ### A base's own times
@@ -554,8 +554,11 @@ hides 9 percent.
 - **How far off it is.** Behind a depot with stock, the availability of 12
   single bases was off by 0.002 on average and 0.011 at most, against the chain
   of every state of each (with the demand going on, by up to 0.19). Where a
-  grounded system asks for nothing, two parts at 12 bases were off by 0.0003
-  and 0.001. For 20 bases in 10 simulated fleets it was off by 0.002 on average
+  grounded system asks for nothing it is exact for a base with no depot stock
+  that holds nothing itself, and approximate once some is held: at 111 drawn
+  bases of one to eight systems, each asking for up to 6 parts in a repair
+  time, it was off by 0.0005 on average, and by 0.006 at most, at a base of one
+  system. For 20 bases in 10 simulated fleets it was off by 0.002 on average
   for `"part"` and 0.004 for `"system"`, the simulations' own error in that.
 - **The front** adds one spare at a time to the base where it leaves the
   fewest waiting, for each stock at the depot, which is not a proof of the
@@ -618,14 +621,14 @@ owed.spend                           # -> 278000.0
   every part between the depot and the bases is chosen again at each
   point.
 - **A base that is never up**, as it waits for two parts in every place it
-  has, gains nothing from the spares of one of them. Where no one part's
-  spares raise the availability, the front takes a step of several parts at
-  once: the one that gains the most per dollar of those along the best way to
-  bring such a base up. (Of 109 points on 40 drawn fronts of two parts that
-  start so, 103 were the best stock at their spend, all of those with one
-  base among them; the furthest off was 0.093 short.) While a base is up and
-  another never is, the steps go to the first until there is nothing left to
-  gain there.
+  has, gains nothing from the spares of one of them. While a base is so, a
+  step of several parts at once is weighed beside the steps of one: the one
+  that gains the most per dollar of those along the best way to bring such a
+  base up. (In 60 drawn fleets of one to three bases and two parts, 349 of 373
+  points were the best stock at their spend.) With one base alone that starts
+  so, whose systems need every part, every point is the best, as by
+  `"log-availability"`. The step takes time: 9.5 s for five bases and six
+  parts, two of the bases so.
 - A part given by its `"demand_rate"` that is no component of the
   diagram is needed by every system. A part's `"nodes"` say where it
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.

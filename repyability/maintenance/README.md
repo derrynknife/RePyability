@@ -8366,9 +8366,17 @@ coarsest grid's refusal.
 - **Checks.** The numbers above; forty drawn fleets against every stock; a
   pair, modules, emergency orders, pools and cannibalising.
 - **Learned / open questions.**
-  - At one base every point of the forty fleets was the best at its spend. Of
-    all 109 points 103 were, and the furthest off, of two bases, was 0.093
-    short, at the last few of its budget.
+  - The step of several was first taken only once no one part's step was left,
+    so that a base which was up had everything spent on it first. It is now
+    weighed from the start wherever a base is never up. In 60 drawn fleets of
+    one to three bases, 346 of 422 points were the best stock at their spend
+    before and 349 of 373 after; the furthest off, with three bases, 0.21 and
+    0.08. A front of five bases and six parts, two of the bases so short, takes
+    9.5 s and not 1.6; one with none so short takes what it did.
+    One front of the 60 ends lower (0.366 and not 0.375): each step is the
+    best for its money, which is no proof of the whole.
+  - One base alone that starts so, whose systems need every part, has the front
+    by the logarithm (UC-234), which is sure.
   - The first spares at a base gain it nothing and the next ones do, so the
     spares of one part must not be shared out one at a time between bases:
     every split is now weighed. Fronts by availability of one part, which are
@@ -8462,8 +8470,7 @@ coarsest grid's refusal.
 - **Learned / open questions.** For several bases nothing sure is claimed of the
   fleet's availability. By the logarithms no base may be left down, which costs
   the fleet's mean 0.05 on average where little is held; by the availability a
-  base may be left down for as long as another has anything to gain, which cost
-  up to 0.39.
+  base may be, where another gains more.
 
 ### UC-235: "The seal was found worn on Monday and there was none in the store. What does your model do on Tuesday?"
 
