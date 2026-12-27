@@ -630,6 +630,10 @@ def _counts_jointly(
     return [held for held in best if held is not None]
 
 
+#: What a step gains per unit of spend, and where it leads.
+_Step = Tuple[float, Any]
+
+
 class _Curve:
     """A part's efficient counts: the lower convex hull of its least
     loss against the count held. Counts are worked out as far as asked
@@ -737,10 +741,10 @@ class _Curve:
 
     @functools.cached_property
     def hull(self) -> List[int]:
-        """The counts on the losses' lower convex hull."""
-        start = 0 if self.fleet is None else self.at
-        hull = [start]
-        for count in range(start + 1, self.most + 1):
+        """The counts on the losses' lower convex hull, from the one
+        reached."""
+        hull = [self.at]
+        for count in range(self.at + 1, self.most + 1):
             while len(hull) > 1 and self._above(hull[-2], hull[-1], count):
                 hull.pop()
             hull.append(count)
@@ -806,10 +810,13 @@ class _Curve:
         base's order waits there, on average."""
         return _at_depot(self.depot, self.held().depot)
 
-    def step(self) -> Optional[Tuple[float, Any]]:
+    def step(
+        self, fits: Callable[[float], bool] = lambda own: True
+    ) -> Optional[_Step]:
         """The next step of the hull from the count reached: the loss it
         removes per unit of spend, and the count it leads to; None when
-        no loss is left to remove."""
+        no loss is left to remove. Where what is held there would cost more
+        than ``fits``, the hull's over the counts that do not."""
         while True:
             here = self.counts[self.at].loss
             if here <= 0.0:
@@ -822,12 +829,24 @@ class _Curve:
                 # The step's line has reached zero by the last count
                 # worked out: no count past it lies below the line.
                 if here - slope * (self.most - self.at) <= 0.0:
-                    return slope / self.part.price, then
+                    if fits(self.part.price * then):
+                        return slope / self.part.price, then
+                    break
             self.most *= 2
             self._hull()
+        best: Optional[_Step] = None
+        for count in range(self.at + 1, then):
+            if not fits(self.part.price * count):
+                break
+            slope = (here - self.counts[count].loss) / (count - self.at)
+            if slope > 0.0 and (best is None or slope > best[0]):
+                best = slope, count
+        return best and (best[0] / self.part.price, best[1])
 
     def take(self, count: Any) -> None:
         self.at = count
+        if count not in self.__dict__.get("hull", ()):
+            self.__dict__.pop("hull", None)  # drawn again from there
 
     def place(self, held: _Held) -> None:
         """Hold the count reached so."""
@@ -1155,14 +1174,16 @@ def _curve(part: _Part, method: str) -> "_Stock":
 
 
 def _next(
-    curves: Sequence["_Stock"],
+    curves: Sequence["_Stock"], within: float = math.inf
 ) -> Optional[Tuple[float, "_Stock", Any]]:
     """The step that removes the most loss per unit of spend, of the next
-    one of each curve: its gain, the curve and where it leads there; None
-    when no curve has one."""
+    one of each curve that leaves the spend in all ``within`` that: its
+    gain, the curve and where it leads there; None when no curve has one."""
     best: Optional[Tuple[float, "_Stock", Any]] = None
-    for curve in curves:
-        step = curve.step()
+    spends = [curve.spend() for curve in curves]
+    for i, curve in enumerate(curves):
+        others = spends[:i] + spends[i + 1 :]
+        step = curve.step(lambda own: math.fsum([*others, own]) <= within)
         if step is not None and (best is None or step[0] > best[0]):
             best = (step[0], curve, step[1])
     return best
@@ -1261,6 +1282,29 @@ class _Family:
             least = min(left)
             kit = tried[left.index(least)]
 
+    def _one_more(self) -> Iterator[Tuple[_Kit, int]]:
+        """The stock reached with one unit more, and with one of each module
+        more at each site."""
+        kit, count = self.at
+        if count == kit.units.most:
+            kit.units.most *= 2
+            kit.units._hull()
+        yield kit, count + 1
+        stocks = [curve.held() for curve in kit.modules]
+        for i, stock in enumerate(stocks):
+            sites = (stock.depot, *stock.bases)
+            for j in range(len(sites)):
+                held = [each + (k == j) for k, each in enumerate(sites)]
+                more = self._kit(
+                    stocks[:i]
+                    + [_Held(0.0, held[0], tuple(held[1:]))]
+                    + stocks[i + 1 :]
+                )
+                while count > more.units.most:
+                    more.units.most *= 2
+                    more.units._hull()
+                yield more, count
+
     def _hull(self) -> None:
         for kit in self._made.values():
             kit.units.fleet = self.fleet
@@ -1297,9 +1341,12 @@ class _Family:
     def waited(self, base, depot_stock=None) -> _Waited:
         return self.at[0].units.waited(base, depot_stock)
 
-    def step(self) -> Optional[Tuple[float, Any]]:
+    def step(
+        self, fits: Callable[[float], bool] = lambda own: True
+    ) -> Optional[_Step]:
         """The stock further on that removes the most loss per unit of
-        spend from the one reached: a kit, and a count of units with it.
+        spend from the one reached, of those whose cost ``fits``: a kit, and
+        a count of units with it.
         A loss is never negative, so nothing at a spend where even none
         left would gain less than the best found can be better."""
         here, spent = self.held().loss, self.spend()
@@ -1314,7 +1361,9 @@ class _Family:
         for kit in self._kits():
             units, count = kit.units, 0
             more = kit.spend - spent
-            while best is None or here > best[0] * more:
+            while (best is None or here > best[0] * more) and fits(
+                kit.spend + self.part.price * count
+            ):
                 if count > units.most:
                     units.most *= 2
                     units._hull()
@@ -1324,7 +1373,20 @@ class _Family:
                 more = kit.spend + self.part.price * count - spent
             if count == 0:
                 break  # and every kit further on costs more
-        assert best is not None  # the first kit has a count that gains
+        if best is None or best[0] <= 0.0:
+            # No stock along the modules' front fits and gains anything, but
+            # one spare more than is held may.
+            best = max(
+                (
+                    (gain(kit, count), (kit, count))
+                    for kit, count in self._one_more()
+                    if fits(kit.spend + self.part.price * count)
+                ),
+                key=lambda each: each[0],
+                default=None,
+            )
+            if best is None or best[0] <= 0.0:
+                return None
         kit, count = best[1]
         kit = self._moved(kit, kit.units.counts[count])
         while count > kit.units.most:
@@ -1648,6 +1710,11 @@ class _Fleet:
         return np.where(lost > _NOISE, lost, 0.0)
 
 
+def _stocks(curves: Sequence[_Stock]) -> List[Tuple[Any, _Held]]:
+    """Where each curve is, and the split there, for ``_go``."""
+    return [(curve.at, curve.held()) for curve in curves]
+
+
 def _go(curves: Sequence[_Stock], to: Sequence[Tuple[Any, _Held]]) -> None:
     """Hold what each curve is given: where it is, and the split there."""
     for curve, (at, held) in zip(curves, to):
@@ -1672,10 +1739,10 @@ class _Several(NamedTuple):
 
 
 def _several(
-    curves: Sequence[_Stock], fleet: _Fleet, most: float, target: float
+    curves: Sequence[_Stock], fleet: _Fleet, within: float, target: float
 ) -> _Several:
     """The best step of several parts at once, for a base that is never up.
-    It spends ``most`` or less in all, and goes no further past the
+    It spends ``within`` or less in all, and goes no further past the
     ``target`` than it must.
 
     At a base that waits for two parts in every place it has, a system has
@@ -1703,7 +1770,7 @@ def _several(
 
     first, spent = reached()
     working = fleet.up() > _NOISE
-    from_here = [(curve.at, curve.held()) for curve in curves]
+    from_here = _stocks(curves)
     best = _Several(0.0, first, spent, from_here)
     for base in np.flatnonzero(~working):
         logs = np.where(working, systems, 0.0) / systems.sum()
@@ -1720,17 +1787,15 @@ def _several(
                 for i, curve in enumerate(curves)
             ]
         )
-        while (step := _next(curves)) is not None:
+        while (step := _next(curves, within)) is not None:
             step[1].take(step[2])
             up, spend = reached()
-            if spend > most:
-                break
             if up - first > best.gain * (spend - spent):
                 best = _Several(
                     (up - first) / (spend - spent),
                     up,
                     spend,
-                    [(curve.at, curve.held()) for curve in curves],
+                    _stocks(curves),
                 )
             if best.gain > 0.0 and 1.0 - first <= best.gain * (spend - spent):
                 break
@@ -2525,8 +2590,11 @@ def spares_front(
     cannibalise: bool = False,
     pools=None,
     waiting_demand: str = "full",
+    spend_all: bool = False,
 ) -> List[SparesAllocation]:
-    """See ``RepairableRBD.spares_front``."""
+    """See ``RepairableRBD.spares_front``. With ``spend_all`` it goes on, from
+    where the front's best step costs more than what is left of the budget,
+    with the best steps that do not, until none gains anything."""
     one_of("method", method, METHODS)
     one_of("objective", objective, OBJECTIVES)
     sites, fleets = _fleets(bases)
@@ -2571,36 +2639,68 @@ def spares_front(
             sites, fleets, curves, valued, method, drawn, objective, needed
         )
 
+    def on(front: List[SparesAllocation], within: float):
+        """Add the points on from the stocks reached to ``front``, by steps
+        that leave the spend ``within`` that, and give the first place where
+        a step past the budget was the best: how many points there were, and
+        the stocks."""
+        several: Optional[_Several] = None
+        turned: Optional[Tuple[int, List[Tuple[Any, _Held]]]] = None
+        while front[-1].availability < target:
+            here = len(front), _stocks(curves)
+            best = _next(curves, within)
+            if several is not None and several.up <= front[-1].availability:
+                several = None  # the steps of one part have passed it
+            if several is None and fleet is not None and fleet.stuck():
+                found = _several(curves, fleet, within, target)
+                if found.gain > 0.0:
+                    several = found
+                    if several.spend > most:
+                        turned = turned or here
+            if best is not None:
+                best[1].take(best[2])
+            elif several is None:
+                break
+            if several is not None and (
+                best is None or _spent(curves) >= several.spend
+            ):
+                # The steps of one part that cost less were points on the
+                # way, and none of them is as available.
+                _go(curves, several.held)
+                several = None
+            if fleet is not None:
+                # Every part's loss is at the others' stocks: drawn again.
+                for curve in curves:
+                    curve._hull()
+            reached = point()
+            if reached.spend > most:
+                return turned or here
+            # By the logarithms a front's points have every base up. What is
+            # left of a budget may be too little for that, and is spent on
+            # those that it brings up.
+            if (
+                not logs
+                or min(reached.base_availability.values()) > 0.0
+                or (
+                    math.isfinite(within)
+                    and reached.availability > front[-1].availability
+                )
+            ):
+                front.append(reached)
+        return turned or (len(front), _stocks(curves))
+
     front = [point()]
-    several: Optional[_Several] = None
-    while front[-1].availability < target:
-        best = _next(curves)
-        if several is not None and several.up <= front[-1].availability:
-            several = None  # the steps of one part have passed it
-        if several is None and fleet is not None and fleet.stuck():
-            found = _several(curves, fleet, most, target)
-            if found.gain > 0.0:
-                several = found
-        if best is not None:
-            best[1].take(best[2])
-        elif several is None:
-            break
-        if several is not None and (
-            best is None or _spent(curves) >= several.spend
-        ):
-            # The steps of one part that cost less were points on the way, and
-            # none of them is as available.
-            _go(curves, several.held)
-            several = None
+    points, stocks = on(front, math.inf)
+    if spend_all and front[-1].availability < target:
+        _go(curves, stocks)
         if fleet is not None:
-            # Every part's loss is at the others' stocks: drawn again.
             for curve in curves:
                 curve._hull()
-        reached = point()
-        if reached.spend > most:
-            break
-        if not logs or min(reached.base_availability.values()) > 0.0:
-            front.append(reached)
+        rest = front[:points]
+        on(rest, most)
+        # Where they part before the front's end, the front may do better.
+        if fleet is None or rest[-1].availability >= front[-1].availability:
+            front = rest
     return front
 
 
@@ -2814,6 +2914,7 @@ def spares_allocation(
         cannibalise=cannibalise,
         pools=pools,
         waiting_demand=waiting_demand,
+        spend_all=True,
     )
     chosen = front[-1]
     if (
@@ -2821,7 +2922,7 @@ def spares_allocation(
         and chosen.availability < target_availability
     ):
         raise ValueError(
-            f"No stock on the front within the budget of {budget!r} "
+            f"No stock found within the budget of {budget!r} "
             f"reaches an availability of {target_availability!r}: the "
             f"best within it gives {chosen.availability:.6g} for "
             f"{chosen.spend:g}. Raise the budget, or lower the target "

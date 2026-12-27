@@ -454,7 +454,7 @@ front[-1].availability               # -> 0.7217
   base is left down for another's sake, and the *fleet's* availability is then
   often short of what another stock gives, by 0.05 on average in 1,119 points
   on drawn pairs of bases: take `"availability"` for that, which was 0.002
-  short on average, and at worst 0.13. Nothing here is sure of the best
+  short on average, and at worst 0.20. Nothing here is sure of the best
   availability of several bases together.
 
 ### A base's own times
@@ -625,19 +625,24 @@ owed.spend                           # -> 278000.0
   step of several parts at once is looked for: the one that gains the most per
   dollar of those along the best way to bring such a base up. It is taken unless
   the steps of one part, which are listed as far as they cost less, gain more
-  for the same money. With
-  one base alone that starts so, whose systems need every part, every point is
-  the best, as by `"log-availability"`. With several that is not promised: at
-  400 budgets for 80 drawn fleets of two bases, one or both so, and two or three
-  parts whose prices are much alike, 330 bought the best there is, and the
-  others fell short by 0.015 on average and 0.09 at most. It takes time: 12 s
-  for ten bases and ten parts, one base so, and 6 s with none.
-- **A budget between two points** of the front buys the first of them, and the
-  rest of it is left. Where a step is long, as the first at a base that is never
-  up is, that can be much: with prices from 1 to 39 the stock was 0.05 less
-  available on average than the best the whole budget buys, and 0.35 at most
-  (22 drawn fleets, 176 budgets). Look at the front's next point, or try a stock
-  of your own (`base_stock=`).
+  for the same money. With one base alone that starts so, whose systems need
+  every part, every point is the best, as by `"log-availability"`. With several
+  that is not promised (see the next point for how far off it was). It takes
+  time: 11 s for ten bases and ten parts, one base so, and 5 s with none.
+- **A budget between two points** of the front is spent: where the front's next
+  step costs more than what is left, `spares_allocation(budget=...)` goes on with
+  the best steps that do not, until none gains anything. `spares_front` gives
+  the points that are the best for their money whatever the budget, so its last
+  one within a budget may leave some of it, or all where its first step is a
+  long one. With one part, `spares_allocation` buys the best there is at every
+  budget. With several that is not promised. By availability, against every
+  stock, on drawn fleets of two bases of one to five systems:
+    - two parts with prices from 1 to 39, a base never up at the start: 392 of
+      424 budgets bought the best there is, and the stock was 0.002 less
+      available than that on average, and 0.15 at most;
+    - the same with every base up at the start: 350 of 376, 0.0004 and 0.02;
+    - two or three parts with prices from 1 to 3, a base never up at the start:
+      370 of 400, 0.001 and 0.09.
 - A part given by its `"demand_rate"` that is no component of the
   diagram is needed by every system. A part's `"nodes"` say where it
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.
