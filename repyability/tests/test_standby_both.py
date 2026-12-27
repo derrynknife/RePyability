@@ -257,12 +257,14 @@ def test_lives_too_short_for_the_grid_are_refused(monkeypatch):
         _standby_both.long_run(E([1e3]), E([1e-4]))
 
 
+# (Some dead on arrival: others are followed in stages, see
+# test_standby_stages.py.)
 @pytest.mark.parametrize(
     "words, rbd",
     [
         (
             "3 units",
-            pair(W([1000.0, 2.5]), E([0.01]), units=3),
+            pair(W([1000.0, 2.5], f0=0.1), E([0.01]), units=3),
         ),
     ],
 )

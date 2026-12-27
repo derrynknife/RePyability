@@ -43,8 +43,8 @@ from repyability.rbd._exponentials import (
     Stages,
     Time,
     begun,
-    in_phases,
     one_stage,
+    own_stages,
     stages,
 )
 from repyability.rbd._joint_stages import (
@@ -56,10 +56,10 @@ from repyability.rbd._joint_stages import (
 )
 from repyability.rbd._model_utils import (
     before_nudge,
-    dead_apart,
+    has_density,
     never_fails,
 )
-from repyability.rbd._phase_type import Unaffordable, exact
+from repyability.rbd._phase_type import Unaffordable
 from repyability.rbd._point_availability import Atoms, _events
 from repyability.rbd._standby_chain import StandbyLongRun
 from repyability.utils.wrappers import outside_level
@@ -94,7 +94,12 @@ LEVELS = (
 RTOL = 1e-3
 #: How much sooner than the last each of the first spans of time ends; and
 #: the chance of a failure by then below which there is none to speak of.
-_BAND, _NONE = 2.5, 1e-13
+_BAND, _NONE = 2.5, 1e-17
+#: What rounding leaves of the chances of a chain's states.
+_LEAST = 1e-17
+#: The share of a typical time up to which the first spans are followed
+#: whether or not they are asked for.
+_EARLY = 1e-3
 #: The points of a piece of a curve, how close a polynomial through them is to
 #: be, and how much shorter than a typical time the first piece is.
 _POINTS, _CLOSE, _FIRST = 14, 1e-6, 1e-2
@@ -422,10 +427,9 @@ class Staged:
 
 def _written(model, time: Time, level, least, last, life: bool) -> Stages:
     """A life or a repair in stages: its own, if it has any."""
-    live, _ = dead_apart(model)
-    own = exact(live)
+    own = own_stages(model)
     if own is not None:
-        return in_phases(own)
+        return own
     return stages(
         time,
         level.tol,
@@ -457,9 +461,10 @@ def part(chain: Staged) -> Part:
 # -- its values ---------------------------------------------------------------
 
 
-def why_not(rbd, node) -> Optional[str]:
+def why_not(rbd, node, over_time: bool = False) -> Optional[str]:
     """Why a group is not followed in stages, or None: what they are of, or
-    how many they take at the second level."""
+    how many they take at the second level. A fixed life, and ``over_time`` a
+    fixed repair, ends all at once, which no few stages do."""
     from repyability.rbd import _crews
 
     group = rbd._standby[node]
@@ -476,6 +481,10 @@ def why_not(rbd, node) -> Optional[str]:
             model, ClockLife
         ):
             return f"its {what} is not a distribution of times"
+    if not has_density(own.life):
+        return "its life is a fixed time (it has no density)"
+    if over_time and not has_density(own.repair):
+        return "its repair takes a fixed time (it has no density)"
     if begun(own.life)[1] > 0.0:
         return "some of its units are dead on arrival"
     return _too_large(own)
@@ -599,16 +608,10 @@ def long_run(group: Group) -> StandbyLongRun:
 @functools.lru_cache(maxsize=256)
 def _long_run(group: Group, was: Optional[Group]) -> _Found:
     """``long_run``, at the level of the group as it ``was``."""
-    never = never_fails(group.life)
-    if never > 0.0 and group.dormancy == 0.0:
-        # Sooner or later units that never fail operate, for good.
+    if never_fails(group.life) > 0.0:
+        # Each that fails, in use or waiting, makes way for another: in the
+        # end every unit is one that never does.
         return _Found(StandbyLongRun(1.0, 0.0, 0.0, 0.0), 0, 0.0)
-    if never > 0.0:
-        raise NotImplementedError(
-            "The long run of a standby group whose spares age as they wait, "
-            "some of its units never failing, is not worked out: simulate it "
-            "with availability() or cost()."
-        )
 
     def value(level: Level) -> tuple:
         chain = Staged(group, level)
@@ -673,7 +676,7 @@ class _Pieces:
             rows = chain.after(row, share * (b - a))
             values = chain.read(rows[:-1])
             each = values @ fit.T
-            size = np.maximum(np.abs(values).max(axis=1), _NONE / _CLOSE)
+            size = np.maximum(np.abs(values).max(axis=1), _LEAST / _CLOSE)
             off = np.abs(each[:, -2:]).sum(axis=1) / size
             if off.max() > _CLOSE and b - a > 1e-6 * first:
                 long = 0.5 * (b - a)
@@ -712,28 +715,52 @@ class StagedCurve:
         self.end = horizon
         if never_fails(group.life) == 0.0:
             self._to_settled(group, level, whole, life.typical)
-        #: The spans of time and what is read of each, the last first.
-        self.spans: List[Tuple[float, _Pieces]] = []
-        until = self.end
-        begins = min(until, life.typical) / _BAND
-        if life.rate or exact(dead_apart(group.life)[0]) is not None:
+        self.group, self.level = group, level
+        self.life, self.short = life, short
+        begins = min(self.end, life.typical) / _BAND
+        if own_stages(group.life) is not None:
             begins = 0.0  # (Followed as closely at any age.)
-        self.spans.append(
-            (begins, _Pieces(whole, begins, until, _FIRST * short))
-        )
-        # (With a sure switch it takes a failure of every spare, and one more.)
-        least_failed = 1
-        if group.switching == 1.0:
-            least_failed = group.units - group.k + 1
-        while begins > 0.0:
-            until, begins = begins, begins / _BAND
-            age = until * max(group.rates or (1.0,))
-            fails = group.units * float(life.over(np.array([age]))[0])
-            if fails**least_failed < _NONE:
+        #: Where the spans of time begin, the last first, and what is read of
+        #: each: those far before any that are looked at once asked for.
+        self.begins = [begins]
+        first = _FIRST * short
+        while begins == 0.0 and self._some(first):
+            first *= 0.5  # (So that the least chances have their digits.)
+        self.spans = [_Pieces(whole, begins, self.end, first)]
+        while self.begins[-1] > _EARLY * short:
+            self._span()
+
+    def _span(self) -> None:
+        """One span more, before the first: at a coarser level, if its lives
+        take more states than there may be."""
+        until = self.begins[-1]
+        begins = until / _BAND
+        for level in [*LEVELS[LEVELS.index(self.level) : 0 : -1], LEVELS[0]]:
+            try:
+                of = _Over(Staged(self.group, level, last=until))
                 break
-            of = _Over(Staged(group, level, last=until))
-            least = _FIRST * min(short, until)
-            self.spans.append((begins, _Pieces(of, begins, until, least)))
+            except Unaffordable:
+                if level is LEVELS[0]:
+                    raise
+        least = _FIRST * min(self.short, until)
+        self.spans.append(_Pieces(of, begins, until, least))
+        self.begins.append(begins)
+
+    def _failed(self, x: np.ndarray) -> np.ndarray:
+        """The units that have failed by a time by which next to none has."""
+        group = self.group
+        fast = 1.0 if group.rates is None else group.rates[-1]
+        return group.most * self.life.over(fast * x) + (
+            group.units - group.most
+        ) * self.life.over(group.dormancy * x)
+
+    def _some(self, x):
+        """Whether there is a chance to speak of that it has failed by a
+        time: with a sure switch it takes a failure of every spare, and one
+        more."""
+        group = self.group
+        least = group.units - group.k + 1 if group.switching == 1.0 else 1
+        return self._failed(np.asarray(x)) ** least >= _NONE
 
     def _to_settled(self, group, level, whole: _Over, typical: float) -> None:
         """Where it is as good as in its long run, if before its end."""
@@ -759,9 +786,12 @@ class StagedCurve:
         flat = np.ravel(np.asarray(x, dtype=float))
         out = np.zeros((5, flat.size))
         within = np.minimum(flat, self.end)
+        out[2], some = self._failed(within), self._some(within)
+        while some.any() and within[some].min() < self.begins[-1]:
+            self._span()
         above = math.inf
-        for begins, pieces in self.spans:
-            here = (within >= begins) & (within < above)
+        for begins, pieces in zip(self.begins, self.spans):
+            here = some & (within >= begins) & (within < above)
             if here.any():
                 out[:, here] = pieces(within[here])
             above = begins
@@ -799,7 +829,7 @@ class StagedCurve:
     def knots(self, start: float, stop: float) -> np.ndarray:
         """The edges of its pieces."""
         edges = np.unique(
-            np.concatenate([pieces.edges for _, pieces in self.spans])
+            np.concatenate([pieces.edges for pieces in self.spans])
         )
         return edges[(edges >= start) & (edges <= stop)]
 
@@ -818,7 +848,7 @@ def over_time(group: Group, horizon: float) -> StagedCurve:
 def _over_time(group: Group, was: Optional[Group], horizon: float) -> _Found:
     """``over_time``, at the level of the group as it ``was``."""
     typical = begun(group.life)[0].typical
-    soon = min(typical, horizon) * np.geomspace(1e-4, 1.0, 40)
+    soon = min(typical, horizon) * np.geomspace(1e-3, 1.0, 30)
     times = np.append(soon, np.linspace(soon[-1], horizon, 40))
 
     def value(level: Level) -> tuple:

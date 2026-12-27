@@ -363,7 +363,7 @@ def test_no_unit_of_time_changes_it(unit):
     )
 
 
-def test_what_is_refused_or_warned_of():
+def test_what_is_refused():
     dead = group(W([1000, 2.5], f0=0.1), MENDED, units=3, k=2)
     many = group(LIFE, MENDED, units=8, k=5)
     for rbd, why in ((dead, "dead on arrival"), (many, "states")):
@@ -377,8 +377,17 @@ def test_what_is_refused_or_warned_of():
         routes = rbd.analysis_routes()
         assert routes["mean_availability"].route == "refused"
         assert routes["first_failure_sf"].route == "refused"
-    # Two repaired at once, each in as long: the group fails at the two
-    # repairs' overlap, whose ends are sharp.
-    sharp = group(LIFE, FIXED([50.0]), units=2, k=1)
-    with pytest.warns(RuntimeWarning, match="two levels in a row"):
+    # A fixed repair's end is as sharp over time, but not in the long run.
+    sharp = group(LIFE, FIXED([50.0]), units=3, k=2)
+    assert 0.0 < sharp.mean_unavailability() < 0.01
+    with pytest.raises(NotImplementedError, match="no density"):
         sharp.point_unavailability(500.0)
+
+
+def test_a_value_that_does_not_settle_warns(monkeypatch):
+    monkeypatch.setattr(_standby_stages, "RTOL", 1e-9)
+    monkeypatch.setattr(_standby_stages, "LEVELS", _standby_stages.LEVELS[:2])
+    _standby_stages._long_run.cache_clear()
+    with pytest.warns(RuntimeWarning, match="two levels in a row"):
+        group(LIFE, MENDED, units=3, k=2).mean_unavailability()
+    _standby_stages._long_run.cache_clear()

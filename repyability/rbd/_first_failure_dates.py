@@ -55,15 +55,15 @@ from repyability.rbd._exponentials import (
     Time,
     at_rate,
     begun,
-    in_phases,
     one_stage,
+    own_stages,
     stages,
     time_of,
 )
 from repyability.rbd._joint_stages import Act, Joint, Over, Part, Work
 from repyability.rbd._mean_lifetime import _integrate
-from repyability.rbd._model_utils import dead_apart, from_age
-from repyability.rbd._phase_type import Phases, Unaffordable, exact
+from repyability.rbd._model_utils import from_age
+from repyability.rbd._phase_type import Unaffordable
 from repyability.rbd.ccf import Shocks
 from repyability.utils.vectors import ROUNDED, WITHIN
 
@@ -221,12 +221,12 @@ class Asked(NamedTuple):
         self,
         time: Time,
         last: float = math.inf,
-        own: Optional[Phases] = None,
+        own: Optional[Stages] = None,
     ) -> Stages:
         """One that nothing ends but itself, up to an age; with phases of
         its ``own``, if it has any."""
         if own is not None:
-            return in_phases(own)
+            return own
         tol, points, parts = self.level[:3]
         last = min(last, self.last)
         return stages(time, tol, self.least, points, parts, last)
@@ -239,15 +239,15 @@ class Asked(NamedTuple):
         tol = 10.0 * self.level.tol
         return stages(time, tol, self.least, points, parts, planned=planned)
 
-    def repair(self, time: Time, own: Optional[Phases] = None) -> Stages:
+    def repair(self, time: Time, own: Optional[Stages] = None) -> Stages:
         """A repair, or work of a length that varies."""
         if own is not None:
-            return in_phases(own)
+            return own
         tol, points, parts = self.level[:3]
         return stages(time, tol, self.least, points, parts, sharp=False)
 
     def work(
-        self, time: Time, long: Optional[float], own: Optional[Phases]
+        self, time: Time, long: Optional[float], own: Optional[Stages]
     ) -> Stages:
         """Planned work, that may always take as ``long``."""
         if long is None:
@@ -265,12 +265,6 @@ def fixed(model) -> Optional[float]:
     if distribution_name(model) not in ("ExactEventTime", "Exact"):
         return None
     return float(np.ravel(model.params)[0])
-
-
-def phases_of(model) -> Optional[Phases]:
-    """The phases of a time that has its own, as it begins, or None."""
-    live, _ = dead_apart(model)
-    return exact(live)
 
 
 class Component(NamedTuple):
@@ -293,9 +287,9 @@ class Component(NamedTuple):
         return begun(self.model)
 
     @property
-    def own_phases(self) -> Optional[Phases]:
+    def own_phases(self) -> Optional[Stages]:
         """A life's own phases, if it has any."""
-        return phases_of(self.model) if self.own is None else None
+        return own_stages(self.model) if self.own is None else None
 
     @property
     def age(self) -> float:
@@ -474,7 +468,7 @@ class _Build:
         if not of.instant:
             time, self.at_once = begun(of.repair)
             if self.at_once < 1.0:
-                mends = self.asked.repair(time, phases_of(of.repair))
+                mends = self.asked.repair(time, own_stages(of.repair))
                 kinds.add("repair", mends, False)
         state = of.state
         if state is not None and not state.alive:
@@ -501,7 +495,7 @@ class _Build:
         if of.inspection is not None:
             going = None
             if self.long is None:
-                going = self.asked.repair(time, phases_of(self.takes))
+                going = self.asked.repair(time, own_stages(self.takes))
             for name in self.working:
                 kinds.add("in " + name, _frozen(kinds[name], going), False)
             self.test = going
@@ -510,7 +504,7 @@ class _Build:
         if self.long is not None:
             kinds.add("off", None, False)
         if self.long is None or self.policy == "age":
-            work = self.asked.work(time, self.long, phases_of(self.takes))
+            work = self.asked.work(time, self.long, own_stages(self.takes))
             kinds.add("task", work, False)
         state = of.state
         if state is not None and not state.alive and state.maintenance:
@@ -760,7 +754,7 @@ class System(NamedTuple):
             times += [] if each.instant else [each.repair]
             if each.takes is not None and each.long is None:
                 times.append(each.takes)
-            if by_age or any(phases_of(time) is None for time in times):
+            if by_age or any(own_stages(time) is None for time in times):
                 return False
             state = each.state
             if state is not None and (state.age or state.down_for):
@@ -821,6 +815,21 @@ class Followed:
             kept.append((component, component.build(asked)))
             return kept[-1][1]
 
+        #: The longest of its typical lives; and whether some never end.
+        lives = [
+            (
+                begun(each.group.life)[0]
+                if isinstance(each, Units)
+                else each.lives()[0]
+            )
+            for each in system.components
+            if isinstance(each, (Units, Component))
+        ]
+        self.long = max(
+            (life.typical for life in lives if life.typical < math.inf),
+            default=0.0,
+        )
+        self.may_last = any(life.never > 0.0 for life in lives)
         # (Those alike are one, but for their place.)
         self.built = [build(system.components[i]) for i in system.alike]
         self.kinds = [each.until for each in self.built]
@@ -1172,15 +1181,25 @@ class Followed:
                 each <= _NEVER or abs(each - rate) <= 1e-7 * each
             ):
                 if each <= _NEVER:
-                    return math.inf
+                    if self.may_last or not self._fails():
+                        return math.inf
+                    raise Unaffordable(
+                        "It fails too seldom to be told from one that never "
+                        "does"
+                    )
                 return float(row[size + 1] + (now - row)[size + 1] / share)
             row, rate = now, each
         raise Unaffordable("Its states do not settle")
 
+    def _fails(self) -> bool:
+        """Whether the system ever fails."""
+        ways = [self.joint.generator, *self.maps.values()]
+        return any(np.any(way[: self.size, self.size]) for way in ways)
+
     def _on_no_dates(self) -> Tuple[np.ndarray, float]:
         """The states' chances once nothing is on dates any more, and a time
         to follow them by."""
-        now = max(self.since, self.over.span)
+        now = max(self.since, self.over.span, self.long)
         for each in self.built:
             if each.dates is not None and each.until is None:
                 if each.dates.period < math.inf:
@@ -1435,7 +1454,7 @@ class Units(NamedTuple):
         """Up to which time its lives are followed closer the sooner is asked
         about."""
         time = begun(self.group.life)[0]
-        own = phases_of(self.group.life) is not None
+        own = own_stages(self.group.life) is not None
         return 0.0 if own or time.typical == math.inf else time.typical
 
 

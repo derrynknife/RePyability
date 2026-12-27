@@ -1518,7 +1518,7 @@ def _standby_in_stages(rbd, node, over_time: bool = False) -> bool:
     message = _standby_cycle_blocker(rbd, node, over_time)
     if message is None:
         return False
-    why = _standby_stages.why_not(rbd, node)
+    why = _standby_stages.why_not(rbd, node, over_time)
     if why is None:
         return True
     ends = ": simulate it with availability() or cost()."

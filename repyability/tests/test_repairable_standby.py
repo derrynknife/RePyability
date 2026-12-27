@@ -221,10 +221,10 @@ def test_costs_are_charged_per_unit_repair():
 
 def test_what_the_chains_do_not_cover_is_refused():
     spec = {
-        "reliability": W([100.0, 1.5]),
+        "reliability": W([100.0, 1.5], f0=0.1),
         "repairability": E([0.5]),
-        # Three units (a pair of any lives has its long run worked out:
-        # test_standby_cycle.py, _both.py, _warm.py, _warm_both.py).
+        # Three units, some dead on arrival (others are followed in stages:
+        # test_standby_stages.py).
         "standby": {"units": 3, "dormancy_factor": 0.5},
     }
     rbd = RepairableRBD([("s", "g"), ("g", "t")], {"g": spec})

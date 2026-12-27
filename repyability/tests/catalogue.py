@@ -2013,6 +2013,20 @@ def repairable_kinds():
                 unit(standby={"dormancy_factor": 0.5}, repair_cost=3.0),
                 downtime_cost_rate=5.0,
             ),
+            "standby group of three, two needed, gamma": system(
+                {
+                    "reliability": surv.Gamma.from_params([2.0, 0.004]),
+                    "repairability": surv.Gamma.from_params([2.0, 0.2]),
+                    "standby": {
+                        "units": 3,
+                        "k": 2,
+                        "dormancy_factor": 0.3,
+                        "switching_probability": 0.9,
+                    },
+                    "repair_cost": 3.0,
+                },
+                downtime_cost_rate=5.0,
+            ),
             "cold standby pair, Weibull, one crew, fixed repairs": (
                 RepairableRBD(
                     [("s", "a"), ("a", "t")],

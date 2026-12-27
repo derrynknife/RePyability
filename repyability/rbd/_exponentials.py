@@ -63,14 +63,19 @@ then, however little that is (``_slowed``).
 import functools
 import math
 from functools import partial
-from typing import Callable, List, NamedTuple, Tuple
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
 from repyability.rbd._common import _cdf_values, _constant_rate, _sf_values
 from repyability.rbd._mean_lifetime import model_breaks
-from repyability.rbd._model_utils import dead_apart, from_age, never_fails
-from repyability.rbd._phase_type import Phases, Unaffordable
+from repyability.rbd._model_utils import (
+    dead_apart,
+    from_age,
+    hazard_ratio,
+    never_fails,
+)
+from repyability.rbd._phase_type import Phases, Unaffordable, exact
 from repyability.rbd._point_availability import knots
 from repyability.utils.vectors import to_factorise
 
@@ -500,6 +505,34 @@ def in_phases(phases: Phases) -> Stages:
     )
 
 
+def own_stages(model) -> Optional[Stages]:
+    """The stages of a time that is made of some exactly, those of its units
+    that are dead on arrival left out, or None: phases of its own, beside
+    which a share of its units may never end."""
+    live, _ = dead_apart(model)
+    ever = float(getattr(live, "lfp_p", 1.0))
+    if ever < 1.0:
+        if hazard_ratio(live) != 1.0:
+            return None
+        live = live.with_params(live.params, lfp_p=1.0)
+    phases = exact(live)
+    if phases is None:
+        return None
+    out = in_phases(phases)
+    return out if ever == 1.0 else _with_never(out, 1.0 - ever)
+
+
+def _with_never(each: Stages, never: float) -> Stages:
+    """``each``, but for a share that ``never`` ends: a stage more."""
+    return Stages(
+        np.append(each.begins * (1.0 - never), never),
+        np.pad(each.passing, (0, 1)),
+        np.append(each.ends, 0.0),
+        np.append(each.planned, 0.0),
+        np.append(each.mass, 1.0),
+    )
+
+
 def stages(
     time: Time,
     tol: float,
@@ -572,10 +605,5 @@ def stages(
     mass = -np.linalg.solve(passing, ends + due)
     begins = into @ start
     begins = begins / (begins @ mass)
-    if never:
-        size = len(begins)
-        begins = np.append(begins * (1.0 - never), never)
-        ends, due = np.append(ends, 0.0), np.append(due, 0.0)
-        mass = np.append(mass, 1.0)
-        passing = np.pad(passing, (0, 1))
-    return Stages(begins, passing, ends, due, mass)
+    found = Stages(begins, passing, ends, due, mass)
+    return _with_never(found, never) if never else found
