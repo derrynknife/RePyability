@@ -2123,8 +2123,7 @@ def _start_queue(
             up, first = _started(rbd, component_id, source, start)
             component_status[component_id] = up
             if (
-                not up
-                and first.status
+                not start.alive
                 and crews is not None
                 and component_id in crews.served
             ):
@@ -2282,7 +2281,7 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
     unit with hidden failures is known to have been up only at its last
     test (or when put into service, if since): its life left is drawn
     from then, and if it has run out it failed unseen, and the next test
-    finds it. After
+    finds it, or an upgrade before that replaces it. After
     the first, its units are new, as from new.
     """
     component = rbd.components[node]
@@ -2390,9 +2389,13 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
         source.life_from, source._x0 = 0.0, start.age
     if inspection is not None:
         if life < 0.0:
-            # Failed, unseen, since it was last known up.
+            # Failed, unseen, since it was last known up: replaced at an
+            # upgrade if that comes before the test that finds it.
             rbd._run_state._pending_failure[node] = None
             found = _finds(rbd, node, inspection, life)
+            swap = _swapped_at(inspection, source, 0.0)
+            if swap <= found:
+                return False, Event(swap, node, True, True)
             return False, Event(found, node, False, inspection=True)
         rbd._run_state._pending_failure[node] = life
         return True, _inspected_next(
