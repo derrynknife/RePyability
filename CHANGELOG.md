@@ -10,6 +10,17 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Added
+
+- **The method for a diagram's reliability is proven, by machine.**
+  [docs/proofs/lean](https://github.com/derrynknife/RePyability/blob/main/docs/proofs/lean/README.md)
+  proves in Lean that how RePyability reduces and works out a diagram gives,
+  for every valid diagram of independent parts at one moment, exactly what
+  adding up every combination of working and failed parts gives. The proof is
+  of the method, not of the Python, so `scripts/check_against_lean.py` compares
+  the package with a calculator proven right in the same place, on 7,200
+  random diagrams, before each release. The package itself does not need Lean.
+
 ### Changed
 
 - A diagram, and everything else that takes models, holds a copy of each model
