@@ -258,8 +258,9 @@ The nodes can change a route:
   counted along its chain. Standby groups, renewals at a
   maintenance group's stops and waiting for repair crews make them refuse,
   and `spares_demand(method="simulate")` counts them instead.
-- **Imperfect repair.** `Repairable` policies are analytic for a power-law
-  process and simulated for imperfect repair.
+- **Imperfect repair.** `Repairable`'s costs and overhaul policies are
+  analytic for a power-law process and numerical for imperfect repair, whose
+  failure limits are simulated.
 
 **For your own diagram, ask it.** `analysis_routes()` gives each analysis's
 route, the reason and the nodes that decide it, without running any of them.

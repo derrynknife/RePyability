@@ -221,4 +221,4 @@ def test_the_recurrence_models_it_takes():
         surv.ARI,
     ):
         model = fitter.fit(x, i=i)
-        assert Repairable(model).is_simulated is True
+        assert Repairable(model).is_simulated is False

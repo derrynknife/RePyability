@@ -8,7 +8,7 @@ first. This file adds the internals and conventions it does not cover.
 release; the latest published release is on PyPI
 (`https://pypi.org/pypi/repyability/json`) and the CHANGELOG's newest
 dated section. New work goes under the CHANGELOG's `[Unreleased]`. The
-minimum surpyval is in `pyproject.toml` (0.35, the release it is built
+minimum surpyval is in `pyproject.toml` (0.36, the release it is built
 and tested against).
 
 ## Architecture & scope
@@ -1659,8 +1659,9 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 
 ## surpyval workarounds to remove
 
-surpyval 0.35 is the minimum (0.31 was 0.21's): a joint model's
-prediction is right where the marker acts strongly on the life (#2234),
+surpyval 0.36 is the minimum: its renewal models work out their expected
+failures (`mcf(t, method="exact")`), which `Repairable` takes. 0.35 was
+0.22's (and 0.31 0.21's): a joint model's prediction is right where the marker acts strongly on the life (#2234),
 the density of a gamma process's life and of a destructive test's keeps
 its digits to the end (#2276), and so do the quantiles of a small hazard
 ratio (#1910). 0.34 gave `conditional_gaps` a model's hazard ratio

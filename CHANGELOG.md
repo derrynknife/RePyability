@@ -28,6 +28,18 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- **The cost and the best overhaul of a unit under imperfect repair are worked
+  out, not simulated.** `Repairable`'s `cost`, `cost_rate`,
+  `find_optimal_overhaul_interval` and `optimal_overhaul_policy`, of a surpyval
+  `GeneralizedRenewal` (Kijima I or II), `GeneralizedOneRenewal`, `ARA` or
+  `ARI` model, take the expected failures surpyval 0.36 works out, to about six
+  digits, in a tenth of a second to a second, and the best interval is no
+  longer one of 250 ages but the minimum between them.
+  `is_simulated` is `False` for such a unit and its `analysis_routes()` say
+  numerical. Give `mc_samples` for the simulation, whose results for a `seed`
+  are as they were; a `seed` alone no longer simulates. The failure limits are
+  simulated as before.
+- **surpyval 0.36 is the least RePyability runs with** (it was 0.35).
 - A diagram, and everything else that takes models, holds a copy of each model
   it is given, so `diagram.reliabilities["pump"] is life` is no longer true,
   and neither is it of the models in `diagram.spec()` or a plan's `spec()`,
@@ -115,6 +127,10 @@ release between minors that only adds (0.19.1).
   refused with surpyval 0.36's reason and with what to ask instead, where the
   message only said that the model "may be degenerate". Such a time is
   infinite; with surpyval 0.35 it was given as a number near 1e18.
+- The search for the best overhaul of an `ARI` process stopped at 15 units of
+  time, whatever the unit, with its warning that the cost was still falling
+  there. It now goes to 15 times the mean time to the first failure, as for
+  every other process.
 - With limited `repair_crews`, a hidden failure (`"inspection"`) that no test
   was left to find took a repair crew and never gave it back, so with one crew
   nothing else in the diagram was repaired from then on. It happened after the

@@ -395,7 +395,7 @@ def test_a_repaired_unit_s_routes_follow_its_process():
         "minimal repair": ("exact", "numerical", "exact", "exact"),
         "minimal repair, no power law": other,
         "minimal repair, failures that die out": other,
-        "imperfect repair": ("simulated", "simulated", "simulated", "refused"),
+        "imperfect repair": ("numerical", "numerical", "simulated", "refused"),
         "no costs": ("refused", "refused", "exact", "refused"),
     }
 
