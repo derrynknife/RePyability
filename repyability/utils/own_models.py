@@ -55,16 +55,12 @@ _LOOKED_AT: set = set()
 _SHARED = ("data", "surv_data")
 
 
-#: Values that are compared as they are (a float may be not a number, which
-#: is equal to itself alone: the very object, as an attribute left alone is).
-_PLAIN = frozenset({type(None), bool, int, float, str})
-
-
 @functools.lru_cache(maxsize=None)
 def _answers() -> frozenset:
     """The attributes in which a surpyval model keeps answers it has worked
-    out, which a change to its parameters leaves as they were: those that a
-    model has once it is asked and had not before."""
+    out (its mean), which a change to its parameters leaves as they were
+    (SurPyval issue 2404): those that a model has once it is asked and had
+    not before. A copy goes without them."""
     model = Exponential.from_params([1.0])
     before = set(vars(model))
     model.mean()
@@ -114,8 +110,9 @@ def _public(model: Any) -> Dict[str, Any]:
 def _value(value: Any) -> Any:
     """``value`` in a form that a later one can be compared with."""
     if value is None or isinstance(value, (str, int, float, np.generic)):
-        # (Not a number is not equal to itself.)
-        return value if value == value else "not a number"
+        # (By its type too: 1 is equal to 1.0 and to True. And not a number
+        # is not equal to itself.)
+        return type(value), value if value == value else "not a number"
     if isinstance(value, np.ndarray):
         if value.dtype.hasobject:
             return value.shape, _value(value.ravel().tolist())
@@ -131,10 +128,7 @@ def _value(value: Any) -> Any:
 
 def _values(model: Any) -> dict:
     """The values of ``model`` as they are now, to compare with later."""
-    return {
-        name: value if type(value) in _PLAIN else _value(value)
-        for name, value in _public(model).items()
-    }
+    return {name: _value(value) for name, value in _public(model).items()}
 
 
 def _copied(value: Any) -> Any:
@@ -150,12 +144,13 @@ def _copied(value: Any) -> Any:
 
 def _keep(model: Any, values: Optional[dict], own_copy: Any) -> None:
     key = id(model)
-    gone = functools.partial(_forget, key)
+    gone = functools.partial(_forget, _KEPT, key)
     _KEPT[key] = _Entry(weakref.ref(model, gone), values, own_copy)
 
 
-def _forget(key: int, _: Any) -> None:
-    _KEPT.pop(key, None)
+def _forget(kept: Dict[int, _Entry], key: int, _: Any) -> None:
+    # (Given the table, as this module's names are gone when Python ends.)
+    kept.pop(key, None)
 
 
 def as_own(model: Any, shown: bool = False) -> Any:
@@ -262,4 +257,5 @@ def owns_models(target: _Target) -> _Target:
             **{name: _owned(value, made) for name, value in kwargs.items()},
         )
 
+    given._owns_models = True  # type: ignore[attr-defined]
     return cast(_Target, given)

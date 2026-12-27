@@ -1469,7 +1469,8 @@ and tested against).
   model changes. So the tables kept by a model object (`_CONSTANT_RATES`,
   `_LIVES`, ...) never see one change, and need no check of their own. A new
   class or function that takes models gets the decorator, and a row in
-  `test_models_changed_in_place.py`; a model that RePyability makes and hands
+  `test_models_changed_in_place.py`, which names every public one without
+  it; a model that RePyability makes and hands
   on by the object is marked by `as_own`. Compare a diagram's model with the
   diagram's (`own(life)`), never with the object that was given.
 - **A closed form reads a life's rate or scale through
@@ -1698,6 +1699,13 @@ with no public home yet goes in `NO_PUBLIC_HOME` there, with why (empty
 from 0.29).
 
 What remains:
+
+- **A model's mean after its parameters change** (SurPyval #2404): `mean()`
+  keeps its first answer when `params` or `gamma` changes in place. A copy
+  that RePyability takes of a model goes without the attributes that hold
+  such answers (`utils/own_models._answers`, which finds them by asking a
+  model, and the two lines of `_own` that leave them out). Drop these once
+  the minimum surpyval has the fix.
 
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting

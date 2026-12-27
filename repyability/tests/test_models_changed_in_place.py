@@ -8,8 +8,11 @@ same diagram built around new models of the same values.
 
 import copy
 import gc
+import inspect
 import json
 import pickle
+import subprocess
+import sys
 import threading
 import weakref
 
@@ -17,6 +20,9 @@ import numpy as np
 import pytest
 import surpyval as surv
 
+import repyability
+import repyability.schedule
+import repyability.value
 from repyability import (
     BetaFactor,
     Campaign,
@@ -44,7 +50,13 @@ from repyability import (
     stress_strength,
 )
 from repyability.maintenance import AgePolicy, UnitPlan
-from repyability.schedule import DutyPlan, Shifts, failures_by_period
+from repyability.rbd.results import _ResultMapping
+from repyability.schedule import (
+    Condition,
+    DutyPlan,
+    Shifts,
+    failures_by_period,
+)
 from repyability.tests import catalogue
 from repyability.utils.own_models import _KEPT, own, owned
 
@@ -497,6 +509,107 @@ def test_an_overhauled_unit():
     )
 
 
+def test_a_part_put_off_too_long():
+    # A life in the public classes of the schedule's tasks.
+    follows(
+        lambda: W([90.0, 2.0]),
+        replaced,
+        lambda life: Condition(life, fresh=(1.0,), stale=(1.5,), lasts=30.0),
+        lambda condition: condition.life.sf(TIMES),
+    )
+
+
+#: What is public and takes no model: a new class or function is either
+#: here or decorated with ``owns_models``.
+TAKE_NO_MODEL = {
+    # (Its subclasses take them.)
+    "RBD",
+    # Lives and systems given by numbers.
+    "MarkovComponent",
+    "MarkovModel",
+    "PerfectReliability",
+    "PerfectUnreliability",
+    "BetaFactor",
+    "MGL",
+    "AlphaFactor",
+    "CCFGroup",
+    "Shocks",
+    "shock_nodes",
+    "FunctionalDependency",
+    "Cascade",
+    "minimal_repair_time_to_nth_failure",
+    "error_factor",
+    # Dates, times and prices.
+    "Opportunity",
+    "Opportunities",
+    "InspectionRounds",
+    "Timeline",
+    "Timelines",
+    "DemandSchedule",
+    "ValueSchedule",
+    "AvailabilityContract",
+    "CalendarContext",
+    "Continuous",
+    "DutyPlan",
+    "Rate",
+    "Readings",
+    "Roster",
+    "Runs",
+    "Shifts",
+    "Usage",
+    "UsageForecast",
+    "Recurrence",
+    "Season",
+    "Task",
+    "Package",
+    "PackageTask",
+    "Strategy",
+    "HazardRatio",
+    "shutdown_spec",
+    "work_by_period",
+    "sil_band",
+    "architectural_sil",
+    # Diagrams, parts and tasks, which hold copies already.
+    "events_by_period",
+    "best_packages",
+    "total_cost_by_window",
+    "optimal_layered_visits",
+    "layered_cost_rate",
+    "run_shard",
+    # Results, documents and seeds.
+    "AnalysisRoute",
+    "AnalysisRoutes",
+    "RankedCutSet",
+    "SimulationChunk",
+    "value_plan",
+    "npv_schema",
+    "seed_entropy",
+    "warm_up",
+    # They read the model given, and keep nothing.
+    "model_parameters",
+    "covariate_count",
+}
+
+
+def public():
+    """Every public class and function by name, but results and warnings."""
+    for module in (repyability, repyability.schedule, repyability.value):
+        for name in module.__all__:
+            value = getattr(module, name)
+            if callable(value) and not (
+                inspect.isclass(value)
+                and issubclass(value, (_ResultMapping, Warning))
+            ):
+                yield name, value
+
+
+def test_everything_public_that_takes_models_has_copies_of_them():
+    without = {
+        name for name, value in public() if not vars(value).get("_owns_models")
+    }
+    assert without == TAKE_NO_MODEL
+
+
 # -- Every repairable diagram of the catalogue -----------------------------
 
 
@@ -691,6 +804,48 @@ def test_a_copy_is_the_same_until_the_model_changes():
     assert own(model) is second
 
 
+class Remembers(Mine):
+    """A user's own life, which keeps what it has worked out."""
+
+    def sf(self, x):
+        self.asked = getattr(self, "asked", 0) + 1
+        return super().sf(x)
+
+
+def test_a_life_that_remembers_is_one_life_at_two_nodes():
+    life = Remembers(0.01)
+    for _ in range(2):
+        rbd = NonRepairableRBD(PAIR, {"a": life, "b": life})
+        assert rbd.sf(10.0) == pytest.approx(1 - (1 - np.exp(-0.1)) ** 2)
+        a, b = rbd.reliabilities["a"], rbd.reliabilities["b"]
+        assert a is b and own(a) is a
+        life.sf(1.0)
+
+
+def test_what_counts_as_a_change():
+    life = Mine(1)
+    first = own(life)
+    life.limit = float("nan")
+    second = own(life)
+    assert second is not first
+    life.limit = float("nan")
+    assert own(life) is second
+    for rate in (
+        1.0,
+        True,
+        np.ones(1),
+        np.ones(1, dtype=int),
+        np.ones((1, 1)),
+    ):
+        before = own(life)
+        life.rate = rate
+        assert own(life) is not before
+    life.rate = np.array([np.nan])
+    before = own(life)
+    life.rate = np.array([np.nan])
+    assert own(life) is before
+
+
 def test_what_is_no_model_is_left_as_it_is():
     for value in (None, 3.0, "instant", surv.Weibull, Mine, np.zeros(2)):
         assert own(value) is value
@@ -747,6 +902,22 @@ def test_a_copy_goes_with_its_model():
     del model
     gc.collect()
     assert taken() is None and not keys & set(_KEPT)
+
+
+def test_nothing_is_said_as_python_ends():
+    script = (
+        "import surpyval as surv\n"
+        "from repyability import NonRepairableRBD\n"
+        "life = surv.Exponential.from_params([0.01])\n"
+        "surv.kept = life\n"
+        "rbd = NonRepairableRBD([('s', 'a'), ('a', 't')], {'a': life})\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0 and not done.stderr
 
 
 def test_threads_given_one_model_take_one_copy():
