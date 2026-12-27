@@ -9,6 +9,7 @@ import pytest
 import surpyval as surv
 
 from repyability import NodeState, RepairableRBD
+from repyability.utils.own_models import own
 
 EDGES = [("s", "a"), ("a", "t")]
 TIMES = np.cumsum(np.random.default_rng(0).weibull(1.5, 60) * 10)
@@ -45,7 +46,7 @@ def test_a_generalised_renewal_process_is_its_life_and_kijima_repair(kijima):
         EDGES, {"a": {"reliability": process, "repairability": repair}}
     )
     spec = given._init_args["components"]["a"]
-    assert spec["reliability"] is process.model
+    assert spec["reliability"] is own(process.model)
     assert spec["repair"] == {
         "model": f"kijima{len(kijima)}",
         "q": float(process.restoration),
@@ -135,7 +136,7 @@ def test_a_fitted_g1_ara_or_ari_unit_is_simulated_and_seeded():
     for fitter in (surv.GeneralizedOneRenewal, surv.ARA, surv.ARI):
         process = fitter.fit(times)
         spec = one(process)._init_args["components"]["a"]
-        assert spec["repair"] == {"model": "process", "process": process}
+        assert spec["repair"] == {"model": "process", "process": own(process)}
         runs = [failures_by(process, 300.0, n=300, seed=s) for s in (5, 5, 6)]
         # The same seed, the same run; another seed, another.
         assert runs[0] == runs[1] != runs[2]
