@@ -2735,9 +2735,10 @@ class RepairableRBD(RBD):
         waiting_demand: str = "full",
     ) -> SparesAllocation:
         """The stock of repairable spares at each base and the depot for
-        a fleet availability target at the least spend, or the best
-        within a budget: a point of
-        [`spares_front`][repyability.RepairableRBD.spares_front]. Or,
+        a fleet availability target at the least spend, or for a budget: a
+        point of
+        [`spares_front`][repyability.RepairableRBD.spares_front], and with
+        what a budget then leaves, the best steps it still pays for. Or,
         for a stock already held (``depot_stock`` and ``base_stock``),
         what it gives.
 
@@ -2751,9 +2752,13 @@ class RepairableRBD(RBD):
             The fleet availability to reach: the cheapest point of the
             front that does is returned.
         budget : float, optional
-            The most to spend. Alone, the front's last point within it
-            is returned; with a target, the target must be reached
-            within it.
+            The most to spend. The front's last point within it may leave
+            some: that is spent on the steps that gain the most of those it
+            pays for, until none gains anything. With one part that is the
+            best stock within the budget; with several it is not guaranteed
+            to be (see the
+            [guide](../guide/spares.md#bases-and-a-depot)). With a target
+            too, the target must be reached within it.
         depot_stock : dict, optional
             The depot's stock of each part, ``{part: spares}``, to be
             valued rather than chosen (a part left out: none; a module is
@@ -2791,7 +2796,7 @@ class RepairableRBD(RBD):
         Raises
         ------
         ValueError
-            On invalid input, if no point of the front within the budget
+            On invalid input, if no stock found within the budget
             reaches the target, or for a stock given with a target or a
             budget.
         NotImplementedError

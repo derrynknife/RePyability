@@ -164,6 +164,7 @@ Not yet single:
 | UC-235 | A shelf of spares with work found by inspection, done at a group's stop or by a crew that also tests: what waits for a spare, and what does not | **Built**: a component's `"spares"` with these, simulated |
 | UC-236 | One bin of spares for pumps drawn at several levels, and a sub-system's own tasks, tests and crews with a shelf | **Built**: `spares_stock(method="simulate", parts=)`, a component's `"spares"` at any level |
 | UC-237 | Sizing a shelf by simulation in seconds and not minutes | **Built**: numba's loop takes the shelves of plain components |
+| UC-238 | The most that a budget buys, when it falls between two points of the front | **Built**: `spares_allocation(budget=)` spends what is left |
 
 ## How a use case is added
 
@@ -8438,22 +8439,19 @@ coarsest grid's refusal.
 - **Learned / open questions.**
   - The step of several was first taken only once no one part's step was left,
     so that a base which was up had everything spent on it first. It is now
-    weighed from the start wherever a base is never up. At 400 budgets for 80
-    drawn fleets of two bases and two or three parts, 288 bought the best there
-    is before and 330 after; short on average by 0.0093 and 0.0026, at most by
-    0.26 and 0.09. 53 buy more, and one 0.04 less: each step is the best for its
-    money, which is no proof of the whole.
+    weighed from the start wherever a base is never up. Each step is the best
+    for its money, which is no proof of the whole (UC-238 has how far off).
   - A step of several is a long one. Taken at once it left nothing listed at the
     spends that it passed, where the front was up to 0.39 worse than before, so
     the steps of one part that cost less are listed on the way to it. The share
     of a front's points that are the best does not show this: the front must be
-    compared at every spend. On 1,907 drawn fleets of two or three bases,
-    at 49,582 spends, it is now better than steps of one part alone at 3,647, by
-    0.17 on average, and worse at 111, by 0.08 at most.
+    compared at every spend. On 1,328 drawn fleets of two or three bases,
+    at 34,528 spends, it is now better than steps of one part alone at 874, by
+    0.26 on average, and worse at 41, by 0.06 at most.
   - Weighing the two by what they gain per dollar was worse than running the
     steps of one part as far as the step of several costs, and comparing there
-    (317 of the 400 the best, and 0.21 short at most).
-  - Ten bases and ten parts, one base so short, take 12 s and not 5; five and
+    (317 of 400 budgets the best and not 330, 0.21 short at most and not 0.09).
+  - Ten bases and ten parts, one base so short, take 11 s and not 5; five and
     six, two so short, 6 s and not 1.7. With none it takes what it did.
   - One base alone that starts so, whose systems need every part, has the front
     by the logarithm (UC-234), which is sure.
@@ -8658,3 +8656,45 @@ coarsest grid's refusal.
   with no shelf take as long as before.
 - **Learned / open questions.** The rest is left to Python: crews, tests,
   inspections, groups, sub-systems' shelves and emergency orders.
+
+### UC-238: "I have 80,000 to spend. It tells me to buy nothing."
+
+- **Status.** Built.
+- **Who asks, and why.** UC-74's planner with a fixed sum. The front's points are
+  the best for their money, and may be far apart: a budget between two of them
+  bought the first and left the rest.
+- **What they know, and want back.** As in UC-74, and the sum. The best stock that
+  it pays for.
+- **How it is solved.** From the front's last point within the budget, by the
+  same steps over fewer stocks: each part's hull is drawn over the counts that
+  what is left pays for, and a step of several parts within it too, until none
+  gains anything. Where the front's best step was one of several parts past the
+  budget, the front goes on by single parts and what is left is spent from where
+  they part; the better of the two is given. A part with modules may also take one
+  module or unit more than it holds, as its kits come in steps of their own.
+- **Today** (by hand). Bases of 5 and 3 systems, METRIC, 0.146 and 2.161 of two
+  parts asked for by a system in a repair time, at 33 and 8 each, with 80.1 to
+  spend: the front has nothing to buy, and an availability near 0; ten of the
+  second part give 0.35.
+- **Checks.** `test_spares_budget.py`: that fleet; drawn ones against every
+  stock; one part, the best at every budget; every kind of part and objective,
+  where no one spare more that still fits gains anything; never over the budget
+  nor worse than the front. On drawn fleets of two bases of one to five systems,
+  by availability, before and after (best of all budgets; short on average; at
+  most):
+    - two parts at prices from 1 to 39, a base never up at the start (424
+      budgets): 250 and 392; 0.063 and 0.002; 0.71 and 0.15;
+    - the same, every base up at the start (376): 289 and 350; 0.0018 and 0.0004;
+      0.06 and 0.02;
+    - two or three parts at prices from 1 to 3, a base never up at the start
+      (400): 330 and 370; 0.0026 and 0.0009; 0.09 and 0.09.
+- **Learned / open questions.**
+  - The front's step of several was looked for within the budget, so that the
+    front's points depended on it. They do not now, and `spares_front` ends
+    before a step that costs more than is left.
+  - Ten bases and ten parts take 5 s, as before, and with one base never up 15 s
+    and not 9, as a step of several is looked for within what is left too.
+  - With several parts nothing is promised: which spares fill what is left best
+    is a knapsack.
+  - Where the budget cannot bring every base up, `"log-availability"` has nothing
+    to choose by (the product is 0), and brings up the bases that it can.
