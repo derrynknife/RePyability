@@ -56,6 +56,8 @@ from repyability.rbd._joint_stages import (
     Work,
 )
 from repyability.rbd._model_utils import (
+    MODEL_ERRORS,
+    NoSlope,
     before_nudge,
     has_density,
     never_fails,
@@ -576,11 +578,35 @@ def _told(found: _Found) -> Any:
 
 
 def _was(group: Group) -> Optional[Group]:
-    """The group before a slope moved a lever of it a little, or None."""
+    """The group before a slope moved a lever of it a little, or None. Raise
+    if that changed the shape of its life or repair and not their length
+    alone: the few stages of a time leave out what is as small as such a
+    change, so that the slope would be of what they happen to keep."""
     was = group._replace(
         life=before_nudge(group.life), repair=before_nudge(group.repair)
     )
-    return None if was == group else was
+    if was == group:
+        return None
+    for now, before in ((group.life, was.life), (group.repair, was.repair)):
+        if now is not before and not _as_shaped(now, before):
+            raise NoSlope(
+                "A group followed in stages has no slope in what shapes its "
+                "units' lives or repairs"
+            )
+    return was
+
+
+def _as_shaped(now, before) -> bool:
+    """Whether one time is only longer, or shorter, than the other."""
+    at = np.array([0.1, 0.5, 0.9])
+    try:
+        ratio = np.asarray(now.qf(at), float) / np.asarray(
+            before.qf(at), float
+        )
+    except MODEL_ERRORS:
+        return False
+    moved = np.abs(ratio - 1.0).max()
+    return bool(np.ptp(ratio) <= 1e-3 * moved + 1e-14)
 
 
 def _steady(chain: Staged) -> np.ndarray:

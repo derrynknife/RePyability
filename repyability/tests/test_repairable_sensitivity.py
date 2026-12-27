@@ -449,6 +449,14 @@ def test_the_q_of_a_minimally_repaired_unit_is_left_out_over_time():
 STEP = 1e-2
 
 
+#: What shapes the times of a group that is followed in a few stages, which
+#: leave out as small a change as a slope takes (it is refused, as nan).
+SHAPES_OF_STAGES = {
+    ("standby group of three, two needed, gamma", "a", "reliability.alpha"),
+    ("standby group of three, two needed, gamma", "a", "repairability.alpha"),
+}
+
+
 def _rebuilt_difference(rbd, lever, of: str) -> float:
     """The lever's derivative by the ``slope`` of the whole diagram rebuilt
     with it moved each way; NaN where a side is not worked out."""
@@ -504,6 +512,9 @@ def test_a_lever_of_one_component_against_the_diagram_rebuilt(kind, of):
                 continue
             rebuilt = _rebuilt_difference(rbd, lever, of)
             value = found[lever.key][lever.name]
+            if (kind, lever.key, lever.name) in SHAPES_OF_STAGES:
+                assert math.isnan(value), lever
+                continue
             if math.isnan(rebuilt) or math.isnan(value):
                 assert math.isnan(rebuilt) and math.isnan(value), lever
                 continue

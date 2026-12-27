@@ -1807,7 +1807,11 @@ the pair is up 0.9910.)
   2,400 states at the most: enough for three units of most lives and repairs,
   or four where the lives or the repairs are exponential. A larger group is
   refused, and so are units dead on arrival, lives of a fixed length and, over
-  time, repairs of one.
+  time, repairs of one. `parameter_sensitivity` has the slope in how long the
+  lives and repairs are, and in how the spares wait and are switched in; one in
+  what shapes a life or a repair (a Weibull's `beta`) is `nan`, with a warning,
+  as a few stages do not follow so small a change (`tornado` takes a larger
+  one).
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
   whatever their units' models, in Python.
 

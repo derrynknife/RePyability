@@ -391,3 +391,47 @@ def test_a_value_that_does_not_settle_warns(monkeypatch):
     with pytest.warns(RuntimeWarning, match="two levels in a row"):
         group(LIFE, MENDED, units=3, k=2).mean_unavailability()
     _standby_stages._long_run.cache_clear()
+
+
+def test_slopes_against_exponential_units():
+    # A Weibull life of shape 1, moved in its scale, is an exponential one:
+    # the slope is that of the exact chain.
+    options = dict(units=3, k=2, dormancy_factor=0.3)
+    rbd = group(W([1000.0, 1.0]), G([1.0, 0.05]), **options)
+    with pytest.warns(UserWarning, match="no slope"):
+        slopes = rbd.parameter_sensitivity()["a"]
+    exact = group(E([1e-3]), E([0.05]), **options).parameter_sensitivity()["a"]
+    rate, mended = "reliability.failure_rate", "repairability.failure_rate"
+    assert slopes["reliability.alpha"] == pytest.approx(
+        -exact[rate] / 1000.0**2, rel=1e-6
+    )
+    assert slopes["repairability.beta"] == pytest.approx(
+        exact[mended], rel=1e-6
+    )
+    assert slopes["standby.dormancy_factor"] == pytest.approx(
+        exact["standby.dormancy_factor"], rel=1e-6
+    )
+    # Stages leave out so small a change of a shape.
+    assert math.isnan(slopes["reliability.beta"])
+    assert math.isnan(slopes["repairability.alpha"])
+
+
+def test_slopes_of_units_that_wear_keep_the_unit_of_time():
+    # Twice the lives and the repairs are the same in twice the time.
+    rbd = group(LIFE, W([30.0, 1.5]), units=3, k=2)
+    with pytest.warns(UserWarning, match="no slope"):
+        slopes = rbd.parameter_sensitivity()["a"]
+    assert 1000.0 * slopes["reliability.alpha"] == pytest.approx(
+        -30.0 * slopes["repairability.alpha"], rel=1e-6
+    )
+    life = 1000.0 * np.exp([-0.05, 0.05])
+    down = [
+        group(
+            W([each, 2.5]), W([30.0, 1.5]), units=3, k=2
+        ).mean_unavailability()
+        for each in life
+    ]
+    apart = -rbd.mean_unavailability() * np.log(down[1] / down[0]) / 0.1
+    assert 1000.0 * slopes["reliability.alpha"] == pytest.approx(
+        apart, rel=2e-3
+    )
