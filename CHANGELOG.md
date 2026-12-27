@@ -14,8 +14,9 @@ release between minors that only adds (0.19.1).
 
 - A diagram, and everything else that takes models, holds a copy of each model
   it is given, so `diagram.reliabilities["pump"] is life` is no longer true,
-  and neither is it of the models in `diagram.spec()`. A model read back from a
-  diagram is the diagram's own: change the one you gave, not that one.
+  and neither is it of the models in `diagram.spec()` or a plan's `spec()`,
+  which no longer equals the spec the plan was read from. A model read back
+  from a diagram is the diagram's own: change the one you gave, not that one.
 
 ### Fixed
 
