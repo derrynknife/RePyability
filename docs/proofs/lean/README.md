@@ -115,7 +115,28 @@ Each time some parts are also taken to always work and folded out of the structu
 
 The run of 27 December 2026:
 
-@RUN@
+```
+7,182 of 7,200 diagrams compared, each by:
+   7,182  graph
+   4,076  path sets
+   7,182  graph, compiled
+   4,076  path sets, compiled
+with, among them:
+   3,537  a series group
+   1,913  a parallel group
+   1,149  a voting group
+   6,838  a core
+   2,169  a core of 100 steps or more
+   3,363  a part drawn in several places
+     391  an edge from input to output
+   4,743  more than 9 parts
+   2,191  more than 50 parts
+       4  a rule left that changes no answer
+The largest: 310 vertices, 306 different parts.
+The worst difference within 1e-12: 2.1e-15 (in nested 409).
+88 s (Lean 82 s, graph 157 s, path sets 15 s, graph, compiled 56 s, path sets, compiled 15 s, over all cores).
+Every answer agrees. 7,182 of 7,200 diagrams compared; 18 refused by RePyability as too meshed, as it is known to (REFUSED).
+```
 
 So 7,182 of the 7,200 were compared. RePyability refuses the other 18, of 152 to 305 vertices, as too meshed to work out exactly,
 and there is no answer to compare. The script names them (`REFUSED`), counts them, and fails if any other diagram is refused.
@@ -124,7 +145,25 @@ The proof takes one thing as given of the order in which the Python uses its rul
 is. The script makes sure of that, and that no bypass is left anywhere. In 4 of the diagrams the Python stopped with a voting group
 that it could still have made. This changes no answer, as the theorems hold for any rules used, but the core is larger than it need be.
 
-@FAULTS@
+**It notices faults.** We broke a copy of the Python in 24 ways, one at a time, and ran the short check (`--quick`) on each. It noticed
+all 24. In 22 of them some answer was a wrong number. In the two marked with a star none was: there it noticed an error that the engine
+raised, or a rule left to use.
+
+| Part of the engine | What was broken |
+| --- | --- |
+| Bypass | what the vertex feeds may need more than one; its predecessor need not feed the same; it may have several predecessors * |
+| Series | the earlier vertex may feed others; the later one may have other predecessors; a repeated part let in |
+| Parallel | what the group feeds may need several; the members may feed different things; they may differ in `k`; a repeated part let in |
+| Votes | a repeated part let in; a member may feed others; the members may differ in `k`; they may differ in predecessors |
+| The formula of a vote | the last member counted one too low |
+| The replay | the two branches swapped |
+| The steps from the graph | a count stops one short of `k`; a repeated part's value is forgotten |
+| The steps from the path sets | a repeated part counts as several; a failed part's sets are kept |
+| Which rule is next | vertices are not looked at again * |
+| Folding out | a vote needs as many as before; a series group needs one fewer; a step on a part that always works takes the wrong branch |
+
+Only the steps from the graph show the two faults in making them and the last of the three in folding out; only those from the path sets
+show the two faults in making those. So the check needs both.
 
 **What it cannot notice.** A fault in both programs alike, which is why the calculator goes about it in another way. A fault that needs
 a shape, a size or a chance that none of these diagrams has: a chance of exactly 0 or 1 (but in the parts folded out), a vertex that

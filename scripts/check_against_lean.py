@@ -388,7 +388,7 @@ def few_paths(d, found):
         found["wrong"].append(
             (len(d.pred), d.name, "the rules", f"left: {rule}")
         )
-    return few
+    return few and not matters
 
 
 def compare_one(d, exact, whole, numba, found):
@@ -416,7 +416,7 @@ def compare_one(d, exact, whole, numba, found):
             found["wrong"].append(
                 (len(d.pred), d.name, way, f"{type(error).__name__}: {error}")
             )
-            continue
+            return
         finally:
             spent = time.perf_counter() - start
             found["seconds"][way] = found["seconds"].get(way, 0.0) + spent
