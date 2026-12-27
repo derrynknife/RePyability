@@ -128,6 +128,7 @@ from ._model_utils import (
     distribution_name,
     from_age,
     is_mixture,
+    model_mean,
     never_fails,
 )
 from ._point_availability import (
@@ -3539,8 +3540,9 @@ def _with_dead(setup: _Setup, fail: np.ndarray, restart: _Restart):
 
 
 def _never_rows(setup: _Setup, per: int) -> _Rows:
-    """The long run's rows of a unit some of whose units never fail: it is
-    one of those, working at every test."""
+    """The long run's rows of a unit some of whose units never fail, or whose
+    mean life is infinite: it is one of those, or one whose life is, on
+    average, without end beside a test's interval, working at every test."""
     one, none = np.ones(per), np.zeros(per)
     coef = np.zeros((per, setup.restart.lags))
     failures = np.zeros((per, setup.steps + 1))
@@ -3604,22 +3606,30 @@ class TestedUnit:
         # The failures in each interval: the first unit's, from its first
         # test (those before it found or missed there), and a cycle's from
         # the test that finds a failure.
+        too_long = partial(
+            _too_long,
+            self.setup.node,
+            "its life lasts so long against its test interval that its "
+            f"replacements would be followed over more than "
+            f"{MAX_RENEWAL_TESTS} tests",
+            instead,
+        )
         if self.rate is not None:
             first_fail, fail = self._exponential_renewals(first)
         else:
+            # (At once for a unit sure to: twice the tests on, some units
+            # put in at the first are still working.)
+            far = np.array([2.0 * MAX_RENEWAL_TESTS * self.setup.interval])
+            left = self.setup.share * _values(self.setup.life.sf, far)[0]
+            if left > 2.0 * NEGLIGIBLE:
+                raise too_long()
             fail = self._regular().fail
             start = _walk(self.setup, None, alive=(float(first), 1.0))
             working = float(start.p[1]) if len(start.p) > 1 else 0.0
             failed = 1.0 - working - self.setup.never
             first_fail = np.concatenate([[failed], start.fail[1:]])
         if max(len(fail), len(first_fail)) + self.per > MAX_RENEWAL_TESTS:
-            raise _too_long(
-                self.setup.node,
-                "its life lasts so long against its test interval that its "
-                f"replacements would be followed over more than "
-                f"{MAX_RENEWAL_TESTS} tests",
-                instead,
-            )
+            raise too_long()
         first_fail = np.maximum(first_fail, 0.0)
         fail = np.maximum(fail, 0.0)
         fails = 1.0 - self.setup.never
@@ -3717,7 +3727,7 @@ class TestedUnit:
         if self._long_run is None:
             if self.rate is not None:
                 rows = self._settled_chain[0]
-            elif self.setup.never:
+            elif self.setup.never or math.isinf(model_mean(self.life)):
                 rows = _never_rows(self.setup, self.per)
             else:
                 rows = _cycle_rows(

@@ -431,6 +431,11 @@ EVENT_TREE_CALLS = {
             X, uncertain(tree), n_draws=3, seed=1
         )
     ),
+    "expected_consequence_uncertainty": (
+        lambda tree: tree.expected_consequence_uncertainty(
+            X, uncertain(tree), of=first_named(tree), n_draws=3, seed=1
+        )
+    ),
     **{
         name: (
             lambda name: lambda tree: getattr(tree, name)(
@@ -464,13 +469,18 @@ EVENT_TREE_CALLS = {
 
 
 #: The analyses that need the outcomes to have consequences.
-OF_CONSEQUENCES = ("expected_consequence", "exceedance_frequencies")
+OF_CONSEQUENCES = (
+    "expected_consequence",
+    "expected_consequence_uncertainty",
+    "exceedance_frequencies",
+)
 
 #: How each analysis of a kind in the catalogue is worked out, where that
 #: is not exactly.
 ROUTES = {
     "sequence_frequencies_uncertainty": routes.SIMULATED,
     "outcome_frequencies_uncertainty": routes.SIMULATED,
+    "expected_consequence_uncertainty": routes.SIMULATED,
     "parameter_sensitivity": routes.NUMERICAL,
 }
 

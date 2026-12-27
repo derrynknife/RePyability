@@ -61,6 +61,18 @@ from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
 
+def check_part(part, name: str) -> None:
+    """Refuse what is not a part, given as the argument ``name``: a model of
+    a life alone, most likely."""
+    from repyability.non_repairable import NonRepairable
+
+    if not isinstance(part, NonRepairable):
+        raise TypeError(
+            f"{name} must be a NonRepairable, got {type(part).__name__}: "
+            "NonRepairable(model) makes one of the model of a part's life."
+        )
+
+
 def _require_closed_form(part, what: str) -> None:
     part._require_costs()
     require_life(part, f"{what} needs")

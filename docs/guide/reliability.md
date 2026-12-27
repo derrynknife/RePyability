@@ -260,11 +260,11 @@ warning, does the restoration factor of a renewal process whose fit puts it
 at the end of its range (repairs that leave a unit as new).
 
 Given no `uncertainty`, every block that `"fit"` can draw is drawn so. A fit
-by maximum likelihood that it cannot (surpyval gives it no covariance, say)
-is left as it was fitted, which makes the band too narrow: a warning names
-it. A model given by its parameters, or fitted another way (`how="MSE"`,
-say), has no covariance to draw from and is left as it is, without a
-warning: give its uncertainty as distributions or a list of models.
+that it cannot (surpyval gives it no covariance, as it gives none to a fit
+made another way than by maximum likelihood, `how="MSE"`, say) is left as it
+was fitted, which makes the band too narrow: a warning names it. A model
+given by its parameters has no data behind it and is left as it is, without
+a warning: give its uncertainty as distributions or a list of models.
 
 The delta method of `uncertainty_importance` varies these fits'
 parameters in a `NonRepairableRBD`; in a `RepairableRBD` their

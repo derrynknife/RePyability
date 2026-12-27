@@ -17,6 +17,7 @@ from repyability import (
     NonRepairable,
     NonRepairableRBD,
     failure_finding,
+    failure_finding_window,
     on_condition,
     optimal_failure_finding_interval,
     optimal_on_condition_interval,
@@ -1082,3 +1083,30 @@ def test_a_standby_life_s_age_for_a_chance_is_found():
     after = np.nextafter(T, np.inf)
     assert scheduled_replacement(part, after).failure_probability > 0.1
     assert erlang(T) == pytest.approx(0.1, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "ask, name",
+    [
+        (run_to_failure, "part"),
+        (lambda part: scheduled_replacement(part, 10.0), "part"),
+        (lambda part: failure_finding(part, 10.0), "protective"),
+        (
+            lambda part: failure_finding_window(part, [10.0], 100.0),
+            "protective",
+        ),
+        (
+            lambda part: optimal_failure_finding_interval(
+                part, target_unavailability=0.01
+            ),
+            "protective",
+        ),
+    ],
+)
+def test_a_life_alone_is_no_part(ask, name):
+    life = surv.Weibull.from_params([100.0, 2.0])
+    ask(NonRepairable(life))
+    with pytest.raises(
+        TypeError, match=f"^{name} must be a NonRepairable, got Parametric"
+    ):
+        ask(life)
