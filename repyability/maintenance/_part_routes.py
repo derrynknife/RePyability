@@ -236,7 +236,7 @@ def unit_routes(unit: "Repairable") -> r.AnalysisRoutes:
     endless = (
         "where the intensity falls so that the failure may never come: its "
         "expected time is infinite, so ask for an overhaul policy instead."
-        if known and nth == r.NUMERICAL
+        if nth != r.EXACT
         else ""
     )
     limit = r.checked(

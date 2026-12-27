@@ -82,6 +82,7 @@ from .uncertainty import (
     split_group_levers,
     varied_ccf_parameters,
     varied_parameters,
+    warn_left_out,
 )
 
 #: A component's models that can be uncertain, by the names of
@@ -302,6 +303,15 @@ def fitted(rbd) -> Dict[Hashable, Dict[str, str]]:
     }
 
 
+def by_default(rbd) -> Dict[Hashable, Dict[str, str]]:
+    """``fitted``'s, as an analysis given no uncertainty takes it: with a
+    warning of each fit it leaves out (``uncertainty.warn_left_out``)."""
+    for node in rbd.components:
+        for role, model in _models(rbd, node, fit=True).items():
+            warn_left_out(model, f"The {role} of node {node!r}")
+    return fitted(rbd)
+
+
 def nested_fits(rbd) -> list:
     """The nested RBDs (by node) holding a fitted model the default
     uncertainty would draw if they were this diagram's own components:
@@ -402,7 +412,7 @@ def sources(
     given = uncertainty is not None
     if uncertainty is None:
         require_fitted(rbd)
-        uncertainty = fitted(rbd)
+        uncertainty = by_default(rbd)
     if not uncertainty:
         raise ValueError(
             "Give the uncertain nodes: uncertainty={node: 'fit'}, for "

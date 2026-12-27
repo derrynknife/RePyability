@@ -18,6 +18,28 @@ release between minors that only adds (0.19.1).
   joint frailty model, and says what to do instead, given from your own line.
   surpyval 0.36 warns of such a fit's covariance, and its warning pointed at a
   line inside RePyability and named no component. No result changes.
+- **With surpyval 0.36, a band could leave a fitted part out without a word.**
+  Fitted with a share that never fails (`lfp=True`) or is dead on arrival
+  (`zi=True`) where the data show none, a life now has that share at exactly 1
+  or 0, the end of its range. RePyability took such a part for one with no
+  uncertainty, so by default a band was the other parts' alone: two parts in
+  series, of 40 failures each, had a 90% band on the reliability at 60 h of
+  0.42 to 0.56, for 0.40 to 0.59. The share is now held at its end, where
+  surpyval gives it no spread, and the rest of the fit is drawn, with a warning
+  that says what the band leaves out. `"fit"` asked for by name, which
+  refused such a part, draws it too. (With surpyval 0.35, whose fits stop a
+  hair short of the end, the same band ended in an error.)
+- The same, with every version of surpyval, of a renewal process whose
+  restoration factor is fitted at the end of its range, as where repairs leave
+  the unit as new: it was left out, and refused by name.
+- Any other fit by maximum likelihood that the default uncertainty cannot
+  draw, as one that surpyval gives no covariance, is now named in a warning:
+  the band is too narrow without it.
+- `Repairable`'s expected times to failures, and its failure limits, for units
+  that can stop failing for good (an `ARI` process whose intensity falls) are
+  refused with surpyval 0.36's reason and with what to ask instead, where the
+  message only said that the model "may be degenerate". Such a time is
+  infinite; with surpyval 0.35 it was given as a number near 1e18.
 - With limited `repair_crews`, a hidden failure (`"inspection"`) that no test
   was left to find took a repair crew and never gave it back, so with one crew
   nothing else in the diagram was repaired from then on. It happened after the

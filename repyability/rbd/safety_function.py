@@ -2364,6 +2364,7 @@ class SafetyFunction:
             fits: Dict[int, List[Hashable]] = {}
             for name, channel in self.channels.items():
                 life = channel.dangerous_undetected
+                _uncertainty.warn_left_out(life, f"Channel {name!r}")
                 if not is_number(life) and _uncertainty.is_fit(life):
                     fits.setdefault(id(life), []).append(name)
             if not fits:

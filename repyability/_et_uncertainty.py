@@ -221,9 +221,11 @@ def _inputs(tree: FaultTree, uncertainty) -> _Inputs:
 def _by_default(tree: FaultTree) -> Dict[Hashable, Any]:
     """What is drawn of a fault ``tree`` when nothing is given: what it
     carries, and every other event whose model is a fit, from its fit."""
-    fits: Dict[Hashable, Any] = dict(fitted_together(tree._event_models()))
+    fits: Dict[Hashable, Any] = dict(
+        fitted_together(tree._event_models(), kind="event")
+    )
     if tree.is_repairable:
-        fits.update(_repairable_uncertainty.fitted(tree._repaired))
+        fits.update(_repairable_uncertainty.by_default(tree._repaired))
     return with_fits(tree.uncertainty, fits, tree.events)
 
 
