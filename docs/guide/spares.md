@@ -453,7 +453,7 @@ front[-1].availability               # -> 0.7217
   is the product of the bases' availabilities, each as often as it has systems: the most at each spend. No
   base is left down for another's sake, and the *fleet's* availability is then
   often short of what another stock gives, by 0.05 on average in 1,119 points
-  on drawn pairs of bases: take `"availability"` for that, which was 0.001
+  on drawn pairs of bases: take `"availability"` for that, which was 0.002
   short on average, and at worst 0.13. Nothing here is sure of the best
   availability of several bases together.
 
@@ -622,13 +622,16 @@ owed.spend                           # -> 278000.0
   point.
 - **A base that is never up**, as it waits for two parts in every place it
   has, gains nothing from the spares of one of them. While a base is so, a
-  step of several parts at once is weighed beside the steps of one: the one
-  that gains the most per dollar of those along the best way to bring such a
-  base up. (In 60 drawn fleets of one to three bases and two parts, 349 of 373
-  points were the best stock at their spend.) With one base alone that starts
-  so, whose systems need every part, every point is the best, as by
-  `"log-availability"`. The step takes time: 9.5 s for five bases and six
-  parts, two of the bases so.
+  step of several parts at once is looked for: the one that gains the most per
+  dollar of those along the best way to bring such a base up. It is taken unless
+  the steps of one part, which are listed as far as they cost less, gain more
+  for the same money. With
+  one base alone that starts so, whose systems need every part, every point is
+  the best, as by `"log-availability"`. With several that is not promised: at
+  400 budgets for 80 drawn fleets of two bases, one or both so, and two or three
+  parts, 330 bought the best there is, and the others fell short by 0.015 on
+  average and 0.09 at most. It takes time: 12 s for ten bases and ten parts, one
+  base so, and 6 s with none.
 - A part given by its `"demand_rate"` that is no component of the
   diagram is needed by every system. A part's `"nodes"` say where it
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.
