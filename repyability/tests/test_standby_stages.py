@@ -453,3 +453,20 @@ def test_the_counts_go_on_from_one_stretch_of_time_to_the_next():
         assert np.diff(counts)[0] == pytest.approx(
             0.02 * rate.mean(), rel=5e-3
         )
+
+
+def test_no_value_goes_by_what_was_asked_before():
+    # A stretch of time far before the others is worked out as it is asked
+    # for, and changes nothing that is asked for afterwards.
+    rbd = group(
+        W([1000.0, 2.5]),
+        W([300.0, 1.5]),
+        units=2,
+        dormancy_factor=0.5,
+        switching_probability=0.9,
+    )
+    _standby_stages._over_time.cache_clear()
+    times = [5.0, 50.0]
+    first = rbd.expected_failures(times)
+    assert rbd.point_unavailability(1e-3) >= 0.0
+    assert np.array_equal(rbd.expected_failures(times), first)

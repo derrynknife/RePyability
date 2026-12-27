@@ -956,10 +956,10 @@ class StagedCurve:
         return Atoms.none()
 
     def knots(self, start: float, stop: float) -> np.ndarray:
-        """The edges of its pieces."""
-        found = [
-            s.found.value.edges for s in self.spans if s.found is not None
-        ]
+        """The edges of its pieces: of the spans there were at once, as
+        nothing may go by what else was asked for."""
+        spans = self.spans[: self.kept]
+        found = [s.found.value.edges for s in spans if s.found is not None]
         edges = np.unique(np.concatenate(found))
         return edges[(edges >= start) & (edges <= stop)]
 
