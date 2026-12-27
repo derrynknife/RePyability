@@ -144,7 +144,9 @@ def test_a_group_of_members_that_are_not_exponential_is_refused():
     )
     with pytest.raises(NotImplementedError, match="common-cause group") as e:
         rbd.first_failure_sf(10.0)
-    assert "first_failure_bounds" in str(e.value)
+    # (Its bounds are refused too, and so not named; what is simulated is.)
+    assert "first_failure_bounds" not in str(e.value)
+    assert "Shocks" in str(e.value)
     assert rbd.analysis_routes()["first_failure_sf"].route == "refused"
 
 
