@@ -42,11 +42,33 @@ release between minors that only adds (0.19.1).
   rounding tells it from then, on a plan or off one, in both loops and in
   every version so far. It takes a very small shape for that: of 0.05 (scale
   50 h, tested as above), 0.80 h down of 14 where the exact value is 0.99 h.
-- **A simulation that never ended** (since 0.21): a unit repaired imperfectly
-  and replaced at an age counted on the calendar, on a duty plan that stands
-  still for a time (nights, weekends). A unit put in while the plan stood
-  still had its age counted from when it stopped, and so was replaced too
-  soon, or again and again at one instant.
+- **The age of a unit repaired imperfectly, counted on the calendar on a duty
+  plan that changes** (since 0.21), was worked back from its operating time,
+  which cannot say when in a stretch at no duty the unit was put in. It was
+  replaced too soon, or again and again at one instant, and the simulation
+  never ended. It is now its time in service since it was renewed, as off a
+  plan, for age replacement, a calendar policy and a renewal in a shutdown.
+  Replaced every 100 h of the calendar on 60 days of 8 h run and 16 h stood, a
+  unit had 14 replacements by 1,399 h, and now has the 13 that fall due.
+- **A unit repaired imperfectly and replaced at a shutdown once
+  `"older_than"` an age** had that age started again by each repair, on a plan
+  or off one (since 0.17), and so was hardly ever replaced: one failing every
+  2 h on average, repaired as bad as old, with a shutdown every 7 h that
+  replaces it from 10 h old, had 0.02 replacements by 28 h in place of 2. Its
+  age is its time in service since it was put in as new.
+- **The share of a life dead on arrival (`f0`) was left out of the simulation
+  of a component that is also called on at set times or on a demand plan**
+  (since 0.21): it was as the same component without it. A Weibull life of
+  100 h and shape 2, 4 in 10 dead on arrival, failing 1 time in 5 at a demand
+  every 30 h to 180 h, with repairs of 5 h on average, was down 6.2% of 200 h
+  in place of 11.6%.
+- In a simulation, a unit put in at a demand at a set time does not meet it,
+  whichever side of the demand rounding puts it: failing at every demand it
+  met, every 0.7 h, and back from a repair of 0.7 h as the next came, a unit
+  failed 105 times in 140 h in place of 100.
+- A component that is always dead on arrival and repaired at once is refused
+  on a duty plan that changes over time too, as it is off one: its simulation
+  ran until there was no memory left.
 - Seeded results on a duty plan that changes over time move for units dead on
   arrival: tested ones as above, and others by a rounding of the time of their
   failures (some 1e-14 of an hour in 300 h).
