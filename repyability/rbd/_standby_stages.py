@@ -964,18 +964,34 @@ class StagedCurve:
         return edges[(edges >= start) & (edges <= stop)]
 
 
+#: The curves that have settled, by the group and what it was before a slope:
+#: each is its group's for any horizon past where it did.
+_AT_REST: Dict[Tuple[Group, Optional[Group]], StagedCurve] = {}
+_KEPT = 32
+#: How far apart the horizons are that curves are worked out to.
+_APART = 8.0
+
+
 def over_time(group: Group, horizon: float) -> StagedCurve:
     """Its curve from new, up to the ``horizon`` at least."""
     # (The same for horizons near each other.)
     typical = begun(group.life)[0].typical
     if typical == math.inf:
         typical = 1.0
-    reach = typical * 2.0 ** math.ceil(math.log2(max(horizon / typical, 1e-6)))
-    curve = _over_time(group, _was(group), reach)
+    times = max(horizon / typical, 1e-6)
+    reach = typical * _APART ** math.ceil(math.log(times, _APART) - 1e-9)
+    was = _was(group)
+    curve = _AT_REST.get((group, was))
+    if curve is None or reach < curve.settle:
+        curve = _over_time(group, was, reach)
+        if curve.settle < math.inf:
+            if len(_AT_REST) >= _KEPT:
+                _AT_REST.clear()
+            _AT_REST[group, was] = curve
     return _told(_Found(curve, 0, curve.apart))
 
 
-@functools.lru_cache(maxsize=32)
+@functools.lru_cache(maxsize=_KEPT)
 def _over_time(
     group: Group, was: Optional[Group], horizon: float
 ) -> StagedCurve:

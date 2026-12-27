@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 from scipy.linalg import expm
+from scipy.stats import uniform
 
 from repyability import CCFGroup, RepairableRBD, Shocks
 from repyability.rbd import _standby_stages
@@ -466,6 +467,7 @@ def test_no_value_goes_by_what_was_asked_before():
         switching_probability=0.9,
     )
     _standby_stages._over_time.cache_clear()
+    _standby_stages._AT_REST.clear()
     times = [5.0, 50.0]
     first = rbd.expected_failures(times)
     assert rbd.point_unavailability(1e-3) >= 0.0
@@ -504,3 +506,57 @@ def test_what_simulates_by_default_still_does(case, monkeypatch):
         assert alone.analysis_routes()[route].route == "simulated"
     with pytest.raises(AssertionError, match="followed in stages"):
         alone.maintenance_effect(2000.0, method="exact")
+
+
+def test_a_curve_that_has_settled_is_its_group_s_for_ever():
+    # To the last digit the one that is worked out for a later horizon.
+    group_ = _standby_stages.Group(2, 1, 0.3, 0.9, 1, None, LIFE, MENDED)
+    short = _standby_stages.over_time(group_, 30_000.0)
+    assert short.settle < 30_000.0
+    assert _standby_stages.over_time(group_, 1e6) is short
+    long = _standby_stages.StagedCurve(group_, 1e6)
+    x = np.array([5.0, 300.0, 5000.0, 1e5, 9e5])
+    assert np.array_equal(long._at(x), short._at(x))
+
+
+def test_a_range_over_time_is_refused_at_once(monkeypatch):
+    # It would follow the group afresh for each of many draws; not where
+    # another component's models are drawn, which leave its curve as it is.
+    trio = {"reliability": LIFE, "repairability": MENDED}
+    trio["standby"] = {"units": 2, "dormancy_factor": 0.3}
+    trio["standby"]["switching_probability"] = 0.9
+    valve = {"reliability": W([3000.0, 1.5]), "repairability": E([0.1])}
+    rbd = RepairableRBD(
+        [("s", "g"), ("g", "v"), ("v", "t")], {"g": trio, "v": valve}
+    )
+
+    def of(node):
+        return {node: {"reliability": {"alpha": uniform(900.0, 200.0)}}}
+
+    options = dict(n_draws=3, seed=1)
+    found = rbd.point_availability_uncertainty(500.0, of("v"), **options)
+    assert found.samples.shape == (3,)
+    assert rbd.mean_availability_uncertainty(of("g"), **options).nominal > 0.9
+
+    def never(*_):
+        raise AssertionError("followed in stages")
+
+    monkeypatch.setattr(_standby_stages, "over_time", never)
+    for refused in (
+        lambda: rbd.point_availability_uncertainty(500.0, of("g"), **options),
+        lambda: rbd.mission_availability_uncertainty(
+            500.0, of("g"), **options
+        ),
+        lambda: rbd.expected_npv_uncertainty(
+            500.0, of("g"), discount_rate=0.01, **options
+        ),
+        lambda: rbd.uncertainty_importance(
+            500.0,
+            of("g"),
+            of="point_availability",
+            method="sobol",
+            **options,
+        ),
+    ):
+        with pytest.raises(NotImplementedError, match="afresh for each draw"):
+            refused()

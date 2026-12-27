@@ -453,7 +453,6 @@ STEP = 1e-2
 #: leave out as small a change as a slope takes (it is refused, as nan).
 SHAPES_OF_STAGES = {
     ("standby group of three, two needed, gamma", "a", "reliability.alpha"),
-    ("standby group of three, two needed, gamma", "a", "repairability.alpha"),
 }
 
 

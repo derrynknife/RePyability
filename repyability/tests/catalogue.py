@@ -2016,7 +2016,7 @@ def repairable_kinds():
             "standby group of three, two needed, gamma": system(
                 {
                     "reliability": surv.Gamma.from_params([2.0, 0.004]),
-                    "repairability": surv.Gamma.from_params([2.0, 0.2]),
+                    "repairability": surv.Exponential.from_params([0.1]),
                     "standby": {
                         "units": 3,
                         "k": 2,

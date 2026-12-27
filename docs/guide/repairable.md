@@ -1812,7 +1812,9 @@ the pair is up 0.9910.)
   `maintenance_effect`) still simulates these groups: ask for the worked-out
   value by its own method (`mission_availability`, `expected_events`,
   `expected_cost`), or give `delivery` or `maintenance_effect`
-  `method="exact"`. The chain has
+  `method="exact"`. A range over time from how uncertain such a group's own
+  models are (`mission_availability_uncertainty`) is refused, as it would
+  follow the group again for every draw. The chain has
   2,400 states at the most: enough for three units of most lives and repairs,
   or four where the lives or the repairs are exponential. A larger group is
   refused, and so are units dead on arrival, lives of a fixed length and, over

@@ -53,6 +53,9 @@ from repyability.rbd._runs import (  # noqa: E402,F401
 )
 from repyability.rbd.routes import AnalysisRoute
 
+#: What is asked over time of the ranges' quantities.
+_OVER_TIME = ("point_availability", "mission_availability", "expected_npv")
+
 
 def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     """See ``RepairableRBD.analysis_routes``."""
@@ -1056,6 +1059,13 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "The components' models drawn from their uncertainty, "
                 f"and each draw's diagram's {method} worked out as its "
                 f"own ({own.route})." + ranged,
+                may_refuse=(
+                    "a group of units that is followed in stages is refused, "
+                    "if its own models are drawn: "
+                    + _repairable_uncertainty._AFRESH
+                    if slow and method in _OVER_TIME
+                    else ""
+                ),
             )
         )
     sensitivity = out["parameter_sensitivity"]
