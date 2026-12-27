@@ -155,6 +155,7 @@ from repyability.utils.checks import (
 )
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import numpy_seed
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -312,6 +313,7 @@ class _TooLarge(NotImplementedError):
         self.limit = limit
 
 
+@owns_models
 @refuse_removed_names
 class Network:
     """A network whose links, and optionally nodes, fail, and the

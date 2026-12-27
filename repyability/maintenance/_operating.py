@@ -48,6 +48,7 @@ import numpy as np
 from repyability.rbd._model_utils import MODEL_ERRORS
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import outside_level
 
 #: Grid cells per interquartile range of the shortest life (the first
@@ -710,6 +711,7 @@ class _Valuer:
         )
 
 
+@owns_models
 def operating_schedule_value(
     model,
     times: Sequence[float],
@@ -829,6 +831,7 @@ def operating_schedule_value(
     return valuer.value(starts, Z, rates)
 
 
+@owns_models
 def best_switch_time(
     model,
     covariates,

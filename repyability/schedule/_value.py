@@ -51,6 +51,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from repyability.utils.checks import is_number
+from repyability.utils.own_models import owns_models
 from repyability.utils.roots import last_within
 
 from . import _discount
@@ -792,6 +793,7 @@ def _servicing(
     )
 
 
+@owns_models
 def task_value(
     task,
     does,

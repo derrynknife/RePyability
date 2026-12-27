@@ -1354,11 +1354,11 @@ def test_nan_in_an_irrelevant_node_still_falls_back(monkeypatch):
     # b lies on no minimal path (a -> t bypasses it), so its lifetime never
     # reaches the system's max-min, but the event loop still queues its NaN
     # time: the batch must still hand over to it.
-    bad = W([500, 2.0])
     rbd = NonRepairableRBD(
         [("s", "a"), ("a", "t"), ("a", "b"), ("b", "t")],
-        {"a": W([400, 2.0]), "b": bad},
+        {"a": W([400, 2.0]), "b": W([500, 2.0])},
     )
+    bad = rbd.reliabilities["b"]
     assert rbd.structure_check["irrelevant_nodes"] == {"b"}
     real = _sampling.inverse_sampler
     monkeypatch.setattr(

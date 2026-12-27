@@ -29,6 +29,8 @@ from typing import Any, Optional
 import numpy as np
 from numpy.typing import ArrayLike
 
+from repyability.utils.own_models import owns_models
+
 from . import routes
 from ._life_routes import LifeRoutes
 from ._sampling import RowSampler
@@ -148,6 +150,7 @@ def covariate_count(model: Any) -> Optional[int]:
 _fitted_width = covariate_count
 
 
+@owns_models
 class RegressionNode(LifeRoutes):
     """An RBD node backed by a fitted surpyval regression model.
 

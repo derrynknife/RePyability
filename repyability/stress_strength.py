@@ -56,6 +56,7 @@ from repyability.rbd._model_utils import (
 from repyability.rbd.results import StressStrengthCurve, StressStrengthResult
 from repyability.rbd.uncertainty import draw_models, gathered
 from repyability.utils import checks
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import numpy_seed
 
 #: The methods ``stress_strength`` takes.
@@ -270,6 +271,7 @@ def _simulate(
     return p, math.sqrt(p * (1.0 - p) / mc_samples)
 
 
+@owns_models
 def stress_strength(
     strength: Any,
     stress: Any,
@@ -458,6 +460,7 @@ def _bounds(
     }
 
 
+@owns_models
 def stress_strength_over_time(
     strength_at: Callable[[float], Any],
     stress: Any,

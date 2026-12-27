@@ -38,6 +38,7 @@ from typing import Any
 import numpy as np
 
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._dependent_lifetimes import node_density
@@ -97,6 +98,7 @@ def _identical_exponential_stage_rates(models, load, k, baselines, phi_table):
     return np.asarray(rates, dtype=float)
 
 
+@owns_models
 @refuse_removed_names
 class LoadSharingModel(LifeRoutes):
     """A load-sharing arrangement of coupled AFT units as one RBD node.

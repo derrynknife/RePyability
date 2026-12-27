@@ -22,6 +22,7 @@ from repyability import NodeState, RepairableRBD
 from repyability.maintenance import Upgrade
 from repyability.rbd import routes
 from repyability.rbd.serialisation import rbd_from_dict, rbd_to_dict
+from repyability.utils.own_models import own
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -1120,7 +1121,7 @@ def test_the_option_is_saved_and_a_plan_writes_it():
     task = Upgrade(at=400.0, life=NEW, replace_in_service=False)
     assert task.spec() == {
         "at": 400.0,
-        "reliability": NEW,
+        "reliability": own(NEW),
         "replace_in_service": False,
     }
     assert "replace_in_service" not in Upgrade(at=1.0, life=NEW).spec()

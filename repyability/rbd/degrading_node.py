@@ -7,6 +7,7 @@ import numpy as np
 from scipy.stats import poisson
 
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 
 from . import routes
 from ._dependent_lifetimes import InTurnSurvival
@@ -21,6 +22,7 @@ from .standby_node import (
 )
 
 
+@owns_models
 @refuse_removed_names
 class DegradingNode(StandbyModel):
     """A component that degrades through stages before it fails.

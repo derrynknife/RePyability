@@ -49,6 +49,7 @@ from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes, Refused
 from repyability.utils.checks import is_number, is_whole, one_of, real_array
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
+from repyability.utils.own_models import owns_models
 
 if TYPE_CHECKING:  # pragma: no cover
     from repyability.rbd.results import (
@@ -90,6 +91,7 @@ class _Gate:
 Path = Tuple[Optional[str], ...]
 
 
+@owns_models
 @refuse_removed_names
 class EventTree:
     """An event tree: an initiating event's frequency through the success

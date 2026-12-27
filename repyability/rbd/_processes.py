@@ -37,6 +37,8 @@ refused there.
 from functools import lru_cache
 from typing import Any, Optional, Tuple
 
+from repyability.utils.own_models import owns_models
+
 #: Kijima's model, by surpyval's ``kijima_type``.
 _KIJIMA = {"i": "kijima1", "ii": "kijima2"}
 
@@ -122,6 +124,7 @@ def first_life(model):
     return baseline
 
 
+@owns_models
 def process_spec(model: Any) -> dict:
     """The component a surpyval repairable-unit model is.
 

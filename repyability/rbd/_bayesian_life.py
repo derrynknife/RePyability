@@ -35,6 +35,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike
 
+from repyability.utils.own_models import owns_models, taken
 from repyability.utils.wrappers import conditional_survival
 
 from ._from_zero import from_zero, mean_from_zero
@@ -68,6 +69,7 @@ def as_life(model: Any) -> Any:
     refuse_two_clocks(model)
     if not is_bayesian_fit(model):
         return from_zero(model)
+    model = taken(model)
     life = _PREDICTIVES.get(id(model))
     if life is None or life.fit is not model:
         life = PosteriorPredictive(model)
@@ -75,6 +77,7 @@ def as_life(model: Any) -> Any:
     return life
 
 
+@owns_models
 class PosteriorPredictive(LifeRoutes):
     """A surpyval Bayesian fit's posterior predictive, as a life.
 

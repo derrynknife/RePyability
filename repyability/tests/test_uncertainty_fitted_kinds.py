@@ -913,8 +913,8 @@ def test_a_draw_surpyval_still_refuses_is_drawn_again_and_counted():
     # counted, and past 2% of the draws "fit" refuses. Here surpyval is
     # made to refuse a coefficient past its estimate plus 3 or 1 standard
     # errors (0.1% and 16% of the draws).
-    model = regression()
-    node = RegressionNode(model, covariates=[0.0])
+    node = RegressionNode(regression(), covariates=[0.0])
+    model = node.model
     centre = float(model.params[2])
     sd = float(np.sqrt(model.covariance()[2, 2]))
     original = model.with_params

@@ -24,6 +24,8 @@ from typing import Any, Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
+from repyability.utils.own_models import owns_models
+
 from ._life_routes import LifeRoutes
 from ._sampling import RowSampler
 
@@ -69,6 +71,7 @@ def as_node(model):
     return model
 
 
+@owns_models
 class JointNode(LifeRoutes):
     """One unit of a fitted joint model, given its readings, as a node.
 

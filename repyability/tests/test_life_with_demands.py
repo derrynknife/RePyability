@@ -29,6 +29,7 @@ from repyability.tests.catalogue import EDGES, E, W
 from repyability.tests.test_analysis_routes import REPAIRABLE_CALLS
 from repyability.tests.test_demand_rate import _BY_PARAMETERS
 from repyability.tests.test_simulation_engines import identical
+from repyability.utils.own_models import own
 
 FIXED = surv.FixedEventProbability.from_params
 ONE = [("s", "a"), ("a", "t")]
@@ -250,7 +251,7 @@ def test_a_probability_of_0_leaves_the_life():
     alone = RepairableRBD(
         ONE, {"a": {"reliability": life, "repairability": E([0.5])}}
     )
-    assert with_none.components["a"].reliability is life
+    assert with_none.components["a"].reliability is own(life)
     assert with_none.mean_availability() == alone.mean_availability()
 
 
