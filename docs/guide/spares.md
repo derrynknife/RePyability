@@ -456,6 +456,21 @@ as_before.availability               # -> 0.9196
 as_before.base_availability["south"]  # -> 0.8633
 ```
 
+A base may work its systems harder than the others too. A part's
+`"demand_factor"` multiplies its demand, for every base or by base, and a
+`"demand_rate"` may be given by base. With the south flying twice as much:
+
+```python
+harder = {name: {**part, "demand_factor": {"north": 1.0, "south": 2.0}}
+          for name, part in parts.items()}
+as_before = system.spares_allocation(
+    bases, harder, depot_stock=held.depot_stock, base_stock=held.base_stock)
+as_before.base_availability["south"]  # -> 0.7845
+more = system.spares_allocation(bases, harder, target_availability=0.95)
+more.spend                           # -> 332000.0
+more.base_stock["south"]             # {'pump': 2, 'valve': 1, 'controller': 2}
+```
+
 ### Redundant parts
 
 On a diagram that is not a series system a missing part need not ground
@@ -508,6 +523,15 @@ owed.spend                           # -> 278000.0
   reached, which is not a proof for the whole stock; and the split of
   every part between the depot and the bases is chosen again at each
   point.
+- **A base that is never up**, as it waits for two parts in every place it
+  has, gains nothing from the spares of one of them. Where no one part's
+  spares raise the availability, the front takes a step of several parts at
+  once: the one that gains the most per dollar of those along the best way to
+  bring such a base up. (Of 109 points on 40 drawn fronts of two parts that
+  start so, 103 were the best stock at their spend, all of those with one
+  base among them; the furthest off was 0.093 short.) While a base is up and
+  another never is, the steps go to the first until there is nothing left to
+  gain there.
 - A part given by its `"demand_rate"` that is no component of the
   diagram is needed by every system. A part's `"nodes"` say where it
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.

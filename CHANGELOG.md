@@ -12,6 +12,15 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- **Bases that work their systems harder.** In `spares_front` and
+  `spares_allocation`, a part's `"demand_rate"` may be given by base, and its
+  `"demand_factor"` (one number or by base) multiplies the demand that the
+  diagram's lives give. With the south base of the guide's fleet flying twice
+  as much, the stock for 95% costs 332,000 and not 246,000.
+- **The first spares for a base that is never up.** Where a base waits for two
+  parts in every system it has, no one part's spares bring one back, and the
+  front by availability ended with an error. It now takes a step of several
+  parts at once.
 - **The method for a diagram's reliability is proven, by machine.**
   [docs/proofs/lean](https://github.com/derrynknife/RePyability/blob/main/docs/proofs/lean/README.md)
   proves in Lean that how RePyability reduces and works out a diagram gives,
@@ -31,6 +40,12 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- `spares_front(objective="availability")` could split a part's spares badly
+  between bases where one is never up until it has several, as its first ones
+  gain it nothing. With one part, whose every point is promised to be the best
+  at its spend, a point of a drawn front gave 0.8106 where 0.8257 was to be had
+  for the same money; 8 points of 665 were short, by up to 0.015. Every split
+  is now weighed there. Other fronts are as they were.
 - **Large diagrams refused as too meshed that are not.** The vertices of what
   the reduction leaves are decided in the cheapest of a few orders, and none of
   them kept to one branch before starting the next. A fourth now does, back

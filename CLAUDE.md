@@ -1374,12 +1374,17 @@ and tested against).
   backorders in places drawn evenly, and `_given_holes` the diagram's
   chance of working given each number, from the diagram at the chances
   `k / z`, exact to its condition number times the rounding, so up to
-  `MOST_TOGETHER` places), and its repair fraction, repair time
+  `MOST_TOGETHER` places), and its demand (UC-230), repair fraction, repair time
   and ship time may be its own (UC-76). The front by availability
   (`_Fleet.losses`) uses the same hull on a loss that depends on the
   other parts' stocks, so every hull is drawn again from the count
   reached after each step; it is exact for one part and a heuristic for
-  several.
+  several. Each hull rests on the best split of each count
+  between the bases (`_spread`), found a spare at a time only where each
+  removes less than the one before: a base that is never up gains nothing
+  from its first. Where no one part's spares gain anything, `_several`
+  takes a step of several at once (UC-231), along the sum of the
+  logarithms of the parts' own availabilities (`_Fleet.logs`).
   `test_spares_echelons.py` checks it against the model written out term
   by term, a search of every stock vector, every placing of a base's
   holes counted, `spares_stock` for one site, and a simulation of the

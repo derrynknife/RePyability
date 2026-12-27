@@ -124,17 +124,26 @@ def lent(loads: Sequence[float], stocks: Sequence[int]) -> np.ndarray:
                     out[other] += sent * chance
         return np.array(out)
 
-    def later(x: np.ndarray) -> np.ndarray:
-        """How much the logarithm of each load changes in a step."""
-        return np.log(asked(np.exp(x))) - x
-
-    seen = np.asarray(loads)
+    seen = np.asarray(loads, dtype=float)
     while True:
         seen = asked(seen)
+        # A shelf that nobody asks (yet) has no logarithm.
+        used = seen > 0.0
+
+        def whole(x: np.ndarray) -> np.ndarray:
+            out = np.zeros(len(used))
+            out[used] = np.exp(x)
+            return out
+
+        def later(x: np.ndarray) -> np.ndarray:
+            """How much the logarithm of each load changes in a step."""
+            return np.log(asked(whole(x))[used]) - x
+
         with np.errstate(over="ignore", invalid="ignore"):
-            found = root(later, np.log(seen), options={"xtol": 1e-13})
-        if np.max(np.abs(found.fun)) <= 1e-10:
-            empty = np.array(bare(np.exp(found.x)))
+            found = root(later, np.log(seen[used]), options={"xtol": 1e-13})
+        end = whole(found.x)
+        if np.max(np.abs(found.fun)) <= 1e-10 and not asked(end)[~used].any():
+            empty = np.array(bare(end))
             return (empty - none) / (1.0 - none)
 
 

@@ -154,6 +154,8 @@ Not yet single:
 | UC-213 | A pump known by its states, half way through its plan: the plan against its log, and the rest from its state now | **Built**: `plan_vs_actual`, `Timeline(end_state=)` |
 | UC-214 | A pump that degrades and is put right, or fails and is mended in a time of any shape: how long it delivers full flow, half flow and none | **Built**: a `MarkovComponent` with a capacity in each state as a spec's `"reliability"` |
 | UC-215 | Long runs of a line with a pump known by its states: the spread of its costs, in seconds and not minutes | **Built**: numba's loop takes a `MarkovComponent` |
+| UC-230 | A base that works its systems harder than the others: the stock when each base asks for spares at a rate of its own | **Built**: `"demand_rate"` by base, `"demand_factor"` |
+| UC-231 | A base that waits for two parts in every system it has: the first spares to send it, by availability | **Built**: `spares_front` takes a step of several parts at once |
 
 ## How a use case is added
 
@@ -4816,9 +4818,8 @@ coarsest grid's refusal.
   0.3167 and 0.4657 and METRIC's 0.2425 and 0.4162 (bounds as UC-74's,
   fixed before running: four standard errors where exact, VARI-METRIC
   closer than METRIC elsewhere).
-- **Learned / open questions:** the demand per system is still one
-  number for every base (a base that flies more would have its own);
-  the depot is one site.
+- **Learned / open questions:** the depot is one site. (A base's own
+  demand is UC-230.)
 
 ### UC-77: "Three aircraft ferry to a remote site (three flights each), fly a sortie a day there for 60 days with a kit of one engine and two generators and no resupply, then ferry home. Each starts with its real component ages. What is the chance each leg, and the whole campaign, is completed; how many failures and part demands should we expect in each leg; and what state is each aircraft in at the end of each leg?"
 
@@ -8307,3 +8308,61 @@ coarsest grid's refusal.
 - **Learned / open questions.** One that may start failed, or that starts in
   a named state, is left to the Python loop: the compiled one starts from
   arrays that say each component is up.
+
+### UC-230: "The south flies its aircraft twice as hard as the north. Why does the stock say they are alike?"
+
+- **Status.** Built: a part's `"demand_rate"` by base, and its
+  `"demand_factor"`.
+- **Who asks, and why.** UC-74's planner (UC-76 left it open): a base that
+  works its systems harder asks for more of every part.
+- **What they know.** UC-74's, and how hard each base works its systems
+  beside the rest, or each base's own failures per system.
+- **What they want back.** UC-74's.
+- **How it is solved.** UC-74's sums take each base's demand already, so
+  only `m_j = N_j x rate x factor_j` changes. The factor multiplies the rate
+  that the diagram's lives give (or the `"demand_rate"`): a unit run twice as
+  hard is replaced twice as often.
+- **Today** (by hand). UC-74's fleet, the south at twice the north: the
+  pumps' depot has `(12 + 16) / 2000 x 0.7 x 600 = 5.88` in repair and not
+  4.2, and with nothing held the south waits for `16 / 2000 x (0.3 x 48 +
+  0.7 x 672) = 3.8784` pumps, twice what it did. The stock for 95% (246,000)
+  then gives 0.8733, the south 0.7845.
+- **Checks.** The numbers above; every value again from the model written out
+  term by term with each base's systems counted by how hard they are worked;
+  a front against a search of every stock; the same for every base against
+  one number, equal in full; a base that asks for none, alone, in a pool and
+  with emergency orders. `accuracy/spares.py`, `bases_worked_harder`.
+- **Learned / open questions.** For 95% the fleet needs 332,000, and so it
+  does with both bases at the average, 1.4. But that stock is then in the
+  wrong place: it leaves the south at 0.9047.
+
+### UC-231: "We are buying the first spares for a new base. It says that it cannot be done by availability."
+
+- **Status.** Built.
+- **Who asks, and why.** UC-75's planner, for a base so short of two parts
+  that every system waits for both. One more of either then brings none back,
+  and the front by availability, which takes one part's spares at a step,
+  ended with an error.
+- **What they know, and want back.** As in UC-75.
+- **How it is solved.** Where no one part's spares gain anything, the front
+  takes a step of several parts at once. Take the parts one at a time with
+  the others all there: the logarithm of a base's availability is the sum of
+  theirs where every part is needed, so the best way on for that base is
+  marginal analysis on the logarithms, from the first stock at which it is up
+  at all. The step goes to the stock along that way which gains the most
+  availability per unit of spend, within the budget and no further past the
+  target than it must.
+- **Today** (by hand). Two systems, two parts at 1 each, each Poisson with
+  mean 3 in repair. A place holds one with chance `1 - EBO(s) / 2`: 0 with
+  one held, 0.3872 with two, 0.6639 with three, 0.8403 with four. Its square
+  over the `2 s` spent is greatest at four of each: 8 spent, 0.7061.
+- **Checks.** The numbers above; forty drawn fleets against every stock; a
+  pair, modules, emergency orders, pools and cannibalising.
+- **Learned / open questions.**
+  - At one base every point of the forty fleets was the best at its spend. Of
+    all 109 points 103 were, and the furthest off, of two bases, was 0.093
+    short, at the last few of its budget.
+  - The first spares at a base gain it nothing and the next ones do, so the
+    spares of one part must not be shared out one at a time between bases:
+    every split is now weighed. Fronts by availability of one part, which are
+    promised to be the best, were up to 0.015 short for want of it.

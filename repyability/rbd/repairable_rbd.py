@@ -2534,6 +2534,8 @@ class RepairableRBD(RBD):
               nodes (as ``spares_stock`` counts them). A part with a
               ``"demand_rate"`` that is no component of the diagram is
               needed by every system.
+            - ``"demand_factor"``: how many times that demand the systems
+              ask for (by default 1), as where a base works its own harder.
             - ``"quantity"``: how many a system has (by default the
               number of its nodes).
             - ``"emergency_time"`` and ``"emergency_cost"``: with them, a
@@ -2558,6 +2560,7 @@ class RepairableRBD(RBD):
               without the wait for a module (see the
               [guide](../guide/spares.md#parts-within-parts)).
 
+            ``"demand_rate"``, ``"demand_factor"``,
             ``"base_repair_fraction"``, ``"base_repair_time"`` and
             ``"ship_time"`` each take one number, or a base's own as
             ``{base: value}`` naming every base.
@@ -2613,9 +2616,7 @@ class RepairableRBD(RBD):
         Raises
         ------
         ValueError
-            On invalid input; or, by availability, if a base is never
-            up (two parts each owed in every place it has):
-            ``objective="backorders"`` gives the front.
+            On invalid input.
         NotImplementedError
             If the diagram has a sub-system, or is too meshed to work
             out and not a series system, or a part's demand cannot be

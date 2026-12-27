@@ -12,7 +12,7 @@ trying every stock.
 import functools
 import itertools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Tuple
 
 import numpy as np
@@ -993,4 +993,85 @@ def bases_and_a_depot(rng):
             bases, specs, target_availability=target, method=method
         ).spend,
         spend,
+    )
+
+
+@drawn("the textbook's sums, each base's demand its own")
+def bases_worked_harder(rng):
+    """The spares of bases that work their systems harder than others, one of
+    them perhaps not at all: what stocks held there and at the depot give."""
+    count = int(rng.integers(2, 5))
+    systems = rng.integers(1, 31, count)
+    bases = {f"base {i}": int(n) for i, n in enumerate(systems)}
+    scale = float(1000 * 10 ** rng.uniform(-1, 2))
+    drawn_parts, worked = {}, {}
+    for i in range(int(rng.integers(1, 4))):
+        has = int(rng.integers(1, 4))
+        harder = 10 ** rng.uniform(-1, 1, count)
+        if rng.random() < 0.3:
+            harder[0] = 0.0
+        rate = float(10 ** rng.uniform(-2, 0.7)) / (
+            scale * (systems @ harder) * has
+        )
+        drawn_parts[f"part {i}"] = Part(
+            1.0,
+            rate,
+            has,
+            has,
+            scale * float(rng.uniform(0.1, 1)),
+            tuple(rng.uniform(0, 1, count)),
+            tuple(scale * rng.uniform(0.02, 1, count)),
+            tuple(scale * rng.uniform(0.02, 0.5, count)),
+        )
+        worked[f"part {i}"] = harder
+    metric = bool(rng.random() < 0.3)
+    rbd, specs = the_bases(drawn_parts, bases)
+    given = rng.random() < 0.5
+    up = np.ones(count)
+    late = np.zeros(count)
+    stocks = {}
+    for name, part in drawn_parts.items():
+        rates = part.rate * worked[name]
+        held = stocks[name] = rng.integers(0, 4, count + 1)
+        of_its_own = replace(part, rate=rates)
+        *_, pipelines = of_its_own.pipelines(systems, held[0], metric)
+        *_, plain = of_its_own.pipelines(systems, held[0], True)
+        for i, own in enumerate(held[1:]):
+            pipeline = pipelines[i]
+            if abs(pipeline @ np.arange(400) - plain[i] @ np.arange(400)) > (
+                1e-9 * (plain[i] @ np.arange(400))
+            ):
+                # A negative binomial that is all but a Poisson: scipy's has
+                # lost its digits, and even its mean.
+                pipeline = plain[i]
+            late[i] += pipeline @ np.maximum(np.arange(len(pipeline)) - own, 0)
+            up[i] *= part.working(pipeline, own, systems[i])
+        # Its own rates, or how many times the diagram's they are.
+        if given:
+            rates = dict(zip(bases, part.has * rates))
+            specs[name]["demand_rate"] = rates
+        else:
+            specs[name]["demand_factor"] = dict(zip(bases, worked[name]))
+    ask = functools.cache(
+        lambda: rbd.spares_allocation(
+            bases,
+            specs,
+            method="metric" if metric else "vari-metric",
+            depot_stock={name: int(held[0]) for name, held in stocks.items()},
+            base_stock={
+                base: {name: int(held[i]) for name, held in stocks.items()}
+                for i, base in enumerate(bases, 1)
+            },
+        )
+    )
+    said = "RepairableRBD.spares_allocation "
+    yield Answer(
+        said + "base_backorders at rates of their own",
+        lambda: [sum(ask().base_backorders[base].values()) for base in bases],
+        late,
+    )
+    yield Answer(
+        said + "base_availability at rates of their own",
+        lambda: [ask().base_availability[base] for base in bases],
+        up,
     )
