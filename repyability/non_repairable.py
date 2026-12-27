@@ -832,6 +832,14 @@ class NonRepairable:
         never fail and ``d`` the fraction of replacements that never finish,
         and that is its long-run availability.
 
+        A life whose mean is infinite (its tail is too heavy: a LogLogistic
+        of shape 1 or less, say) ends every time, but the lives, on
+        average, grow without end beside the replacements: the long-run
+        availability is 1 then too, and no failures are left per unit time.
+        It comes near that so slowly that values over a window say more
+        (``RepairableRBD.mission_availability``). Replacements whose mean
+        is infinite make it 0 in the same way.
+
         Returns
         -------
         float
@@ -841,6 +849,9 @@ class NonRepairable:
         ------
         ValueError
             If ``reliability`` is a non-parametric model.
+        NotImplementedError
+            If the mean life and the mean time to replace are both infinite:
+            which of them takes more of the time never settles.
 
         Examples
         --------
@@ -893,7 +904,25 @@ class NonRepairable:
             return up_for_good / (up_for_good + fails * down_for_good), 0.0
         mttf = model_mean(self.reliability)
         mttr = model_mean(self.time_to_replace)
+        if math.isinf(mttf + mttr):
+            return 1.0 - self._down_with_no_mean(mttf, mttr), 0.0
         return mttf / (mttr + mttf), 1.0 / (mttf + mttr)
+
+    @staticmethod
+    def _down_with_no_mean(mttf: float, mttr: float) -> float:
+        """The long-run unavailability where the mean life or the mean time
+        to replace is infinite: the time spent in that state, on average,
+        grows without end beside the time in the other."""
+        if math.isinf(mttf) and math.isinf(mttr):
+            raise NotImplementedError(
+                "The mean life and the mean time to replace are both "
+                "infinite (their tails are too heavy), so which of them "
+                "takes more of the time never settles, and there are no "
+                "long-run values: ask for those over a window (a "
+                "RepairableRBD's mission_availability), or give a time to "
+                "replace whose mean is finite."
+            )
+        return 1.0 if math.isinf(mttr) else 0.0
 
     def _long_run_unavailability(self) -> float:
         """The long-run unavailability (see ``mean_unavailability``), as
@@ -905,6 +934,8 @@ class NonRepairable:
             return ends_down / (up_for_good + ends_down)
         mttf = model_mean(self.reliability)
         mttr = model_mean(self.time_to_replace)
+        if math.isinf(mttf + mttr):
+            return self._down_with_no_mean(mttf, mttr)
         return mttr / (mttr + mttf)
 
     def failure_frequency(self) -> float:
@@ -915,7 +946,8 @@ class NonRepairable:
         ``MTTF`` the mean of ``reliability`` and ``MTTR`` the mean of
         ``time_to_replace``. It is 0 if some units never fail or some
         replacements never finish: the unit then fails only finitely often
-        (see ``mean_availability``).
+        (see ``mean_availability``). It is 0 too if either mean is
+        infinite: the unit goes on failing, but ever less often.
 
         Returns
         -------

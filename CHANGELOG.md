@@ -31,6 +31,27 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **Parts replaced at an age by work whose length has a heavy tail**, as a
+  log-logistic of shape under 2 or a lognormal of a spread of 4 (most jobs
+  short, a few hundreds of times as long): every value over time after the first
+  replacement was wrong, in 0.21 and 0.22 alike, and so were those of a part
+  replaced at an age that starts in such a repair, or can be dead on arrival
+  and has such repairs. Each job was taken for one of exactly the average
+  length, or followed in steps of hours to years. A part of `Weibull([1000, 2])` replaced at 500 h by work of
+  `LogLogistic([10, 1.05])` was given an availability of 0.51 at 1,900 h, where
+  it is 0.94. The long-run values, the simulation, and heavy-tailed repairs of
+  parts with no replacement age were right.
+- **A life, repair or replacement of infinite mean (a tail heavier still, as a
+  log-logistic of shape 1 or less) has its long-run values.** They were nan, or
+  contradicted each other, and one such part made the whole system's nan. A
+  part whose mean life is infinite is up in the long run (availability 1,
+  failure frequency 0), one whose mean repair is infinite is down (0 and 0), and
+  one with both is refused, saying what to ask instead, as neither ever takes a
+  settled share of the time. A tested part of such a life, refused after 20
+  seconds, is worked out at once. `NonRepairable`'s own `mean_availability` and
+  `failure_frequency` do the same.
+- A life of shape under 1 replaced at an age no longer gives two numpy warnings
+  from inside the package. Its values were right.
 - **Large diagrams refused as too meshed that are not.** The vertices of what
   the reduction leaves are decided in the cheapest of a few orders, and none of
   them kept to one branch before starting the next. A fourth now does, back

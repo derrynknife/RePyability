@@ -910,6 +910,11 @@ def own(
     def falling(y: np.ndarray) -> np.ndarray:
         return -curve.derivative(y, fine)
 
+    def repaired(y: np.ndarray) -> np.ndarray:
+        # (Not known as the first may fail, where both are without end.)
+        with np.errstate(invalid="ignore"):
+            return failing(y) - falling(y)
+
     def returned(of: Callable) -> Callable:
         """``of`` those that failed, what it is of those back by then."""
 
@@ -938,7 +943,7 @@ def own(
         table(
             lambda y: failed(y) - curve.down_at(y),
             failed,
-            (lambda y: failing(y) - falling(y)) if dense else None,
+            repaired if dense else None,
         ),
         table(failed, failed, failing if dense else None),
     )

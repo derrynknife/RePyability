@@ -3432,32 +3432,47 @@ class _Lasting(NamedTuple):
     step: float
 
 
-def _lasting(sf: Optional[Callable], splits) -> Tuple[float, Any]:
+def _lasting(
+    sf: Optional[Callable], splits, within: float = np.inf
+) -> Tuple[float, Any]:
     """A time of survival function ``sf`` (quantiles ``splits``; None: no
     time): the least it can be, and the ``_Lasting`` past that (None for a
-    fixed time)."""
+    fixed time), whose step is told by how the time is spread ``within`` what
+    is asked for of it: the few far longer times of one with a heavy tail may
+    make its standard deviation many times that."""
     splits = np.asarray(splits, dtype=float)
     splits = splits[np.isfinite(splits) & (splits >= 0.0)]
     top = float(splits.max(initial=0.0))
     if sf is None or top <= 0.0:
         return 0.0, None
-    mean, variance = _moments(sf, np.linspace(0.0, top, 4097), splits)
+
+    def moments(end: float) -> Tuple[float, float]:
+        """The mean and variance of the time, or of ``end`` if sooner."""
+        inside = splits[splits <= end]
+        return _moments(sf, np.linspace(0.0, end, 4097), inside)
+
     # A fixed time, to rounding: the variance is a difference of two
     # numbers about ``top ** 2``, so it is uncertain by a few units of
-    # rounding in them (numpy 2.0 sums them to 1e-15 at a top of 5).
-    if variance <= (1e-6 * top) ** 2:
+    # rounding in them (numpy 2.0 sums them to 1e-15 at a top of 5). (Up to
+    # about where it mostly is: what a heavy tail reaches is so far off that
+    # any time would be fixed beside it.)
+    mostly = min(top, 2.0 * float(np.median(splits[splits > 0.0])))
+    mean, variance = moments(mostly)
+    if variance <= (1e-6 * mostly) ** 2:
         # A time known exactly is its atom's, not the mean's rounding.
         atoms = _atoms(lambda s: 1.0 - sf(s), splits, top)
         return atoms[0][0] if len(atoms) == 1 else mean, None
     least = _time_range(sf, splits)[0]
     # (A whole number of steps to the most it can be, where the chance that
     # it is over may bend.)
+    reach = min(top, max(within, least))
+    spread = max(math.sqrt(moments(reach)[1]), 1e-6 * reach)
     top -= least
     return least, _Lasting(
         _from(sf, least),
         splits[splits > least] - least,
         top,
-        top / math.ceil(top * _CHAIN_STEPS / math.sqrt(variance)),
+        top / math.ceil(top * _CHAIN_STEPS / spread),
     )
 
 
@@ -3588,8 +3603,9 @@ class ChainDips:
         self.first = as_new and not (start is None and until_live is None)
         # Each time's least, and what varies of it past that: a maintenance's,
         # what is left of the first down time, and until a live unit is in.
-        self.least, self._lasts = _lasting(sf, splits)
-        self._begin, self._start = _lasting(*(start or (None, ())))
+        self.least, self._lasts = _lasting(sf, splits, self._within)
+        begun, left = start or (None, ())
+        self._begin, self._start = _lasting(begun, left, self._within)
         if self._start is not None:
             self._start = _followed(self._start)
         self._dead: Optional[_Lasting] = None
@@ -3642,10 +3658,9 @@ class ChainDips:
             for time in (self._lasts, self._start, self._dead)
             if time is not None
         ]
-        widest = max(time.top for time in varying)
         # (One that may be over far sooner than others, or than it is asked
         # for, is followed on the finer grids until then.)
-        across = widest if len(varying) > 1 else min(widest, self._within)
+        across = min(max(time.top for time in varying), self._within)
         step = max(min(time.step for time in varying), across / _CHAIN_MOST)
         if self._start is not None:
             # (What is left of a down time may bend as it ends.)

@@ -216,10 +216,16 @@ class FirstCells:
             """Its CDF, the times it is worked out between and its density."""
             by_one, power = time.by_one * time.power / step, time.power - 1.0
             halvings = np.arange(min(_HALVINGS / time.power, 1024.0))
+
+            def density(x: np.ndarray) -> np.ndarray:
+                # (Without end at 0, for a power of less than 1.)
+                with np.errstate(divide="ignore"):
+                    return by_one * (x / step) ** power
+
             return (
                 lambda x: time.by(x / step),
                 _CELLS * step * 0.5**halvings,
-                lambda x: by_one * (x / step) ** power,
+                density,
             )
 
         cdf, splits, pdf = on_it(self.later)

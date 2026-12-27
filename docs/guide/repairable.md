@@ -533,9 +533,13 @@ A component's availability is `MTTF / (MTTF + MTTR)`; the system's is the
 exact system computation at those availabilities. A component some of whose
 units never fail (a surpyval model with `p < 1`) sooner or later gets one of
 them, and is then up for good: its long-run availability is 1 and its
-failure frequency 0 (simulate `availability()` for the years before). The failure frequency is
-the Birnbaum/Vesely formula: each node's Birnbaum importance times its own
-failure frequency `1 / (MTTF + MTTR)`, summed.
+failure frequency 0 (ask `point_availability()` or `mission_availability()`
+for the years before). So it is for a component whose mean life is infinite,
+as a log-logistic's of shape 1 or less is; one whose mean repair time is
+infinite is down in the long run, and one with both has no long-run values,
+and is refused. The failure frequency is the Birnbaum/Vesely formula: each
+node's Birnbaum importance times its own failure frequency
+`1 / (MTTF + MTTR)`, summed.
 
 These take the components as independent, which chance makes them in the end
 however they started. Components whose cycles are made of **fixed times
