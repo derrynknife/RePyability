@@ -22,9 +22,12 @@ def groups_of_units_that_wear(rng):
     units = int(rng.integers(2, 4))
     mean = 1000 * np.exp(rng.uniform(-1, 1))
     most = 3 if units == 2 else 2
+    life = a_life(rng, mean, most, one=True)
+    while life.at_once:  # (Refused of any but a pair.)
+        life = a_life(rng, mean, most, one=True)
     group = Group(
         "group",
-        a_life(rng, mean, most, one=True),
+        life,
         a_time(rng, mean * 10 ** rng.uniform(-3, 0), most, one=True),
         units,
         int(rng.integers(1, units)),
@@ -32,8 +35,6 @@ def groups_of_units_that_wear(rng):
         float(rng.uniform(0.5, 1)) if rng.random() < 0.6 else 1.0,
         1 if rng.random() < 0.5 else None,
     )
-    if group.life.at_once:
-        return  # (Some dead on arrival: refused of any but a pair.)
     diagram = Diagram(
         [group],
         [("s", "group"), ("group", "t")],

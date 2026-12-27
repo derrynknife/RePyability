@@ -1569,11 +1569,12 @@ def two_pumps(**options):
 
 def two_warm_spares() -> Diagram:
     """A unit and its two warm spares, of lives that wear, in series with
-    another unit: over time, simulated given the group's own history (of
-    two units, with one spare, it would be worked out); with its chain."""
+    another unit: over time, simulated given the group's own history (it
+    would be worked out if none of the units, one in 1,000, were dead on
+    arrival); with its chain."""
     group = Group(
         "group",
-        Stages(((1.0, 2, 2 / 100),)),
+        Stages(((1.0, 2, 2 / 100),), at_once=0.001),
         Stages(((1.0, 2, 2 / 300),)),
         3,
         dormancy=0.5,
