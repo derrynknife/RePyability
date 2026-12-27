@@ -53,9 +53,11 @@ the sub-system would be. A sub-system with shelves of its own alone runs
 ahead as ever, and what either draws is the same. A fleet's systems draw
 on one shelf as one diagram of their copies (``fleet``).
 
-The shelf is the Python event loop's alone (``_compiled.unsupported``
-gives the reason to the compiled engine, which refuses rather than
-differ). A component's spec gives its own (``"spares"``: a shelf for the
+The compiled loop takes the shelves of the system's own units, whose
+failures are seen and whose tasks are by age or on a block, each repair
+with a crew of its own (``_kernel._take`` is ``_Stock.take``); anything else
+here is the Python loop's alone (``_compiled._unsupported_shelves`` says
+what). A component's spec gives its own (``"spares"``: a shelf for the
 node alone, named ``Own(node)``, and ``Own((node, component))`` for a
 sub-system's component), which the diagram holds (``own``), so every
 simulation takes it and every exact method refuses the node
@@ -72,11 +74,13 @@ import copy
 import math
 from collections import deque
 from dataclasses import dataclass
+from functools import partial
 from typing import (
     Any,
     Dict,
     FrozenSet,
     Hashable,
+    Iterator,
     List,
     NamedTuple,
     Optional,
@@ -573,6 +577,60 @@ def _out_of_stock(stock: _Stock, end: float) -> float:
     edges, outstanding = edges[order], np.cumsum(steps[order])
     spans = np.diff(np.append(edges, end))
     return float(spans[outstanding >= stock.stock].sum())
+
+
+class Records:
+    """Each simulation's record of each shelf (``records``), in order: given
+    (by the Python loop), or as the demands on the shelves in turn (by the
+    compiled one), from which the shelves themselves give theirs when they
+    are asked for."""
+
+    def __init__(self) -> None:
+        self._blocks: List[Any] = []
+
+    def append(self, record: Dict[Hashable, Record]) -> None:
+        self._blocks.append([record])
+
+    def append_block(
+        self,
+        shelves: Shelves,
+        end: float,
+        count: np.ndarray,
+        times: np.ndarray,
+        which: np.ndarray,
+    ) -> None:
+        """Simulations up to ``end``, each with ``count`` demands of the
+        ``times`` and the shelves (``which``, by place) that follow the ones
+        before."""
+        self._blocks.append(
+            partial(_replayed, shelves, end, count.copy(), times, which)
+        )
+
+    def extend(self, other: "Records") -> None:
+        self._blocks.extend(other._blocks)
+
+    def __iter__(self) -> Iterator[Dict[Hashable, Record]]:
+        for block in self._blocks:
+            yield from block if isinstance(block, list) else block()
+
+
+def _replayed(
+    shelves: Shelves,
+    end: float,
+    count: np.ndarray,
+    times: np.ndarray,
+    which: np.ndarray,
+) -> Iterator[Dict[Hashable, Record]]:
+    """The records of the simulations whose demands these are."""
+    names = list(shelves.shelves)
+    stops = np.cumsum(count).tolist()
+    demands = list(zip(times.tolist(), which.tolist()))
+    for begin, stop in zip([0, *stops], stops):
+        running = start(shelves)
+        assert running is not None
+        for t, k in demands[begin:stop]:
+            running.stocks[names[k]].take(t)
+        yield records(running, end)
 
 
 def records(running: Optional[Running], end: float):

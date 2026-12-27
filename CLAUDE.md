@@ -171,7 +171,10 @@ and tested against).
   written from the streams' definition. What the compiled engine does not
   simulate, `_compiled.unsupported` sends to Python: numba's own loop takes
   `numba=True`, as it also runs maintenance, inspections, repair crews,
-  standby groups, nested RBDs and capacities (#155), while engines from
+  standby groups, nested RBDs, capacities (#155) and the shelves of spares
+  of the system's own plain units (`_kernel._take` is `_shelves._Stock.take`,
+  and the put-off task `_event_loop._put_off`: a change to either goes into
+  both), while engines from
   other packages keep the plain-components contract. Inside `_kernel`, one
   loop (`_simulate`) takes every level's events, the system's and its
   nested RBDs' (#206), and keeps whether each level works up to date in

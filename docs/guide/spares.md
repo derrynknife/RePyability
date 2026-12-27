@@ -285,9 +285,13 @@ sure["pump"].by_stock[2]["no_stockout"]   # -> 0.8169
       2016.0, method="simulate", horizon=8760.0, no_stockout=0.9, seed=1,
       parts={"pump": ["p", ("skid", "p1"), ("skid", "p2")]})["pump"].stock   # -> 3
   ```
-- `parts=` pools shelves. The shelf is simulated in Python only (the
-  compiled engine refuses it), and not yet, with repair crews, for a unit a
-  shutdown pauses, which is refused with the reason.
+- `parts=` pools shelves. A shelf is not simulated yet, with repair crews,
+  for a unit a shutdown pauses, which is refused with the reason.
+- **How fast.** With numba, the [compiled
+  loop](simulation.md#the-compiled-engine) runs the shelves of a system's own
+  components, plain or replaced at an age or on a block, to the same results.
+  Shelves with crews, tests, inspections, groups, sub-systems or emergency
+  orders run in Python.
 
 To keep a bad year's *downtime* under a limit rather than avoid every
 stock-out, the spares are a lever of `least_spend_for_downtime` (see
@@ -311,7 +315,7 @@ its `"stock"` at the start, its `"lead_time"`, and optionally
 `"repairs"` (whether a failure repaired imperfectly takes a spare). Every
 simulation then runs with it: `availability()`, `cost()`,
 `simulate_timelines()`, `spares_demand(method="simulate")` and the rest,
-on the rules above, in Python.
+on the rules above.
 
 ```python
 stocked = dict(pump, spares={"stock": 2, "lead_time": 2016.0})

@@ -161,6 +161,7 @@ Not yet single:
 | UC-234 | The most available stock that a sum of money buys for one base, and be sure of it | **Built**: `spares_front(objective="log-availability")` |
 | UC-235 | A shelf of spares with work found by inspection, done at a group's stop or by a crew that also tests: what waits for a spare, and what does not | **Built**: a component's `"spares"` with these, simulated |
 | UC-236 | One bin of spares for pumps drawn at several levels, and a sub-system's own tasks, tests and crews with a shelf | **Built**: `spares_stock(method="simulate", parts=)`, a component's `"spares"` at any level |
+| UC-237 | Sizing a shelf by simulation in seconds and not minutes | **Built**: numba's loop takes the shelves of plain components |
 
 ## How a use case is added
 
@@ -3709,8 +3710,8 @@ check first. Hand-worked answer: the spec's shelf is the shelf given to
 the loop, bit for bit, on every kind of node it takes, so (1) of the
 first shelf answer holds for it (0.901396 exact). Checks:
 `test_spares_shelf.py`, and the catalogue's two diagrams with a shelf
-(`test_analysis_routes.py`, `test_catalogue.py`). Still not simulated:
-the compiled engine's shelf. (A shelf across levels is UC-236.)
+(`test_analysis_routes.py`, `test_catalogue.py`). (A shelf across
+levels is UC-236, and the compiled engine's UC-237.)
 
 ### UC-61: "Our plan has two outages a year that cost 300 each, and at each we renew the pump if it is past 500 hours. The expected NPV is fine; how bad could a run be?"
 
@@ -8542,3 +8543,31 @@ coarsest grid's refusal.
     way round, which the exact histories showed. And how a sub-system's downtime
     splits into planned and not was once told to its parent an event late, two
     levels down, in 2 of 400 systems.
+
+### UC-237: "Ten stocks, ten thousand years each, and I change the lead time and start again. Can it take less than my coffee?"
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever sizes a shelf by simulation: each stock tried
+  is a run, and one shelf put the whole diagram on the Python loop.
+- **What they know.** The diagram, and the seed of a run they have.
+- **What they want back.** The same numbers, to the last bit, sooner.
+- **How it is solved.** The compiled loop takes the plain cases: components of
+  the system itself, whose failures are seen, plain or replaced at an age or on
+  a block, with a crew for each repair. A demand is `_shelves._Stock.take` over
+  arrays (`_kernel._take`), and a task that finds no spare is put back in the
+  heap for when one is in, or for the unit's failure. What each shelf saw is not
+  worked out in the loop: it keeps the dates of the demands, from which the
+  shelf's own code gives its record when that is asked for.
+- **Measured first.** What a port could save, from the same runs with no shelf:
+  a pump and a seal for a year 1.50 s in Python and 0.05 s compiled (10,000
+  runs), 16 pumps under age replacement for five years 12.7 s and 2.2 s, and 20
+  systems off two shelves 4.0 s and 0.3 s (4,000 runs each). With the shelves
+  compiled they take 0.06, 2.3 and 0.35 s: 19, 5 and 10 times as fast. Sizing the
+  pump's shelf and the seal's, 4.6 s and 1.5 s.
+- **Checks.** `test_simulation_engines.py`: six systems on both engines to the
+  last bit, held, antithetic, on threads, to a tolerance and by cut sets, with
+  costs, capacities and planned downtime; what each shelf saw in every
+  simulation; their histories; and `spares_stock`'s table of stocks. The runs
+  with no shelf take as long as before.
+- **Learned / open questions.** The rest is left to Python: crews, tests,
+  inspections, groups, sub-systems' shelves and emergency orders.

@@ -89,10 +89,13 @@ def unsupported(
     components; with numba, numba's own loop also simulates age and
     block replacement, inspections of hidden failures, repair crews,
     standby groups, Markov components that start in a state they work in,
-    nested RBDs and the capacity of a system of up to MAX_TRACED
-    components, from new for maintenance, inspections and nested RBDs (a
-    run from the components' states shifts their calendars) and for a
-    Markov component whose state is named."""
+    nested RBDs, shelves of spares (see _unsupported_shelves) and the
+    capacity of a system of up to MAX_TRACED components, from new for
+    maintenance, inspections, shelves and nested RBDs (a run from the
+    components' states shifts their calendars) and for a Markov component
+    whose state is named."""
+    from . import _shelves
+
     if capacity is not None:
         if not numba:
             return "capacities"
@@ -112,6 +115,7 @@ def unsupported(
             rbd._preventive
             or rbd._inspection
             or _nested(rbd)
+            or _shelves.of(rbd) is not None
             or any(getattr(s, "state", None) is not None for s in given)
         )
     ):
@@ -155,8 +159,9 @@ def _unsupported_level(
     from .modular import Decomposition
 
     if _shelves.of(rbd) is not None:
-        # A repair that waits for a spare is the Python loop's alone.
-        return "a shelf of spares"
+        reason = _unsupported_shelves(rbd, numba)
+        if reason is not None:
+            return reason
     if rbd._too_meshed() is not None:
         # Its structure is the graph itself (modular.GraphStructure).
         return "a structure too meshed to work out"
@@ -283,6 +288,29 @@ def _unsupported_level(
                 f"the models of node {name!r} (their draws cannot be "
                 "streamed)"
             )
+    return None
+
+
+def _unsupported_shelves(rbd, numba: bool) -> Optional[str]:
+    """What in a run's shelves of spares numba's loop cannot simulate: it
+    takes the system's own units, whose failures are seen, with a crew for
+    each repair, and no emergency orders."""
+    from . import _crews, _shelves
+
+    drawn = _shelves.of(rbd)
+    assert drawn is not None
+    if not numba:
+        return "a shelf of spares"
+    if any(node not in rbd.components for node in drawn.of):
+        return "a shelf of spares that a sub-system draws on"
+    if any(node in rbd._standby for node in drawn.of):
+        return "a shelf of spares that a standby group draws on"
+    if any(node in rbd._inspection for node in drawn.of):
+        return "a shelf of spares and tests of hidden failures"
+    if _crews._crews_limited(rbd):
+        return "a shelf of spares and repair crews"
+    if any(s.emergency_time < np.inf for s in drawn.shelves.values()):
+        return "a shelf of spares with emergency orders"
     return None
 
 
@@ -853,6 +881,7 @@ class _System:
             joined("_hours"),
             np.array([life._hours_a_unit for life in knots], float),
             chains,
+            _shelved(rbd, index, n_all),
         )
         initial_up = rbd.is_system_working(
             {node: bool(start[c]) for c, node in enumerate(nodes)}, method
@@ -978,6 +1007,22 @@ def _chains(rbd, everything: list, active, stream) -> tuple:
         np.array(targets, np.int64),
         np.array(shares, float),
     )
+
+
+def _shelved(rbd, index: dict, n_all: int) -> tuple:
+    """The system's shelves of spares, for the loop (see ``_kernel._take``):
+    the one each component draws on (-1 for none), and each one's stock, lead
+    time and first place among the orders."""
+    from . import _shelves
+
+    drawn = _shelves.of(rbd) or _shelves.Shelves({}, {})
+    names = {name: k for k, name in enumerate(drawn.shelves)}
+    of = np.full(n_all, -1, np.int64)
+    for node, name in drawn.of.items():
+        of[index[node]] = names[name]
+    stock = np.array([s.stock for s in drawn.shelves.values()], np.int64)
+    lead = np.array([s.lead_time for s in drawn.shelves.values()], float)
+    return of, stock, lead, np.cumsum(stock) - stock
 
 
 def _structure(rbd, index: dict) -> tuple:
@@ -1226,7 +1271,7 @@ class Runner:
         jobs,
         capacity=None,
     ):
-        from repyability.rbd import _kernel
+        from repyability.rbd import _kernel, _shelves
 
         self._kernel = _kernel
         self._capacity = capacity
@@ -1250,6 +1295,10 @@ class Runner:
         #: a simulation runs out.
         self._recording = tally.histories is not None
         self._records = self._model.room if self._recording else 0
+        #: Room for each simulation's demands on the shelves of spares, as
+        #: many at first as the system's room expects.
+        self._shelves = _shelves.of(rbd)
+        self._used = 0 if self._shelves is None else self._model.room
         self._threads = _kernel.threads(jobs)
         # The threads that draw the numbers and run the simulations (the
         # compiled loop releases the GIL).
@@ -1267,6 +1316,7 @@ class Runner:
         room = (9 + (16 if capacity is not None else 0)) * self._model.room
         if self._recording:
             room += 13 * (self._records + self._model.room) + self._model.n
+        room += 12 * self._used
         size = BATCH_BYTES // (8 * rows + room)
         widest = int(np.max(self._store.columns, initial=1))
         if size >= widest:
@@ -1293,6 +1343,7 @@ class Runner:
             out is None
             or out[5].shape[1] != model.room
             or out[17].shape[1] != records
+            or out[25].shape[1] != self._used
         ):
             batch, n, room = self._batch, model.n, model.room
             traced = room if self._capacity is not None else 0
@@ -1322,6 +1373,9 @@ class Runner:
                 np.empty((batch, caused), np.int64),
                 np.empty((batch, caused), np.int8),
                 np.empty(batch),
+                np.empty(batch, np.int64),
+                np.empty((batch, self._used)),
+                np.empty((batch, self._used), np.int32),
             )
         return tuple(array[:size] for array in out)
 
@@ -1340,6 +1394,8 @@ class Runner:
                 self._model.room *= 2
             if "records" in short:
                 self._records *= 2
+            if "used" in short:
+                self._used *= 2
         self._add(out, size)
         self._store.drop(stop)
         self._progress.update(size)
@@ -1348,7 +1404,8 @@ class Runner:
         """Run ``todo`` into ``out``, giving streams more rows until every
         simulation has its draws: what a simulation ran out of room for,
         ``"room"`` for the system's changes of state and ``"records"`` for
-        the components' (recording), or nothing."""
+        the components' (recording), ``"used"`` for the demands on the
+        shelves of spares, or nothing."""
         kernel = self._kernel
         status = out[10]
         while todo.size:
@@ -1384,6 +1441,8 @@ class Runner:
                     short.add("room")
                 if np.any(codes == -2):
                     short.add("records")
+                if np.any(codes == -3):
+                    short.add("used")
                 return short
             short = todo[codes > 0]
             columns = self._store.columns
@@ -1437,9 +1496,23 @@ class Runner:
             change_index,
             change_planned,
             unplanned,
+            used_count,
+            used_times,
+            used_shelf,
         ) = out
         tally = self._tally
         tally.n += size
+        if self._shelves is not None:
+            # Each simulation's demands on the shelves, in order: their
+            # records are the shelves' own, worked out if they are asked for.
+            made = np.arange(self._used) < used_count[:, None]
+            tally.shelves.append_block(
+                self._shelves,
+                self._t,
+                used_count,
+                used_times[made],
+                used_shelf[made],
+            )
         if self._recording:
             from repyability.rbd._timeline_runs import Block
 
@@ -1529,9 +1602,10 @@ class Runner:
         if not self._capacity.markov:
             return self._capacity.evaluate(self._nodes, up)
         # Some of the bits say which state a Markov component is in.
+        chains = self._model.upkeep[self._kernel._CHAINS][0]
         followed = {
             node: (int(row[6]), bits)
-            for node, row in zip(self._nodes, self._model.upkeep[-1][0])
+            for node, row in zip(self._nodes, chains)
             for bits in [_state_bits(self._rbd).get(node)]
             if bits is not None and row[6] >= 0
         }
