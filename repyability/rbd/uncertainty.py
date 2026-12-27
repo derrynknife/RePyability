@@ -525,11 +525,19 @@ def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
     except (AttributeError, TypeError, ValueError):
         covariance = None
     if covariance is None:
+        why, instead = "", "Fit it with surpyval"
+        if _by_likelihood(model):
+            why = (
+                " (its fit stopped at no maximum of the likelihood, or it "
+                "was saved without it)"
+            )
+            instead = "Fit it to more data, or with a parameter fixed"
         raise ValueError(
             f"{label}: 'fit' draws from the fitted model's parameter "
             "covariance (surpyval's covariance(), from a maximum-likelihood "
-            "fit), which this model does not have. Fit it with surpyval, or "
+            f"fit), which this model does not have{why}. {instead}, or "
             "give distributions over its parameters or a list of models."
+            + ("" if held is None or not _resampled(model) else f" {held[1]}")
         )
     covariance = np.atleast_2d(np.asarray(covariance, dtype=float))
     params = np.asarray(spec.params, dtype=float)
@@ -599,7 +607,27 @@ def _fit_draws(model, n: int, rng: np.random.Generator, label: str) -> list:
         if refits:
             return [refits[i] for i in rng.integers(len(refits), size=n)]
         return _covariance_draws(model, n, rng, label, held)
+    if n == 0 and _resampled(model):
+        return []  # drawn from its refits, which need no covariance
     return _covariance_draws(model, n, rng, label)
+
+
+def _by_likelihood(model) -> bool:
+    """Whether surpyval fitted ``model`` by maximum likelihood (its
+    ``maximum``)."""
+    maximum = getattr(fitted_object(model), "maximum", None)
+    return maximum not in (None, "not applicable", "unknown")
+
+
+def _resampled(model) -> bool:
+    """Whether ``"fit"`` draws ``model`` from surpyval's refits of it to
+    resampled data, and so needs no covariance: an offset fit by maximum
+    likelihood that has its data."""
+    return (
+        bool(getattr(model, "offset", False))
+        and _by_likelihood(model)
+        and _data(model) is not None
+    )
 
 
 #: What surpyval's ``maximum`` says of a fit whose likelihood has none, and
@@ -814,18 +842,24 @@ def _bootstrap(model, label: str):
     return models, None
 
 
+def _data(model) -> Optional[dict]:
+    """The data ``model`` was fitted to, from surpyval's saved form of it
+    with them; None where it does not have them."""
+    try:
+        return model.to_dict(with_data=True).get("data") or None
+    except SAVE_ERRORS:
+        return None
+
+
 def _first_failure(model) -> Optional[float]:
     """The earliest time by which a unit of ``model``'s data is known to
     have failed (an exact failure, a left-censoring time or an interval's
     upper end; for a zero-inflated fit not its units dead on arrival, at
     0, nor a left-censoring time, which that share meets), past which no
     offset is possible on these data; None where no unit is known to have
-    failed. From surpyval's saved form of the model with its data."""
-    try:
-        data = model.to_dict(with_data=True).get("data")
-    except SAVE_ERRORS:
-        return None
-    if not data:
+    failed, or the model does not have its data."""
+    data = _data(model)
+    if data is None:
         return None
     x = np.asarray(data["x"], dtype=float)
     c = np.asarray(data["c"])
@@ -1298,8 +1332,9 @@ def _rebuilt_draws(
 
 def is_fit(model) -> bool:
     """Whether ``"fit"`` can draw ``model``: a surpyval parametric fit with
-    a finite parameter covariance, its parameters inside their ranges, a
-    fitted model surpyval rebuilds by ``with_params`` (a regression, a
+    a finite parameter covariance, its parameters inside their ranges, an
+    offset fit that surpyval can refit to resampled data (``_resampled``),
+    a fitted model surpyval rebuilds by ``with_params`` (a regression, a
     degradation or repairable-unit process, a mixture), or a Bayesian fit
     (its posterior)."""
     if isinstance(model, PosteriorPredictive):
@@ -1313,10 +1348,9 @@ def is_fit(model) -> bool:
 
 def warn_left_out(model, label: str) -> None:
     """Warn that the uncertainty drawn when none is given leaves ``model``
-    out, if surpyval fitted it by maximum likelihood (its ``maximum``) and
-    ``"fit"`` cannot draw it: a band without it is too narrow."""
-    maximum = getattr(fitted_object(model), "maximum", None)
-    if maximum in (None, "not applicable", "unknown") or is_fit(model):
+    out, if surpyval fitted it by maximum likelihood and ``"fit"`` cannot
+    draw it: a band without it is too narrow."""
+    if not _by_likelihood(model) or is_fit(model):
         return
     try:
         _fit_draws(model, 0, np.random.default_rng(0), label)

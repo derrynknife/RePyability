@@ -32,6 +32,10 @@ release between minors that only adds (0.19.1).
 - The same, with every version of surpyval, of a renewal process whose
   restoration factor is fitted at the end of its range, as where repairs leave
   the unit as new: it was left out, and refused by name.
+- By default, an offset fit is drawn from its refits to resampled data whether
+  or not it has a covariance, which they do not need. surpyval 0.36 gives none
+  to some fits whose search stopped at no maximum of the likelihood (1 in 14 of
+  those we tried), which were left out.
 - Any other fit by maximum likelihood that the default uncertainty cannot
   draw, as one that surpyval gives no covariance, is now named in a warning:
   the band is too narrow without it.

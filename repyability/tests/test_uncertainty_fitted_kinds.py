@@ -1260,6 +1260,33 @@ def test_a_fit_the_default_leaves_out_is_named(spread):
     assert not caught
 
 
+def test_an_offset_fit_needs_no_covariance(offset_fit, monkeypatch):
+    # Its draws are refits to resampled data (10 here, to be quick). From
+    # surpyval 0.36 an offset fit that stopped at no maximum has no
+    # covariance; here, one saved with its data and without it.
+    from repyability.rbd import uncertainty
+
+    monkeypatch.setattr(uncertainty, "BOOTSTRAP_REFITS", 10)
+    saved = offset_fit.to_dict(with_data=True)
+    bare = surv.from_dict(
+        {k: v for k, v in saved.items() if k not in ("covariance", "hess_inv")}
+    )
+    with pytest.raises(ValueError):
+        bare.covariance()
+    assert is_fit(bare)
+    other = surv.Weibull.fit(np.linspace(30, 300, 30))
+    for name, spread in SPREADS.items():
+        if "delta" in name:
+            # It needs a covariance, and says what to ask for instead.
+            with pytest.raises(ValueError, match="'sobol' draws the offset"):
+                spread(bare, other)
+            continue
+        drawn, caught = drawn_with_warnings(lambda: spread(bare, other))
+        whole, _ = drawn_with_warnings(lambda: spread(offset_fit, other))
+        np.testing.assert_allclose(drawn, whole)
+        assert not any("covariance" in str(w.message) for w in caught)
+
+
 def test_a_report_does_not_warn_of_what_the_default_leaves_out():
     a, b = without_its_covariance(), surv.Weibull.fit(np.linspace(30, 300, 30))
     for diagram in (series(a, b), repaired(a, b), linked(a, b), either(a, b)):
