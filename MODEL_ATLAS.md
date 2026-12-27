@@ -255,9 +255,9 @@ counts weigh kinds, not how often they are used.
 | `Network` | 20 | 51 | 1020 | 297 | 243 | 82 | 132 | 266 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
-| `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
+| `EventTree` | 10 | 18 | 180 | 124 | 10 | 22 | 0 | 24 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 285 | 328 | 19673 | 3948 | 5682 | 2895 | 4293 | 2855 |
+| **All** | 285 | 329 | 19683 | 3948 | 5682 | 2897 | 4293 | 2863 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
