@@ -342,7 +342,10 @@ def beside_a_spare(crews, spare=1000.0, dated=None, runs_to=None, **more):
 
 def histories(rbd, engine="python"):
     run = rbd.simulate_timelines(8760.0, mc_samples=60, seed=1, engine=engine)
-    return run.to_dict()
+    assert run.engine == engine
+    return {
+        key: value for key, value in run.to_dict().items() if key != "engine"
+    }
 
 
 @pytest.mark.parametrize("unfound", UNFOUND.values(), ids=UNFOUND)
