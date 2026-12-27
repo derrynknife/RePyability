@@ -1851,7 +1851,7 @@ def test_the_readme_says_what_is_simulated():
         ],
         "Opportunistic maintenance (renewals at a group's stops)": [
             (
-                repairable["grouped block replacements"],
+                repairable["opportunistic maintenance"],
                 "mean_availability",
                 "refused",
             ),
@@ -2098,7 +2098,7 @@ def test_the_readme_says_what_is_simulated():
             ),
             (group, "spares_demand", "refused"),
             (
-                repairable["grouped block replacements"],
+                repairable["opportunistic maintenance"],
                 "spares_stock",
                 "refused",
             ),

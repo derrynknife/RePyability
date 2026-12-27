@@ -819,11 +819,12 @@ def pair(**work):
     )
 
 
-pair().mean_time_to_first_failure()   # -> 5.218e+06   never replaced before they fail
-pair(preventive={"interval": 4000.0}).mean_time_to_first_failure()   # -> 4.094e+09   at 4,000 h, in no time
-pair(
-    preventive={"interval": 4000.0, "duration": eight_hours}
-).mean_time_to_first_failure()        # -> 1.231e+08   and with 8 h off line each time
+year = 8760.0
+pair().mean_time_to_first_failure() / year   # -> 595.7   years, never replaced before they fail
+at_an_age = pair(preventive={"interval": 4000.0})
+at_an_age.mean_time_to_first_failure() / year / 1000   # -> 467.3   thousand years, at 4,000 h, in no time
+off_line = pair(preventive={"interval": 4000.0, "duration": eight_hours})
+off_line.mean_time_to_first_failure() / year / 1000    # -> 14.05   and with 8 h off line each time
 ```
 
 Nearly every failure of the last pair is one pump failing in the 8 hours that the other is being replaced. A system that planned work takes down has *not* failed, and what fails while it is down for it is no failure of the system: both are the simulation's rules, and those of `first_failure_bounds`. Two such units take up to some seconds, and three sometimes; a larger part is mostly refused. So is a time just after one at which many units are due together at an age, where the levels do not agree closely enough (a looser `rtol` takes it).
