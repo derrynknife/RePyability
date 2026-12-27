@@ -189,6 +189,10 @@ class _EventQueue:
     def empty(self) -> bool:
         return not self._heap
 
+    def next_time(self) -> float:
+        """When the next event falls (``inf`` with none)."""
+        return self._heap[0][0] if self._heap else math.inf
+
     def qsize(self) -> int:
         return len(self._heap)
 
@@ -1292,6 +1296,7 @@ class _Run:
         "_paused_pending",
         "_sound",
         "_shelf",
+        "_reached",
         "_tied",
     )
 
@@ -1363,6 +1368,9 @@ class _Run:
     #: The shelves of spares the components draw on (see ``_shelves``),
     #: or None.
     _shelf: Any
+    #: Of a sub-system that goes in step with its parent (see ``_shelves``):
+    #: the time that the parent has come to, up to which it may go on.
+    _reached: float
     #: The lives that depend on other components, or None.
     _tied: Optional["_TiedLives"]
 
@@ -1370,6 +1378,7 @@ class _Run:
         self._step_sources = None
         self._sound = None
         self._shelf = None
+        self._reached = -math.inf
         self._tied = None
 
 
@@ -1420,6 +1429,15 @@ class Event:
     preventive: bool = field(default=False, compare=False)
     inspection: bool = field(default=False, compare=False)
     missed: bool = field(default=False, compare=False)
+
+
+@dataclass(order=True, slots=True)
+class _Step(Event):
+    """The next event inside a sub-system that shares a shelf of spares with
+    what is outside it, which its own loop has not taken yet (see
+    ``_shelves``): the parent comes to it in time order, and the sub-system
+    then goes on from there. Its ``status`` says nothing of the sub-system's:
+    it is True, so that it is taken among the restorations at its instant."""
 
 
 class _Preventive(NamedTuple):

@@ -401,6 +401,15 @@ and tested against).
   with its copies drawn out. Likewise a standby group's chain (`_standby_chain.py`) copies
   `_events._StandbyGroup`'s rules (switching, spares, repairs), checked by
   `test_repairable_standby.py`.
+- **What waits for a spare has one set of rules** (`_shelves`' text): a
+  failure waits down, work that is due waits with the unit running
+  (`_event_loop._put_off`), an early renewal is not made without one
+  (`_spare_for`), and a crew leaves a test whose spare is not in
+  (`_test_over`). `_replicate` and the sub-systems' `next_event` both take
+  them from there. A sub-system that shares a shelf with what is outside it
+  goes in step with its parent (`_events._Step`); any other runs ahead to its
+  next change. `test_spares_shelf_walked.py` walks the rules and
+  `test_spares_shelf_levels.py` holds a nested system to the flat one.
 - **Whether a job can wait for a crew is asked of the design's copies too**
   (`_crews._with_copies`): an allocation of spare units gives more jobs for
   the same crews, so an allocation asks `_crews_couple` of the diagram as it
