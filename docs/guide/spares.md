@@ -629,9 +629,15 @@ owed.spend                           # -> 278000.0
   one base alone that starts so, whose systems need every part, every point is
   the best, as by `"log-availability"`. With several that is not promised: at
   400 budgets for 80 drawn fleets of two bases, one or both so, and two or three
-  parts, 330 bought the best there is, and the others fell short by 0.015 on
-  average and 0.09 at most. It takes time: 12 s for ten bases and ten parts, one
-  base so, and 6 s with none.
+  parts whose prices are much alike, 330 bought the best there is, and the
+  others fell short by 0.015 on average and 0.09 at most. It takes time: 12 s
+  for ten bases and ten parts, one base so, and 6 s with none.
+- **A budget between two points** of the front buys the first of them, and the
+  rest of it is left. Where a step is long, as the first at a base that is never
+  up is, that can be much: with prices from 1 to 39 the stock was 0.05 less
+  available on average than the best the whole budget buys, and 0.35 at most
+  (22 drawn fleets, 176 budgets). Look at the front's next point, or try a stock
+  of your own (`base_stock=`).
 - A part given by its `"demand_rate"` that is no component of the
   diagram is needed by every system. A part's `"nodes"` say where it
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.
