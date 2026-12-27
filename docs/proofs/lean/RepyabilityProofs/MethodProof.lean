@@ -1,4 +1,5 @@
 import RepyabilityProofs.Method
+import Mathlib.Basic.Real.Basic
 
 /-!
 # The method is right
@@ -169,11 +170,11 @@ theorem rule_parts {D D' : Diagram V (Term P)} (h : Rule D D') :
     · exact ⟨v, (hv.resolve_left e).1, hi⟩
   cases h with
   | bypass v u hv hu h => exact fun x hx i hi => ⟨x, Finset.mem_of_mem_erase hx, hi⟩
-  | series a rest m hm hn hg hc =>
+  | series a rest m hm _ hn hg hc =>
     exact group _ m a _ (fun g h => (hg g h).1) (by rw [Term.parts, opened_parts])
-  | parallel a rest m hm hn hg hs hk =>
+  | parallel a rest m hm _ hn hg hs hk =>
     exact group _ m a _ (fun g h => (hg g h).1) (by rw [Term.parts, opened_parts])
-  | koon a rest m w hm hw hn hg hp hs =>
+  | koon a rest m w hm hw _ hn hg hp hs =>
     exact group _ m a _ (fun g h => (hg g h).1) (by rw [Term.parts])
 
 theorem rules_parts [DecidableEq P] {D : Diagram V P} {D' : Diagram V (Term P)}
@@ -336,15 +337,76 @@ theorem decomposes_right {D : Diagram V P} (hD : D.Valid) {d : Decomposition P}
     exact h4 v hv i (by simpa using hi)
 
 omit [DecidableEq P] in
-/-- Every valid diagram can be worked out, with steps from the graph and with steps from the path
-sets, whatever rules have been applied. -/
-theorem exists_decomposes {D : Diagram V P} (hD : D.Valid) {D' : Diagram V (Term P)}
+/-- Every valid diagram has an order and path sets, whatever rules have been applied. -/
+theorem exists_order_and_paths {D : Diagram V P} (hD : D.Valid) {D' : Diagram V (Term P)}
     (h : Rules D.asTerms D') :
     (∃ order, D'.tidied.Topological order) ∧ ∃ family, SystemPathSets D'.tidied family := by
   obtain ⟨-, h2, -⟩ := rules_change_nothing hD h
   obtain ⟨order, ho⟩ := exists_topological (tidied_valid h2)
   obtain ⟨sets, hs⟩ := exists_pathSets (tidied_valid h2)
   exact ⟨⟨order, ho⟩, _, sets, hs .output (by simp), rfl⟩
+
+omit [DecidableEq P] in
+/-- Every rule leaves fewer vertices. -/
+theorem rule_card {D D' : Diagram V (Term P)} (h : Rule D D') :
+    D'.vertices.card < D.vertices.card := by
+  have group : ∀ (a : V) (rest : List V) (m : V) (x : Term P), rest ≠ [] → (a :: rest).Nodup →
+      (∀ g ∈ a :: rest, g ∈ D.vertices) →
+      (D.replace (a :: rest) m a x).vertices.card < D.vertices.card := by
+    intro a rest m x hne hn hg
+    have e : D.vertices.filter (· ∉ a :: rest) = D.vertices \ (a :: rest).toFinset := by
+      ext v; simp
+    have sub : (a :: rest).toFinset ⊆ D.vertices := fun v hv => hg v (by simpa using hv)
+    have c := Finset.card_sdiff_add_card_eq_card sub
+    rw [List.toFinset_card_of_nodup hn, List.length_cons] at c
+    have := List.length_pos_iff.2 hne
+    have := Finset.card_insert_le m (D.vertices.filter (· ∉ a :: rest))
+    rw [e] at this
+    change (insert m (D.vertices.filter (· ∉ a :: rest))).card < _
+    rw [e]
+    omega
+  cases h with
+  | bypass v u hv hu h => exact Finset.card_erase_lt_of_mem hv
+  | series a rest m hm hne hn hg hc => exact group a rest m _ hne hn fun g h => (hg g h).1
+  | parallel a rest m hm hne hn hg hs hk => exact group a rest m _ hne hn fun g h => (hg g h).1
+  | koon a rest m w hm hw hne hn hg hp hs =>
+    exact group a rest m (.group (.koon (D.k w)) ((a :: rest).map D.part)) hne hn fun g h => (hg g h).1
+
+omit [DecidableEq P] in
+/-- The rules stop: they can be used until none applies. -/
+theorem exists_reduced (D : Diagram V (Term P)) : ∃ D', Rules D D' ∧ ∀ D'', ¬ Rule D' D'' := by
+  induction hn : D.vertices.card using Nat.strong_induction_on generalizing D with
+  | _ n ih =>
+    by_cases h : ∃ D', Rule D D'
+    · obtain ⟨D', h⟩ := h
+      obtain ⟨D'', h1, h2⟩ := ih _ (hn ▸ rule_card h) D' rfl
+      exact ⟨D'', .head h h1, h2⟩
+    · push Not at h
+      exact ⟨D, .refl, h⟩
+
+omit [DecidableEq P] in
+/-- **Every valid diagram can be decomposed.** The rules can be used until none applies, and what is
+left then ends in the way that is meant for it: with no vertex, the system always works; with one,
+it is that vertex's term; and with more, it has both path sets and steps from the graph. -/
+theorem exists_decomposes {D : Diagram V P} (hD : D.Valid) :
+    ∃ D', Rules D.asTerms D' ∧ (∀ D'', ¬ Rule D' D'') ∧
+      ((D'.vertices = ∅ ∧ Decomposes D .always) ∨
+        (∃ v, D'.vertices = {v} ∧ Decomposes D (.one (D'.tidied.part v))) ∨
+        (2 ≤ D'.vertices.card ∧
+          (∃ family, SystemPathSets D'.tidied family ∧
+            Decomposes D (.paths (named D'.tidied family))) ∧
+          ∃ order, D'.tidied.Topological order ∧
+            Decomposes D (.graph (planOfGraph D'.tidied order)))) := by
+  obtain ⟨D', h, hn⟩ := exists_reduced D.asTerms
+  refine ⟨D', h, hn, ?_⟩
+  rcases Nat.lt_or_ge D'.vertices.card 2 with hc | hc
+  · rcases Nat.lt_or_ge D'.vertices.card 1 with h0 | h1
+    · have e := Finset.card_eq_zero.1 (Nat.lt_one_iff.1 h0)
+      exact .inl ⟨e, .always D' h e⟩
+    · obtain ⟨v, e⟩ := Finset.card_eq_one.1 (show D'.vertices.card = 1 by omega)
+      exact .inr (.inl ⟨v, e, .one D' v h e hn⟩)
+  · obtain ⟨⟨order, ho⟩, family, hf⟩ := exists_order_and_paths hD h
+    exact .inr (.inr ⟨hc, ⟨family, hf, .paths D' family h hf⟩, order, ho, .graph D' order h ho⟩)
 
 /-- **The method is right.** For every valid diagram, however it is decomposed, the reliability
 worked out is the sum over the combinations in which the system works, and the unreliability the
@@ -356,6 +418,26 @@ theorem values_eq {D : Diagram V P} (hD : D.Valid) {d : Decomposition P} (h : De
   obtain ⟨h1, h2⟩ := decomposes_right hD h
   rw [Decomposition.values_eq hpq hp h2, Diagram.reliability, Diagram.unreliability,
     total_congr h1, total_congr fun works => not_congr (h1 works)]
+
+omit [DecidableEq P] in
+/-- There is a way to choose the elements to pivot on. -/
+theorem exists_pivots : ∃ pivot : Finset (Finset (Term P)) → Term P, Pivots pivot := by
+  classical
+  refine ⟨fun family => if h : (family.biUnion id).Nonempty then h.choose else .group .series [],
+    fun family hn h0 => ?_⟩
+  obtain ⟨S, hS⟩ := hn
+  obtain ⟨t, ht⟩ : S.Nonempty := Finset.ne_empty_iff_nonempty.1 fun e => h0 (e ▸ hS)
+  have h : (family.biUnion id).Nonempty := ⟨t, Finset.mem_biUnion.2 ⟨S, hS, ht⟩⟩
+  simp only [h, dite_true]
+  exact h.choose_spec
+
+/-- The same for real numbers, with `1 - p` for a part's chance of failing. -/
+theorem values_eq_real {D : Diagram V P} (hD : D.Valid) {d : Decomposition P}
+    (h : Decomposes D d) {pivot : Finset (Finset (Term P)) → Term P} (hp : Pivots pivot)
+    (p : P → ℝ) :
+    d.values pivot p (fun i => 1 - p i) =
+      (D.reliability p fun i => 1 - p i, D.unreliability p fun i => 1 - p i) :=
+  values_eq hD h hp fun i _ => by ring
 
 end Decompositions
 

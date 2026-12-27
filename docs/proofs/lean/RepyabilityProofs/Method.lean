@@ -1,6 +1,7 @@
 import RepyabilityProofs.FromPaths
 import RepyabilityProofs.FromGraph
 import Mathlib.Data.Finset.Option
+import Mathlib.Data.List.ReduceOption
 
 /-!
 # The whole method
@@ -63,16 +64,18 @@ def needing (members : List (Term P)) (k : ℕ) : Option (Term P) :=
       else if k = members.length then some (.group .series (opened .series members))
       else some (.group (.koon k) members)
 
+/-- How many of the `rest` members left a group needs, once the others of its `n` always work. -/
+def Kind.needOfRest : Kind → ℕ → ℕ → ℕ
+  | .series, _, rest => rest
+  | .parallel, n, rest => if rest = n then 1 else 0
+  | .koon k, n, rest => k - (n - rest)
+
 /-- A term without the parts `perfect`, which always work; `none` if it always works. -/
 def Term.fold (perfect : Finset P) : Term P → Option (Term P)
   | part i => if i ∈ perfect then none else some (part i)
   | group kind members =>
-    let rest := (members.map (fold perfect)).reduceOption
-    let working := members.length - rest.length
-    needing rest (match kind with
-      | .series => rest.length
-      | .parallel => if working = 0 then 1 else 0
-      | .koon k => k - working)
+    needing (members.map (fold perfect)).reduceOption
+      (kind.needOfRest members.length (members.map (fold perfect)).reduceOption.length)
 
 /-- The steps without the parts `perfect`: the steps kept, and the slot that each old slot is. -/
 def foldSteps (perfect : Finset P) (steps : List (Term P × ℕ × ℕ)) :

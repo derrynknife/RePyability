@@ -296,12 +296,15 @@ theorem topological_of_isOrdered {D : Diagram V P} {order : List V} (h : isOrder
   simp only [isOrdered, Bool.and_eq_true, decide_eq_true_eq] at h
   exact (remaining_of_orderedFrom h.2).topological h.1
 
-/-- **The calculator is right**: for every diagram, every topological order of it and any weights,
-in any commutative semiring, it gives the sums over every combination. -/
-theorem calculate_eq (D : Diagram V P) (p q : P → K) (le : Counted P → Counted P → Bool)
-    {order : List V} (h : D.Topological order) :
-    calculate D p q le order = (D.reliability p q, D.unreliability p q) := by
-  classical
+/-- The right answers as sums over what a state leads to, one part at a time and nothing added up on
+the way: slow, but short enough for Lean to work out small diagrams by itself. -/
+theorem eq_back {D : Diagram V P} {p q : P → K} {order : List V} (h : D.Topological order) :
+    let start : Counted P :=
+      ((toCome order).map fun w => if .input ∈ D.pred w then min (D.k w) 1 else 0, [])
+    D.reliability p q =
+        back D p q (fun s => if D.k .output ≤ s.1.headD 0 then 1 else 0) order [] start ∧
+      D.unreliability p q =
+        back D p q (fun s => if D.k .output ≤ s.1.headD 0 then 0 else 1) order [] start := by
   have hparts : fresh D order [] = D.parts := by
     ext i
     simp [fresh, Diagram.parts, ← h.all]
@@ -313,17 +316,40 @@ theorem calculate_eq (D : Diagram V P) (p q : P → K) (le : Counted P → Count
     refine List.map_congr_left fun w _ => ?_
     rw [Diagram.soFar_nil]
     split_ifs <;> simp
+  constructor
+  · have := back_eq D p q id order []
+      ((toCome order).map fun w => if .input ∈ D.pred w then min (D.k w) 1 else 0, [])
+    rw [Diagram.reliability, ← hparts, ← total_congr hstart]
+    simp only [id] at this
+    rw [← this]
+    congr 1
+    funext s
+    by_cases hs : D.k .output ≤ s.1.headD 0 <;> simp only [hs, ite_true, ite_false]
+  · have := back_eq D p q Not order []
+      ((toCome order).map fun w => if .input ∈ D.pred w then min (D.k w) 1 else 0, [])
+    rw [Diagram.unreliability, ← hparts, ← total_congr fun works => not_congr (hstart works),
+      ← this]
+    congr 1
+    funext s
+    by_cases hs : D.k .output ≤ s.1.headD 0 <;>
+      simp only [hs, not_true_eq_false, not_false_eq_true, ite_true, ite_false]
+
+/-- **The calculator is right**: for every diagram, every topological order of it and any weights,
+in any commutative semiring, it gives the sums over every combination. -/
+theorem calculate_eq (D : Diagram V P) (p q : P → K) (le : Counted P → Counted P → Bool)
+    {order : List V} (h : D.Topological order) :
+    calculate D p q le order = (D.reliability p q, D.unreliability p q) := by
+  obtain ⟨h1, h2⟩ := eq_back (p := p) (q := q) h
   rw [calculate]
   refine Prod.ext ?_ ?_ <;> dsimp only
-  · rw [sum_filter_eq _ (fun s => @ite K (id (D.k .output ≤ s.1.headD 0)) (Classical.propDecidable _) 1 0)
-      (fun a => by simp), worth_goThrough]
-    simp only [worth, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, add_zero, one_mul]
-    rw [back_eq, hparts, Diagram.reliability]
-    exact total_congr hstart
-  · rw [sum_filter_eq _ (fun s => @ite K (Not (D.k .output ≤ s.1.headD 0)) (Classical.propDecidable _) 1 0)
-      (fun a => by simp), worth_goThrough]
-    simp only [worth, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, add_zero, one_mul]
-    rw [back_eq, hparts, Diagram.unreliability]
-    exact total_congr fun works => not_congr (hstart works)
+  · rw [sum_filter_eq _ (fun s => if D.k .output ≤ s.1.headD 0 then 1 else 0)
+      (fun a => by simp), worth_goThrough, h1]
+    simp [worth]
+  · rw [sum_filter_eq _ (fun s => if D.k .output ≤ s.1.headD 0 then 0 else 1)
+      (fun a => by
+        by_cases hs : D.k .output ≤ a.1.1.headD 0 <;>
+          simp only [hs, decide_true, decide_false, Bool.not_true, Bool.not_false,
+            Bool.false_eq_true, ite_true, ite_false]), worth_goThrough, h2]
+    simp [worth]
 
 end Repyability

@@ -14,7 +14,11 @@ float holds exactly together with its complement.
 Each diagram is worked out in every way that RePyability has: its core's
 steps made from the graph (``"bdd"``) and, where there are not too many of
 them, from the path sets (``"paths"``); and, with numba installed, with the
-search and the replay compiled as well as in Python.
+search and the replay compiled as well as in Python. Then once more with
+some of its parts always working and folded out (``modular.fold``, as a
+``RepairableRBD`` does with its junctions). It also makes sure of the one
+thing that the proof takes as given of the order in which the rules are
+used: that no bypass is left, nor any rule at all once one vertex is.
 
 It needs Lean (``lake`` on the path; see docs/proofs/lean/README.md). It
 ends with an error if there is no Lean, if any two answers differ, or if a
@@ -38,6 +42,7 @@ from surpyval import FixedEventProbability
 
 from repyability import NonRepairableRBD
 from repyability.rbd import _compiled, bdd, modular
+from repyability.rbd.rbd_graph import RBDGraph
 
 LEAN = Path(__file__).resolve().parent.parent / "docs" / "proofs" / "lean"
 CALCULATOR = LEAN / ".lake" / "build" / "bin" / "calculator"
@@ -77,6 +82,10 @@ class Diagram:
         self.join()
         self.repeat(kind == "small")
         self.chances()
+        # A few parts to fold out, drawn apart from all of the above.
+        parts, rng = self.parts(), np.random.default_rng([99, seed])
+        many = int(rng.integers(1, max(2, len(parts) // 4 + 1)))
+        self.perfect = {parts[i] for i in rng.permutation(len(parts))[:many]}
 
     # -- the kinds of diagram ----------------------------------------------
 
@@ -240,8 +249,9 @@ class Diagram:
     def parts(self):
         return sorted(set(self.part))
 
-    def line(self):
-        """The diagram as the calculator reads it."""
+    def line(self, perfect=()):
+        """The diagram as the calculator reads it, the ``perfect`` parts
+        always working."""
         parts = self.parts()
         number = {part: i for i, part in enumerate(parts)}
 
@@ -252,7 +262,9 @@ class Diagram:
             f"{v} {number[self.part[v]]} {self.k[v]} {feeds(self.pred[v])}"
             for v in self.order()
         ]
-        weights = " ".join(str(self.works[part]) for part in parts)
+        weights = " ".join(
+            str(ONE if part in perfect else self.works[part]) for part in parts
+        )
         return f"{BITS} | {weights} | {' ; '.join(fields)}"
 
     def arguments(self):
@@ -291,14 +303,32 @@ def ways(numba):
         yield "path sets, compiled", "paths", True
 
 
-def few_paths(rbd):
-    """Whether the core that is left has few enough ways through."""
-    aliases = rbd._component_aliases()
+def reduced(d):
+    """What the rules of the reduction leave of a diagram, as
+    ``modular.decompose`` uses them."""
+    edges, lives, k = d.arguments()
+    graph = RBDGraph()
+    graph.add_edges_from(edges)
+    for v, needs in k.items():
+        graph.nodes[v]["k"] = needs
+    aliases = {v: part for v, part in lives.items() if isinstance(part, int)}
     reduction = modular._Reduction(
-        rbd.G, "s", "t", pinned=set(aliases) | set(aliases.values())
+        graph, "s", "t", pinned=set(aliases) | set(aliases.values())
     )
     reduction.run()
-    return modular._path_count(reduction) <= MOST_PATHS
+    return reduction
+
+
+def rules_left(reduction):
+    """The rules that still apply somewhere, and whether that matters: a
+    bypass anywhere, or any rule with one vertex left, could change an
+    answer. Any other only leaves the core larger than it need be."""
+    alive = sorted(reduction.alive)
+    for rule in ("_bypass", "_series", "_parallel", "_koon"):
+        for v in [modular._SINK, *alive]:
+            if getattr(reduction, rule)(v):
+                return rule, rule == "_bypass" or len(alive) == 1
+    return None, False
 
 
 def compare(jobs):
@@ -309,7 +339,7 @@ def compare(jobs):
     start = time.perf_counter()
     lean = subprocess.run(
         [str(CALCULATOR)],
-        input="".join(d.line() + "\n" for d in diagrams),
+        input="".join(f"{d.line()}\n{d.line(d.perfect)}\n" for d in diagrams),
         capture_output=True,
         text=True,
     )
@@ -326,14 +356,16 @@ def compare(jobs):
         "refused": [],
     }
     for i, d in enumerate(diagrams):
-        said = lines[i] if i < len(lines) else f"stopped: {lean.stderr[:200]}"
+        said = " ".join(lines[2 * i : 2 * i + 2])
         try:
             exact = [int(x, 16) for x in said.split(" ")]
             whole = ONE ** len(d.parts())
-            if len(exact) != 2 or sum(exact) != whole:
+            if len(exact) != 4 or sum(exact) != 2 * whole:
                 raise ValueError
         except ValueError:
-            found["skipped"].append((d.name, f"the calculator: {said}"))
+            found["skipped"].append(
+                (d.name, f"the calculator: {(said or lean.stderr)[:200]}")
+            )
             continue
         if min(x for x in exact if x) * 2**1000 < whole:
             found["skipped"].append((d.name, "too small for a float"))
@@ -342,8 +374,25 @@ def compare(jobs):
     return found
 
 
+def few_paths(d, found):
+    """Whether the core that the rules leave has few enough ways through to
+    list them; and look whether they left a rule to use."""
+    try:
+        reduction = reduced(d)
+        few = modular._path_count(reduction) <= MOST_PATHS
+        rule, matters = rules_left(reduction)
+        found["met"]["a rule left that changes no answer"] += bool(rule)
+    except Exception as error:
+        rule, matters, few = f"{type(error).__name__}: {error}", True, False
+    if matters:
+        found["wrong"].append(
+            (len(d.pred), d.name, "the rules", f"left: {rule}")
+        )
+    return few
+
+
 def compare_one(d, exact, whole, numba, found):
-    listed = None
+    listed = few_paths(d, found)
     for way, method, compiled in ways(numba):
         if method == "paths" and not listed:
             continue
@@ -354,6 +403,9 @@ def compare_one(d, exact, whole, numba, found):
         try:
             rbd = d.build()
             values = [float(rbd.sf(1.0)), float(rbd.ff(1.0))]
+            values += without(d, rbd)
+            if way == "graph":
+                meet(d, rbd, found["met"])
         except Exception as error:  # Any error at all is a difference.
             if "too meshed" in str(error):
                 known = d.name in REFUSED
@@ -368,11 +420,9 @@ def compare_one(d, exact, whole, numba, found):
         finally:
             spent = time.perf_counter() - start
             found["seconds"][way] = found["seconds"].get(way, 0.0) + spent
-        if listed is None:
-            listed = few_paths(rbd)
-            meet(d, rbd, found["met"])
         found["compared"][way] += 1
-        for what, value, right in zip(("sf", "ff"), values, exact):
+        names = ("sf", "ff", "folded, working", "folded, failing")
+        for what, value, right in zip(names, values, exact):
             off = off_by(value, right, whole)
             if off > TOLERANCE:
                 found["wrong"].append(
@@ -391,6 +441,15 @@ def compare_one(d, exact, whole, numba, found):
         found["largest"]["vertices"], len(d.pred)
     )
     found["largest"]["parts"] = max(found["largest"]["parts"], len(d.parts()))
+
+
+def without(d, rbd):
+    """The chances of working and failing with the ``perfect`` parts folded
+    out of the structure."""
+    p = {v: int(d.works[v]) / ONE for v in d.parts() if v not in d.perfect}
+    folded = modular.fold(rbd._decomposition(), d.perfect)
+    works, fails = folded.probabilities(p, {v: 1.0 - x for v, x in p.items()})
+    return [float(works), float(fails)]
 
 
 def off_by(value, right, whole):
@@ -489,18 +548,19 @@ def main():
     print(f"{time.perf_counter() - begun:.0f} s ({spent}, over all cores).")
     if not _compiled.available():
         print("numba is not installed: nothing was compared compiled.")
-    if refused:
-        print(
-            f"{len(refused)} more that RePyability refuses as too meshed, "
-            "as it is known to (REFUSED): no answer to compare."
-        )
     if skipped:
         print(f"\n{len(skipped):,} DIAGRAMS SKIPPED, of which:")
         for name, why in skipped[:10]:
             print(f"  {name}: {why}")
     if wrong:
-        names = len({w[1] for w in wrong})
-        print(f"\nWRONG in {names:,} diagrams, the smallest first:")
+        names = {w[1] for w in wrong}
+        numbers = {w[1] for w in wrong if "the right answer" in w[3]}
+        print(
+            f"\nWRONG in {len(names):,} diagrams ({len(numbers):,} with a "
+            "wrong number, the rest with an error), the smallest first:"
+        )
+        count = Counter(way for _, way in {(w[1], w[2]) for w in wrong})
+        print("  " + ", ".join(f"{k}: {v:,}" for k, v in count.items()))
         for _, name, way, what in wrong[:5]:
             print(f"  {name}, by {way}: {what}")
         kind, seed = wrong[0][1].split(" ")
@@ -510,9 +570,13 @@ def main():
         else:
             edges, lives, k = smallest.arguments()
             print(f"  edges = {edges}\n  fails = {lives}\n  k = {k}")
+    known = (
+        f"{diagrams:,} of {len(jobs):,} diagrams compared; {len(refused):,} "
+        "refused by RePyability as too meshed, as it is known to (REFUSED)"
+    )
     if wrong or skipped or diagrams + len(refused) != len(jobs):
-        sys.exit("FAILED")
-    print("Every answer that RePyability gives agrees.")
+        sys.exit(f"FAILED. {known}, and {len(skipped):,} more skipped.")
+    print(f"Every answer agrees. {known}.")
 
 
 if __name__ == "__main__":

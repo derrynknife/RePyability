@@ -833,15 +833,15 @@ theorem rule_changes_nothing {D' : Diagram V (Term P)} (hD : D.Valid) (hS : D.Se
     exact ⟨fun x hx => hS.sound x (Finset.mem_of_mem_erase hx),
       fun x hx => hS.once x (Finset.mem_of_mem_erase hx),
       fun x hx y hy => hS.apart x (Finset.mem_of_mem_erase hx) y (Finset.mem_of_mem_erase hy)⟩
-  | series a rest m hm hn hg hc =>
+  | series a rest m hm _ hn hg hc =>
     obtain ⟨h1, h2⟩ := series_rule hD hm hg hc
     exact ⟨h1, h2, hS.put hn hg (Term.sound_group.2 ⟨by simp, opened_sound (sound _ hg)⟩)
       (by rw [Term.parts, opened_parts])⟩
-  | parallel a rest m hm hn hg hs hk =>
+  | parallel a rest m hm _ hn hg hs hk =>
     obtain ⟨h1, h2⟩ := parallel_rule hD hm hg hs hk
     exact ⟨h1, h2, hS.put hn hg (Term.sound_group.2 ⟨by simp, opened_sound (sound _ hg)⟩)
       (by rw [Term.parts, opened_parts])⟩
-  | koon a rest m w hm hw hn hg hp hs =>
+  | koon a rest m w hm hw _ hn hg hp hs =>
     have e : ((D.replace (a :: rest) m a
         (.group (.koon (D.k w)) ((a :: rest).map D.part))).withK w 1) =
         D.put (a :: rest) m a (.group (.koon (D.k w)) ((a :: rest).map D.part))

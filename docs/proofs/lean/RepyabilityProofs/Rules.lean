@@ -64,7 +64,8 @@ def opened (kind : Kind) (terms : List (Term P)) : List (Term P) :=
     | .group kind' members => if kind' = kind then members else [.group kind' members]
 
 open Diagram in
-/-- One use of one rule, on any vertices that meet its condition. `m` is a new vertex. -/
+/-- One use of one rule, on any vertices that meet its condition. `m` is a new vertex, and a group
+(`a` and the `rest`) has two members or more. -/
 inductive Rule : Diagram V (Term P) → Diagram V (Term P) → Prop
   /-- A vertex can never matter if its only predecessor also feeds everything it feeds, each of
   which needs one predecessor. (`_bypass`) -/
@@ -73,14 +74,14 @@ inductive Rule : Diagram V (Term P) → Diagram V (Term P) → Prop
       Rule D (D.without v)
   /-- A chain: each vertex's only successor has it as its only predecessor. (`_series`) -/
   | series (D : Diagram V (Term P)) (a : V) (rest : List V) (m : V) : m ∉ D.vertices →
-      (a :: rest).Nodup → (∀ v ∈ a :: rest, v ∈ D.vertices ∧ D.Alone v) →
+      rest ≠ [] → (a :: rest).Nodup → (∀ v ∈ a :: rest, v ∈ D.vertices ∧ D.Alone v) →
       (a :: rest).IsChain (fun u v => D.succ u = {.vertex v} ∧ D.pred (.vertex v) = {.vertex u}) →
       Rule D (D.replace (a :: rest) m a
         (.group .series (opened .series ((a :: rest).map D.part))))
   /-- Vertices with the same predecessors, successors and `k`, whose successors each need one.
   (`_parallel`) -/
   | parallel (D : Diagram V (Term P)) (a : V) (rest : List V) (m : V) : m ∉ D.vertices →
-      (a :: rest).Nodup → (∀ v ∈ a :: rest, v ∈ D.vertices ∧ D.Alone v) →
+      rest ≠ [] → (a :: rest).Nodup → (∀ v ∈ a :: rest, v ∈ D.vertices ∧ D.Alone v) →
       (∀ v ∈ rest, D.pred (.vertex v) = D.pred (.vertex a) ∧ D.succ v = D.succ a ∧
         D.k (.vertex v) = D.k (.vertex a)) →
       (∀ w ∈ D.succ a, D.k w = 1) →
@@ -89,7 +90,7 @@ inductive Rule : Diagram V (Term P) → Diagram V (Term P) → Prop
   /-- All the predecessors of `w`, with the same predecessors and `k`, that feed only `w`.
   (`_koon`) -/
   | koon (D : Diagram V (Term P)) (a : V) (rest : List V) (m : V) (w : Target V) :
-      m ∉ D.vertices → w ∈ D.targets → (a :: rest).Nodup →
+      m ∉ D.vertices → w ∈ D.targets → rest ≠ [] → (a :: rest).Nodup →
       (∀ v ∈ a :: rest, v ∈ D.vertices ∧ D.Alone v) →
       D.pred w = ((a :: rest).map Source.vertex).toFinset →
       (∀ v ∈ a :: rest, D.pred (.vertex v) = D.pred (.vertex a) ∧ D.succ v = {w} ∧
