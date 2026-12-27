@@ -50,6 +50,13 @@ release between minors that only adds (0.19.1).
 - Seeded results on a duty plan that changes over time move for units dead on
   arrival: tested ones as above, and others by a rounding of the time of their
   failures (some 1e-14 of an hour in 300 h).
+- A simulation started from a state (`NodeState`) in which a tested unit may
+  have failed since its last test left such a unit down until its next test,
+  though its component's `"upgrade"` replaces it before that. A unit with a
+  Weibull life of 100 h (shape 2), at an age of 500 h, last tested 400 h ago
+  and next in 600 h, with its upgrade in 300 h, was given as available for 39%
+  of the next 1,000 h, and is for 70%, as `mission_availability` has it. Since
+  0.21.
 
 ## [0.22] - 2026-12-26
 
