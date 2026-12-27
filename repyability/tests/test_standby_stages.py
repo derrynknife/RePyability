@@ -435,3 +435,21 @@ def test_slopes_of_units_that_wear_keep_the_unit_of_time():
     assert 1000.0 * slopes["reliability.alpha"] == pytest.approx(
         apart, rel=2e-3
     )
+
+
+def test_the_counts_go_on_from_one_stretch_of_time_to_the_next():
+    # Each stretch is worked out by itself: a short window across where one
+    # begins counts what comes in it, and not how far the two are apart.
+    group_ = _standby_stages.Group(3, 2, 0.0, 1.0, 1, None, LIFE, MENDED)
+    curve = _standby_stages.over_time(group_, 3000.0)
+    begins = curve.spans[0].begins
+    assert 0.0 < begins < 3000.0
+    edges = begins + np.array([-0.01, 0.01])
+    for kind, rate in (
+        ("failures", curve.intensity(edges)),
+        ("corrective", curve._at(edges)[4]),
+    ):
+        counts = curve.events(edges)[kind]
+        assert np.diff(counts)[0] == pytest.approx(
+            0.02 * rate.mean(), rel=5e-3
+        )
