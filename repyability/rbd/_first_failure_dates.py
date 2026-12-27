@@ -804,6 +804,17 @@ class Followed:
             kept.append((component, component.build(asked)))
             return kept[-1][1]
 
+        #: The longest of its typical lives; and whether some never end.
+        lives = [
+            each.lives()[0]
+            for each in system.components
+            if isinstance(each, Component)
+        ]
+        self.long = max(
+            (life.typical for life in lives if life.typical < math.inf),
+            default=0.0,
+        )
+        self.may_last = any(life.never > 0.0 for life in lives)
         # (Those alike are one, but for their place.)
         self.built = [build(system.components[i]) for i in system.alike]
         self.kinds = [each.until for each in self.built]
@@ -1155,15 +1166,25 @@ class Followed:
                 each <= _NEVER or abs(each - rate) <= 1e-7 * each
             ):
                 if each <= _NEVER:
-                    return math.inf
+                    if self.may_last or not self._fails():
+                        return math.inf
+                    raise Unaffordable(
+                        "It fails too seldom to be told from one that never "
+                        "does"
+                    )
                 return float(row[size + 1] + (now - row)[size + 1] / share)
             row, rate = now, each
         raise Unaffordable("Its states do not settle")
 
+    def _fails(self) -> bool:
+        """Whether the system ever fails."""
+        ways = [self.joint.generator, *self.maps.values()]
+        return any(np.any(way[: self.size, self.size]) for way in ways)
+
     def _on_no_dates(self) -> Tuple[np.ndarray, float]:
         """The states' chances once nothing is on dates any more, and a time
         to follow them by."""
-        now = max(self.since, self.over.span)
+        now = max(self.since, self.over.span, self.long)
         for each in self.built:
             if each.dates is not None and each.until is None:
                 if each.dates.period < math.inf:

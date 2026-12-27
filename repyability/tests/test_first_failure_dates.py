@@ -20,6 +20,7 @@ from repyability import (
     Shocks,
 )
 from repyability.rbd import _joint_stages
+from repyability.rbd._phase_type import NotSettled
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -40,6 +41,10 @@ def by_age(interval, **more):
 
 def block(interval, **more):
     return by_age(interval, policy="block", **more)
+
+
+def by_dates(times):
+    return {"preventive": {"replace_at": times}}
 
 
 def checked(interval, **more):
@@ -563,6 +568,25 @@ def test_units_that_never_fail_make_the_mean_infinite():
     # (Mended at once, one is never down as the other fails.)
     unit = spec(WEARS, **block(200.0))
     assert beside([unit, unit]).mean_time_to_first_failure() == math.inf
+
+
+@pytest.mark.parametrize(
+    "shape, mend",
+    [(4.0, LN([math.log(1e-7), 0.5])), (2.5, E([1e2])), (4.0, E([1e3]))],
+)
+def test_a_pair_that_seldom_fails_does_not_last_for_ever(shape, mend):
+    # Two units that wear, both replaced twice at first: their mean time to
+    # failing together is next to one over how often they do in the long run
+    # without that, or it is refused. (The first pair's was given as infinite.)
+    life = W([8000.0, shape])
+    pair = beside([spec(life, mend, **by_dates([10.0, 20.0]))] * 2)
+    often = beside([spec(life, mend)] * 2).system_failure_frequency()
+    try:
+        mean = pair.mean_time_to_first_failure()
+    except NotSettled:
+        assert often < 1e-12
+    else:
+        assert mean == pytest.approx(1.0 / often, rel=RTOL)
 
 
 def test_a_chain_too_large_is_refused(monkeypatch):
