@@ -12,6 +12,18 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **Large diagrams refused as too meshed that are not.** The vertices of what
+  the reduction leaves are decided in the cheapest of a few orders, and none of
+  them kept to one branch before starting the next. A fourth now does, back
+  from the output. Twenty bridges side by side, their edges listed a layer at a
+  time, were refused and are now worked out in hundredths of a second; so are
+  18 of 7,200 random diagrams (152 to 305 nodes) that a check against exact
+  answers had to leave out. A diagram that was worked out before gives the same
+  reliability, but for the last digit or so where the order changes.
+- `core_structure` could return a core for a diagram that reduces fully: a vote
+  whose inputs became alike only once another node was found never to matter
+  was sometimes left as it was, depending on the order of the nodes. No
+  reliability was wrong.
 - With surpyval 0.36, a band from a fit that is not at a maximum of its
   likelihood (its `maximum` is `"unverified"` or `"no finite maximum"`) comes
   with one warning that names the component, or for `RepairOrReplace` the
