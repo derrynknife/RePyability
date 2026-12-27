@@ -606,6 +606,31 @@ def test_no_unit_of_time_changes_the_answer(unit):
         assert apart(given, one.first_failure_sf(times)) < 1e-6
 
 
+@pytest.mark.parametrize("sure", [0.0, 300.0, 1027.0, 1e5])
+@pytest.mark.parametrize("beside_it", [False, True], ids=["alone", "beside"])
+def test_the_last_of_the_given_replacements_has_a_life_of_its_own(
+    sure, beside_it
+):
+    """Replaced at 100 and 250 and no more: with a guaranteed life the one
+    put in at 250 lasts that long and then its own, however many times 250
+    that is. Beside one that is always up again at once, for ever."""
+    late = spec(W([1000.0, 2.0], gamma=sure), **by_dates([100.0, 250.0]))
+    if beside_it:
+        rbd = beside([late, spec(E([0.01]))])
+        assert rbd.mean_time_to_first_failure() == math.inf
+        return
+
+    def lasts(age):
+        return np.exp(-((np.maximum(age - sure, 0.0) / 1000.0) ** 2))
+
+    first = quad(lasts, 0.0, 100.0)[0] if sure < 100.0 else 100.0
+    then = quad(lasts, 0.0, 150.0)[0] if sure < 150.0 else 150.0
+    whole = sure + 1000.0 * math.gamma(1.5)
+    right = first + lasts(100.0) * (then + lasts(150.0) * whole)
+    rbd = in_a_row([late])
+    assert rbd.mean_time_to_first_failure() == pytest.approx(right, rel=1e-6)
+
+
 def test_a_unit_replaced_on_dates_beside_one_that_outlasts_it():
     """In series: the mean is the sum over the dates of what the first is up
     in each, given that both have lasted to it."""
