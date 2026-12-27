@@ -1212,6 +1212,8 @@ def require(rbd) -> None:
             says
             + "cover maintenance groups, which stop their members together"
         )
+    if rbd._shutdowns:
+        _refuse(says + "cover shutdowns, which hold components off line")
     if rbd.dependencies:
         _refuse(says + "cover dependencies between components")
     if rbd._crews_couple():
