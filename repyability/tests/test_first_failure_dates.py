@@ -16,6 +16,7 @@ from repyability import (
     BetaFactor,
     CCFGroup,
     NodeState,
+    PerfectReliability,
     RepairableRBD,
     Shocks,
 )
@@ -563,6 +564,54 @@ def test_units_that_never_fail_make_the_mean_infinite():
     # (Mended at once, one is never down as the other fails.)
     unit = spec(WEARS, **block(200.0))
     assert beside([unit, unit]).mean_time_to_first_failure() == math.inf
+
+
+@pytest.mark.parametrize("off", [0.0, 5.0], ids=["in no time", "off line"])
+def test_a_shock_that_strikes_a_unit_the_system_does_not_need(off):
+    """The system is up while ``a`` is, whatever ``b`` does: ``a`` lasts from
+    one replacement to the next if neither its life nor a shock ends first,
+    and no shock strikes it while it is off line."""
+    long, rate = 250.0, 4e-3
+    more = {"duration": FIXED([off])} if off else {}
+    unit = spec(W([300.0, 2.0]), W([20.0, 1.5]), **by_age(long, **more))
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t"), ("a", "j"), ("j", "t")],
+        {"a": unit, "b": unit, "j": PerfectReliability},
+        ccf_groups=[CCFGroup(["a", "b"], Shocks(rate, 0.6, 1e-3))],
+    )
+    rate = 0.6 * rate + 1e-3
+
+    def lasts(t):
+        each = np.floor(t / (long + off))
+        ran = np.minimum(t - each * (long + off), long)
+        whole = (long / 300.0) ** 2 + rate * long
+        return np.exp(-each * whole - (ran / 300.0) ** 2 - rate * ran)
+
+    times = np.array([40.0, 252.0, 400.0, 1300.0])
+    assert rbd.analysis_routes()["first_failure_sf"].route == "numerical"
+    assert apart(rbd.first_failure_sf(times), lasts(times)) < RTOL
+    of_one = quad(lasts, 0.0, long)[0] + off * lasts(long)
+    mean = of_one / (1.0 - lasts(long))
+    assert rbd.mean_time_to_first_failure() == pytest.approx(mean, rel=RTOL)
+
+
+@pytest.mark.parametrize(
+    "shape, mend",
+    [(4.0, LN([math.log(1e-7), 0.5])), (2.5, E([1e2])), (4.0, E([1e3]))],
+)
+def test_a_pair_that_seldom_fails_does_not_last_for_ever(shape, mend):
+    # Two units that wear, both replaced twice at first: their mean time to
+    # failing together is next to one over how often they do in the long run
+    # without that, or it is refused. (The first pair's was given as infinite.)
+    life = W([8000.0, shape])
+    pair = beside([spec(life, mend, **by_dates([10.0, 20.0]))] * 2)
+    often = beside([spec(life, mend)] * 2).system_failure_frequency()
+    try:
+        mean = pair.mean_time_to_first_failure()
+    except NotSettled:
+        assert often < 1e-12
+    else:
+        assert mean == pytest.approx(1.0 / often, rel=RTOL)
 
 
 def test_a_chain_too_large_is_refused(monkeypatch):

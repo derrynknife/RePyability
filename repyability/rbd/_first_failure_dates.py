@@ -1604,12 +1604,18 @@ class Factors:
             }
             return structure.probabilities(at, shape=(len(up),))[0] > 0.5
 
-        causes = [
-            (cause.rate, tuple(sorted(place[m] for m in cause.struck)))
+        # (Members that the system does not need are left out: with a group
+        # all that it needs is one module.)
+        struck = [
+            (
+                cause.rate,
+                tuple(sorted(place[m] for m in cause.struck if m in place)),
+            )
             for cause in (
                 _ccf_groups._shared_causes(rbd) if rbd.ccf_groups else ()
             )
         ]
+        causes = [(rate, members) for rate, members in struck if members]
         return System(
             [each[node] for node in module],
             _alike(rbd, module, _first_failure._alike(rbd, module, states)),
