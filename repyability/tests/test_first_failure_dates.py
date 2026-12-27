@@ -566,6 +566,57 @@ def test_units_that_never_fail_make_the_mean_infinite():
     assert beside([unit, unit]).mean_time_to_first_failure() == math.inf
 
 
+@pytest.mark.parametrize("unit", [1e-6, 1e6])
+def test_no_unit_of_time_changes_the_answer(unit):
+    """Three wearing units tested together, struck by shocks, any of which
+    fails the system; a short-lived unit beside one that lasts; and a unit
+    replaced on dates in series with one that outlasts it by far. The states
+    that stand for a life once grew with the root of the unit of time, and
+    rounding with them."""
+
+    def systems(u):
+        worn = spec(W([1.5e5 * u, 3.2]), E([0.036 / u]), **checked(250.0 * u))
+        yield beside(
+            [worn] * 3, 3, ccf_groups=[CCFGroup([*"abc"], Shocks(1e-4 / u))]
+        )
+        yield beside(
+            [
+                spec(W([400.0 * u, 2.0]), E([0.05 / u]), **checked(100.0 * u)),
+                spec(E([1e-4 / u]), E([0.05 / u])),
+            ]
+        )
+        yield in_a_row(
+            [
+                spec(W([500.0 * u, 2.0]), **block(100.0 * u)),
+                spec(W([9e6 * u, 3.0])),
+            ]
+        )
+
+    times = np.array([200.0, 4000.0])
+    for one, other in zip(systems(1.0), systems(unit)):
+        given = other.mean_time_to_first_failure() / unit
+        right = one.mean_time_to_first_failure()
+        assert given == pytest.approx(right, rel=1e-6)
+        given = other.first_failure_sf(times * unit)
+        assert apart(given, one.first_failure_sf(times)) < 1e-6
+
+
+def test_a_unit_replaced_on_dates_beside_one_that_outlasts_it():
+    """In series: the mean is the sum over the dates of what the first is up
+    in each, given that both have lasted to it."""
+    every, scale, last = 100.0, 500.0, 9e6
+    rbd = in_a_row([spec(W([scale, 2.0]), **block(every)), spec(W([last, 3]))])
+    points, weights = np.polynomial.legendre.leggauss(8)
+    t = np.arange(20000)[:, None] * every + (points + 1.0) * every / 2.0
+    lasts = np.exp(
+        -np.floor(t / every) * (every / scale) ** 2
+        - (np.mod(t, every) / scale) ** 2
+        - (t / last) ** 3
+    )
+    right = (lasts * weights).sum() * every / 2.0
+    assert rbd.mean_time_to_first_failure() == pytest.approx(right, rel=1e-6)
+
+
 @pytest.mark.parametrize("off", [0.0, 5.0], ids=["in no time", "off line"])
 def test_a_shock_that_strikes_a_unit_the_system_does_not_need(off):
     """The system is up while ``a`` is, whatever ``b`` does: ``a`` lasts from

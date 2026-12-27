@@ -1675,9 +1675,7 @@ class Factors:
         parts += [one for system in self.systems for one in system.components]
         out: List[Time] = []
         for one in parts:
-            if isinstance(one, Units):
-                out.append(begun(one.group.life)[0])
-            elif isinstance(one, Component) and one.schedule is None:
+            if isinstance(one, Component) and one.schedule is None:
                 first = one.first()
                 out += [one.lives()[0]] + ([] if first is None else [first])
         return out
@@ -1698,7 +1696,8 @@ class Factors:
         cycle = _repeat([each.period for each in every])
         since = max((each.since for each in every), default=0.0)
         # A life that nothing replaces is as likely to end in one cycle as in
-        # the last only if these are not short beside it.
+        # the last only if these are not short beside it, or beside the
+        # system's own.
         lives = self._unreplaced()
         bends = [float(b) for life in lives for b in life.breaks]
         since = max([since, *bends])
@@ -1707,8 +1706,10 @@ class Factors:
         )
         if cycle == math.inf and all(e.period == math.inf for e in every):
             cycle = max([long, since, *(c.long for c in self.chains)]) or 1.0
-        elif cycle < long:
-            cycle *= math.ceil(long / cycle)
+        while (
+            cycle < long and self.chances(np.array([since + cycle]))[1] < 0.5
+        ):
+            cycle += cycle
         if cycle == math.inf:
             raise Unaffordable(
                 "The dates of its components do not repeat together, so its "
