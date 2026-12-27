@@ -238,6 +238,8 @@ correction never lets a result be further off.
 <!-- accuracy:start -->
 RePyability 0.22 against version 1 of the standard: 86,969 results of 687 problems, the drawn ones for 20 seeds each.
 
+Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 140 results of one problem.
+
 | Result | Checks | Refused | Warned | Worst error |
 | --- | ---: | ---: | ---: | ---: |
 | `AlphaFactor.decompose` | 16 |  |  | none |
@@ -271,6 +273,8 @@ RePyability 0.22 against version 1 of the standard: 86,969 results of 687 proble
 | `EventTree.criticality_importance` | 33 |  |  | 0.0000005% |
 | `EventTree.exceedance_frequencies` | 80 |  |  | none |
 | `EventTree.expected_consequence` | 100 |  |  | none |
+| `EventTree.expected_consequence_uncertainty` | 40 |  |  | none |
+| `EventTree.expected_consequence_uncertainty` (simulated) | 100 |  |  | 2.6 standard errors |
 | `EventTree.from_open_psa` | 20 |  |  | none |
 | `EventTree.fussell_vesely` | 20 |  |  | 0.04% |
 | `EventTree.importances` | 120 |  |  | 0.04% |

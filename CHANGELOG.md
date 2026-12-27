@@ -51,6 +51,11 @@ release between minors that only adds (0.19.1).
   of the method, not of the Python, so `scripts/check_against_lean.py` compares
   the package with a calculator proven right in the same place, on 7,200
   random diagrams, before each release. The package itself does not need Lean.
+- **How sure an event tree's total risk is.**
+  `EventTree.expected_consequence_uncertainty()` gives the spread of the
+  expected consequence, and of each outcome's part and share of it, over
+  plausible values of the tree's numbers, drawn as
+  `outcome_frequencies_uncertainty()` draws them.
 
 ### Changed
 
@@ -59,9 +64,43 @@ release between minors that only adds (0.19.1).
   and neither is it of the models in `diagram.spec()` or a plan's `spec()`,
   which no longer equals the spec the plan was read from. A model read back
   from a diagram is the diagram's own: change the one you gave, not that one.
+- A band drawn by default (no `uncertainty` given) warns of each part whose
+  life or repair surpyval fitted to data another way than by maximum
+  likelihood (`how="MSE"`, `"MPS"`, `"MOM"` or `"MPP"`). Such a fit has no
+  covariance to draw from, so it is left as it was fitted and the band is too
+  narrow; until now only the guide said so. The bands are the same.
+- The values over time of a part replaced at an age and kept in service through
+  an upgrade (`"replace_in_service": False`) take about a third to a sixth of
+  the time: seconds, where a year of them took up to half a minute. The units
+  first put in after the upgrade were followed in more groups than they need.
 
 ### Fixed
 
+- **Parts replaced at an age by work whose length has a heavy tail**, as a
+  log-logistic of shape under 2 or a lognormal of a spread of 4 (most jobs
+  short, a few hundreds of times as long): every value over time after the first
+  replacement was wrong, in 0.21 and 0.22 alike, and so were those of a part
+  replaced at an age that starts in such a repair, or can be dead on arrival
+  and has such repairs. Each job was taken for one of exactly the average
+  length, or followed in steps of hours to years. A part of `Weibull([1000, 2])` replaced at 500 h by work of
+  `LogLogistic([10, 1.05])` was given an availability of 0.51 at 1,900 h, where
+  it is 0.94. The long-run values, the simulation, and heavy-tailed repairs of
+  parts with no replacement age were right.
+- **A life, repair or replacement of infinite mean (a tail heavier still, as a
+  log-logistic of shape 1 or less) has its long-run values.** They were nan, or
+  contradicted each other, and one such part made the whole system's nan. A
+  part whose mean life is infinite is up in the long run (availability 1,
+  failure frequency 0), one whose mean repair is infinite is down (0 and 0), and
+  one with both is refused, saying what to ask instead, as neither ever takes a
+  settled share of the time. A tested part of such a life, refused after 20
+  seconds, is worked out at once. `NonRepairable`'s own `mean_availability` and
+  `failure_frequency` do the same.
+- A life of shape under 1 replaced at an age no longer gives two numpy warnings
+  from inside the package. Its values were right.
+- `run_to_failure`, `scheduled_replacement`, `failure_finding`,
+  `failure_finding_window` and `optimal_failure_finding_interval`, given the
+  model of a life in place of a part, raised an `AttributeError` about the
+  package's own names. They now say to give `NonRepairable(model)`.
 - **Large diagrams refused as too meshed that are not.** The vertices of what
   the reduction leaves are decided in the cheapest of a few orders, and none of
   them kept to one branch before starting the next. A fourth now does, back

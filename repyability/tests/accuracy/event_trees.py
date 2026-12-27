@@ -868,6 +868,109 @@ def uncertain_events(rng):
         )
 
 
+@drawn("closed form: a product of lognormals is lognormal")
+def a_risk_known_roughly(rng):
+    """The total risk of an initiating event and headings known by
+    lognormals, each heading with an event of its own. Where only the last
+    outcome costs anything, the total is a product of lognormals; where
+    each does, its mean is that at each one's mean; and a share of two
+    outcomes rises with the one chance between them."""
+    n_draws = 2000
+
+    def known(low, high):
+        """A lognormal with its median between two powers of ten."""
+        return st.lognorm(
+            float(rng.uniform(0.1, 0.8)),
+            scale=float(10 ** rng.uniform(low, high)),
+        )
+
+    def spread(names, costs):
+        """The risk of a tree of the headings ``names``, each path an
+        outcome with one of the ``costs``."""
+        paths = [(S,) + (None,) * (len(names) - 1)]
+        paths += [
+            (F,) * i + (S,) + (None,) * (len(names) - 1 - i)
+            for i in range(1, len(names))
+        ]
+        paths.append((F,) * len(names))
+        return EventTree(
+            float(rate.mean()),
+            [(name, float(chances[name].mean())) for name in names],
+            {path: str(i) for i, path in enumerate(paths)},
+            {str(i): cost for i, cost in enumerate(costs)},
+        ).expected_consequence_uncertainty(
+            uncertainty={
+                None: {"frequency": rate},
+                **{name: {"p": chances[name]} for name in names},
+            },
+            n_draws=n_draws,
+            seed=int(rng.integers(2**31)),
+        )
+
+    def quantiles(result, band, right, density):
+        """A band's median and 95th percentile."""
+        for q in (0.5, 0.95):
+            yield Answer(
+                result,
+                float(np.quantile(band.samples, q)),
+                right(q),
+                standard_error=math.sqrt(q * (1 - q) / n_draws)
+                / density(right(q)),
+            )
+
+    rate = known(-3, 0)
+    chances = {f"H{i}": known(-4, -2) for i in range(rng.integers(1, 5))}
+    names = list(chances)
+    said = "EventTree.expected_consequence_uncertainty "
+
+    cost = float(10 ** rng.uniform(-2, 4))
+    worst = spread(names, [0.0] * len(names) + [cost])
+    each = [rate, *chances.values()]
+    total = st.lognorm(
+        math.hypot(*(law.args[0] for law in each)),
+        scale=cost * math.prod(law.kwds["scale"] for law in each),
+    )
+    at_means = cost * math.prod(float(law.mean()) for law in each)
+    yield Answer(said + "total", worst.total.nominal, at_means)
+    yield from quantiles(said + "total", worst.total, total.ppf, total.pdf)
+
+    costs = [float(10 ** rng.uniform(-2, 4)) for _ in range(len(names) + 1)]
+    mean, left = 0.0, float(rate.mean())
+    for name, cost in zip(names, costs):
+        fails = float(chances[name].mean())
+        mean += left * (1 - fails) * cost
+        left *= fails
+    mean += left * costs[-1]
+    several = spread(names, costs).total
+    yield Answer(said + "total", several.nominal, mean)
+    yield Answer(
+        said + "total",
+        several.mean,
+        mean,
+        standard_error=several.std / math.sqrt(n_draws),
+    )
+
+    first, last = costs[0], costs[-1]
+    p = chances["H0"]
+
+    def share(q):
+        return last * p.ppf(q) / (last * p.ppf(q) + first * (1 - p.ppf(q)))
+
+    def density(part):
+        """That of the share: of the chance it is at, by how fast that
+        changes with the share."""
+        at = first * part / (last * (1 - part) + first * part)
+        by = first * last / (last * (1 - part) + first * part) ** 2
+        return p.pdf(at) * by
+
+    yield from quantiles(
+        said + "shares",
+        spread(["H0"], [first, last]).shares["1"],
+        share,
+        density,
+    )
+
+
 @drawn("closed form: a repaired unit's failures and downtime, integrated")
 def uncertain_initiator(rng):
     """An initiating event that is either of two repaired units failing

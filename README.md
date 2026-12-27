@@ -347,6 +347,7 @@ Which analyses each model type has (the method; — where it has none):
 | Of each phase's failure probability | — | — | — | — | `phase_failure_probabilities_uncertainty` | — | — |
 | Of the expected time a mission runs | — | — | — | — | `expected_mission_time_uncertainty` | — | — |
 | Of each sequence's and outcome's frequency | — | — | — | — | — | `sequence_frequencies_uncertainty` | — |
+| Of the expected consequence | — | — | — | — | — | `expected_consequence_uncertainty` | — |
 | Of the cost rate | — | `expected_cost_rate_uncertainty` | — | — | — | — | — |
 | Of the net present value | — | `expected_npv_uncertainty` | — | — | — | — | — |
 | **Design and maintenance** | | | | | | | |

@@ -55,7 +55,6 @@ from repyability.rbd._measures import life_edges
 from repyability.rbd._model_utils import (
     has_density,
     model_mean,
-    never_fails,
 )
 from repyability.rbd._point_availability import Atoms, BlockCurve
 from repyability.rbd.results import ReplacementCycle
@@ -147,7 +146,7 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         return r.EXACT, "the long run of the repair crews' Markov chain"
     for check in (
         partial(_requirements._require_perfect_repair, rbd),
-        partial(_requirements._require_times, rbd),
+        partial(_requirements._require_a_long_run, rbd),
         partial(_shocked, rbd),
     ):
         message = r.refusal(partial(check, node))
@@ -462,7 +461,7 @@ def _node_availability(rbd, node) -> float:
     own."""
     _require_not_upgraded(rbd, node)
     _requirements._require_perfect_repair(rbd, node)
-    _requirements._require_times(rbd, node)
+    _requirements._require_a_long_run(rbd, node)
     if rbd._crews_couple():
         chain = _crews._crew_chain(rbd)
         if node in chain.nodes:
@@ -471,7 +470,7 @@ def _node_availability(rbd, node) -> float:
     rbd = _shocked(rbd, node)
     if node in rbd._imperfect:
         terms = _minimal_cycle_terms(rbd, node)
-        return terms.up / terms.length
+        return _share(terms.up, terms.length)
     if node in rbd._standby:
         return _standby_long_run(rbd, node).availability
     if node in rbd._inspection:
@@ -498,7 +497,7 @@ def _node_availability(rbd, node) -> float:
         component = rbd.components[node]
         return float(np.atleast_1d(component.mean_availability())[0])
     up, cycle, _, _ = _maintenance_cycle(rbd, node, schedule)
-    return min(1.0, up / cycle)
+    return _share(up, cycle)
 
 
 def _node_unavailability(rbd, node) -> float:
@@ -509,11 +508,11 @@ def _node_unavailability(rbd, node) -> float:
     value is constant over the long-run grid, and while the crews do
     not couple the components (see ``_long_run_unavailabilities``)."""
     _requirements._require_perfect_repair(rbd, node)
-    _requirements._require_times(rbd, node)
+    _requirements._require_a_long_run(rbd, node)
     rbd = _shocked(rbd, node)
     if node in rbd._imperfect:
         terms = _minimal_cycle_terms(rbd, node)
-        return min(1.0, (terms.failed + terms.planned) / terms.length)
+        return _share(terms.failed + terms.planned, terms.length)
     if node in rbd._standby:
         return _standby_long_run(rbd, node).unavailability
     component = rbd.components[node]
@@ -523,13 +522,10 @@ def _node_unavailability(rbd, node) -> float:
     # Down for each failure's repair (before the age, its probability from
     # the model's own ff), and for the maintenance.
     _, cycle, fails, survives = _maintenance_cycle(rbd, node, schedule)
-    maintenance = (
-        0.0 if schedule.duration is None else model_mean(schedule.duration)
+    down = _spent(fails, component.time_to_replace) + _spent(
+        survives, schedule.duration
     )
-    down = (
-        fails * model_mean(component.time_to_replace) + survives * maintenance
-    )
-    return min(1.0, down / cycle)
+    return _share(down, cycle)
 
 
 def _node_failed(rbd, node) -> float:
@@ -548,13 +544,13 @@ def _node_failed(rbd, node) -> float:
     if node in rbd._imperfect:
         _requirements._require_perfect_repair(rbd, node)
         terms = _minimal_cycle_terms(rbd, node)
-        return min(1.0, terms.failed / terms.length)
+        return _share(terms.failed, terms.length)
     schedule = rbd._preventive.get(node)
     if schedule is None or schedule.duration is None:
         return _node_unavailability(rbd, node)
     assert schedule.policy == "age", "a calendar's profile, not a constant"
     _, cycle, fails, _ = _maintenance_cycle(rbd, node, schedule)
-    return min(1.0, fails * model_mean(component.time_to_replace) / cycle)
+    return _share(_spent(fails, component.time_to_replace), cycle)
 
 
 def _failed_at(rbd, times: np.ndarray) -> dict:
@@ -1581,8 +1577,9 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
             )
         component = rbd.components[node]
         repair = _group_repair(rbd, node)
-        if never_fails(component.reliability) > 0.0:
-            # Sooner or later a unit that never fails operates, for good.
+        if math.isinf(model_mean(component.reliability)):
+            # Sooner or later a unit that never fails operates, for good, or
+            # its units' lives are, on average, without end beside a repair.
             return _standby_chain.StandbyLongRun(1.0, 0.0, 0.0, 0.0)
         if rbd._standby[node].dormancy_factor != 0.0:
             if _standby_crews(rbd) != 1:
@@ -1638,7 +1635,7 @@ def _node_frequencies(rbd, node) -> Tuple[float, float, float]:
 
     _require_not_upgraded(rbd, node)
     _requirements._require_perfect_repair(rbd, node)
-    _requirements._require_times(rbd, node)
+    _requirements._require_a_long_run(rbd, node)
     rbd = _shocked(rbd, node)
     component = rbd.components[node]
     if isinstance(component, RepairableRBD):
@@ -1706,14 +1703,10 @@ def _minimal_cycle_terms(rbd, node) -> _MinimalTerms:
     cycle = _requirements._minimal_cycle_model(rbd, node)
     component = rbd.components[node]
     schedule = rbd._preventive.get(node)
-    repair = model_mean(component.time_to_replace)
-    maintenance = (
-        0.0
-        if schedule is None or schedule.duration is None
-        else model_mean(schedule.duration)
+    failed = _spent(cycle.failures, component.time_to_replace)
+    planned = _spent(
+        cycle.maintained, None if schedule is None else schedule.duration
     )
-    failed = cycle.failures * repair
-    planned = cycle.maintained * maintenance
     return _MinimalTerms(
         cycle.up,
         cycle.up + failed + planned,
@@ -1723,6 +1716,22 @@ def _minimal_cycle_terms(rbd, node) -> _MinimalTerms:
         failed,
         planned,
     )
+
+
+def _spent(times: float, model) -> float:
+    """The mean time a cycle spends on work of a time's ``model`` (None for
+    none) that it has a mean of ``times`` in: none on work it never has,
+    however long that takes."""
+    if model is None or not times > 0.0:
+        return 0.0
+    return times * model_mean(model)
+
+
+def _share(part: float, cycle: float) -> float:
+    """The share of the time that a cycle spends in a ``part`` of it: all of
+    it in one whose mean is infinite (no more than one is: see
+    ``_require_a_long_run``), and none in the others then."""
+    return 1.0 if math.isinf(part) else min(1.0, part / cycle)
 
 
 def _maintenance_cycle(
@@ -1764,13 +1773,10 @@ def _maintenance_cycle(
         np.ravel(component.reliability_function(schedule.interval))[0]
     )
     fails = _failed_by(component, schedule.interval)
-    maintenance = (
-        0.0 if schedule.duration is None else model_mean(schedule.duration)
-    )
     cycle = (
         up
-        + fails * model_mean(component.time_to_replace)
-        + survives * maintenance
+        + _spent(fails, component.time_to_replace)
+        + _spent(survives, schedule.duration)
     )
     cache[key] = (up, cycle, fails, survives)
     return cache[key]
