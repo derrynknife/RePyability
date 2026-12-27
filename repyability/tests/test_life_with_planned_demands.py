@@ -26,6 +26,7 @@ from repyability.rbd._demands import (
 )
 from repyability.rbd.serialisation import rbd_from_json, rbd_to_json
 from repyability.tests.catalogue import E, W
+from repyability.utils.own_models import own
 
 FIXED = surv.FixedEventProbability.from_params
 ONE = [("s", "a"), ("a", "t")]
@@ -522,7 +523,7 @@ def test_a_probability_of_0_leaves_the_life():
             }
         },
     )
-    assert rbd.components["a"].reliability is LIFE
+    assert rbd.components["a"].reliability is own(LIFE)
 
 
 def test_every_demand_fails_it_with_a_probability_of_1():
