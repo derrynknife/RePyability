@@ -91,7 +91,7 @@ The Python makes a voting group only for a vertex that needs two or more; the Le
 
 ```
 lake exe cache get     # Mathlib, already built
-lake build             # every proof, and the calculator: a minute or two
+lake build             # every proof, and the calculator: less than a minute more
 ```
 
 And at the top of the repository, by hand before each release:
@@ -155,7 +155,7 @@ raised, or a rule left to use.
 | Series | the earlier vertex may feed others; the later one may have other predecessors; a repeated part let in |
 | Parallel | what the group feeds may need several; the members may feed different things; they may differ in `k`; a repeated part let in |
 | Votes | a repeated part let in; a member may feed others; the members may differ in `k`; they may differ in predecessors |
-| The formula of a vote | the last member counted one too low |
+| The formula of a vote | one working member too few counts as enough |
 | The replay | the two branches swapped |
 | The steps from the graph | a count stops one short of `k`; a repeated part's value is forgotten |
 | The steps from the path sets | a repeated part counts as several; a failed part's sets are kept |
