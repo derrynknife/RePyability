@@ -13,9 +13,10 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
-from surpyval.recurrent import CrowAMSAA, GeneralizedRenewal
+from surpyval.recurrent import ARI, CrowAMSAA, GeneralizedRenewal
 
 from repyability.maintenance import FailureLimitPolicy
+from repyability.rbd.routes import Refused
 from repyability.repairable import (
     Repairable,
     minimal_repair_time_to_nth_failure,
@@ -334,3 +335,30 @@ def test_the_simulations_seed_goes_by_random_state():
     rep.cost([50.0], seed=7, mc_samples=50)
     rep.expected_time_to_nth_failure(1, seed=7, mc_samples=50)
     assert ("mcf", 7) in model.seen and ("count", 7) in model.seen
+
+
+def test_the_time_to_a_failure_that_may_never_come_is_refused():
+    # Each repair takes some of a falling intensity away, and once it has
+    # taken all of it the unit never fails again: surpyval 0.36 refuses to
+    # simulate it to a number of failures, and its reason is passed on,
+    # with what to ask instead.
+    model = ARI.from_params([100.0, 0.7], 0.5)
+    try:
+        model.count_terminated_simulation(1, items=1, random_state=0)
+    except ValueError:
+        pass
+    else:
+        pytest.skip("surpyval before 0.36 gives such a failure a time")
+    unit = Repairable(model)
+    unit.set_repair_and_overhaul_costs(1.0, 10.0)
+    routes = unit.analysis_routes()
+    for name, ask in (
+        ("expected_time_to_nth_failure", {"n": 3}),
+        ("find_optimal_replacement_failure_count", {}),
+        ("optimal_failure_limit_policy", {}),
+    ):
+        with pytest.raises(Refused, match="stop failing for good") as error:
+            getattr(unit, name)(seed=1, mc_samples=20, **ask)
+        assert "Ask for optimal_overhaul_policy" in str(error.value)
+        assert "overhaul policy instead" in routes[name].may_refuse
+    assert unit.cost_rate(200.0, seed=1, mc_samples=200) > 0
