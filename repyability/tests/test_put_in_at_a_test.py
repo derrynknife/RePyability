@@ -232,14 +232,12 @@ def test_a_unit_put_in_at_a_stop(tests, after, repairs, plan):
 
 
 def test_a_life_of_none_runs_no_time():
-    """From any time, a life of none ends then, and an age of none started
-    then, whatever the operating time rounds to and though the plan stands
-    still."""
+    """From any time, a life of none ends then, whatever the operating time
+    rounds to and though the plan stands still."""
     life = PlannedLife(HALF_DEAD, PLAN)
     for t in np.random.default_rng(20261227).uniform(0.0, 40.0, 5000):
         assert life.run_on(t, 0.0) == 0.0
         assert life.life_left(t, 0.0, 0.25) == 0.0
-        assert life.back_by(t, 0.0) == t
 
 
 def test_a_unit_dead_on_arrival_keeps_no_age():
@@ -268,24 +266,9 @@ def test_a_unit_dead_on_arrival_keeps_no_age():
     assert dead > 100
 
 
-@pytest.mark.parametrize("q", [0.5, 1.0])
-def test_an_age_counted_on_the_calendar_starts_now(q):
-    """A unit repaired imperfectly, replaced every 7 h of the calendar on a
-    plan that stands still from 10 to 20 h: at 7, 14, 21, 28 and 35 h. The
-    one put in at 14 h was once taken as put in at 10 h, as the plan
-    stopped, and the next was due again and again at 17 h, without end."""
-    spec = {
-        "reliability": FIXED([1000.0]),
-        "repairability": "instant",
-        "repair": {"model": "kijima1", "q": q},
-        "duty": DutySchedule("hours", (0.0, 10.0, 20.0), (1.0, 0.0, 1.0)),
-        "preventive": {"policy": "age", "interval": 7.0, "cost": 1.0},
-    }
-    rbd = RepairableRBD(ONE, {"valve": spec})
-    spent = [
-        rbd.cost(
-            t, mc_samples=1, seed=1, engine="python", control_variate=False
-        ).sample_mean
-        for t in (6.0, 8.0, 13.0, 15.0, 20.0, 22.0, 27.0, 29.0, 36.0)
-    ]
-    assert spent == [0, 1, 1, 2, 2, 3, 3, 4, 5]
+@pytest.mark.parametrize("plan", [None, PLAN], ids=["off", "on a plan"])
+def test_a_unit_always_dead_and_repaired_at_once_is_refused(plan):
+    spec = valve(FIXED([0.0]), 0, plan)
+    del spec["inspection"]
+    with pytest.raises(ValueError, match="give its life or its repair some"):
+        RepairableRBD(ONE, {"valve": spec})

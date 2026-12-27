@@ -227,3 +227,87 @@ def test_a_tested_unit_is_replaced_once_at_its_upgrade(repair, duration):
             assert each.max() == 1
         error = each.std(ddof=1) / math.sqrt(runs)
         assert abs(each.mean() - right) <= Z * error + 1e-12
+
+
+# -- a unit that had failed, unseen, before 0 -------------------------------
+
+
+def aged_spare(crews=None, at=100.0, **more):
+    """A pump beside a tested spare, upgraded at ``at``."""
+    return RepairableRBD(
+        [("s", "pump"), ("s", "spare"), ("pump", "t"), ("spare", "t")],
+        {
+            "pump": {"reliability": E([1 / 50]), "repairability": E([1 / 10])},
+            "spare": {
+                "reliability": W([200.0, 2.0]),
+                "repairability": E([1 / 10]),
+                "inspection": {"interval": 500.0},
+                "upgrade": {"at": at, "reliability": W([400.0, 2.0]), **more},
+            },
+        },
+        repair_crews=crews,
+    )
+
+
+#: Last known up at an age of 50 h, 250 h ago: it has most likely failed
+#: since, and its next test is at 250 h.
+UNSEEN = {"spare": NodeState(age=300.0, since_scheduled=250.0)}
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["replaced", "kept"])
+@pytest.mark.parametrize("at", [0.5, 100.0, 250.0, 400.0])
+def test_a_unit_failed_unseen_before_0_is_replaced_at_its_upgrade(at, kept):
+    # At 250 the upgrade comes in place of the test due then, and at 400
+    # after it; a unit kept waits for its test either way.
+    rbd = aged_spare(at=at, replace_in_service=not kept)
+    run = rbd.availability(
+        1000.0, mc_samples=4000, seed=1, state=UNSEEN, **plain()
+    )
+    exact = rbd.mission_availability(1000.0, state=UNSEEN)
+    mine = run.mean_availability_interval()
+    assert abs(mine.estimate - exact) < Z * mine.standard_error
+
+
+def test_a_unit_known_to_have_failed_is_down_until_its_upgrade():
+    # A life of 100 h put in 300 h ago and last tested 250 h ago has failed
+    # since: down until 80 h, then up with a life that outlasts the window.
+    fixed = surv.ExactEventTime.from_params
+    rbd = one(
+        fixed(100.0),
+        inspection={"interval": 500.0},
+        upgrade={"at": 80.0, "reliability": fixed(1e6)},
+    )
+    state = {"a": NodeState(age=300.0, since_scheduled=250.0)}
+    runs = rbd.simulate_timelines(1000.0, mc_samples=3, seed=1, state=state)
+    for line in runs.components["a"]:
+        assert not line.up and list(line.changes) == [80.0]
+
+
+def test_a_unit_waiting_for_its_upgrade_from_0_takes_no_crew():
+    # Upgraded to a life that does not fail in the window, the spare asks
+    # for no crew where it has failed by 0: so one crew does what two do.
+    def histories(crews):
+        rbd = RepairableRBD(
+            [("s", "pump"), ("s", "spare"), ("pump", "t"), ("spare", "t")],
+            {
+                "pump": {
+                    "reliability": E([1 / 50]),
+                    "repairability": E([1 / 10]),
+                },
+                "spare": {
+                    "reliability": surv.ExactEventTime.from_params(100.0),
+                    "repairability": E([1 / 10]),
+                    "inspection": {"interval": 500.0},
+                    "upgrade": {
+                        "at": 200.0,
+                        "reliability": surv.ExactEventTime.from_params(1e6),
+                    },
+                },
+            },
+            repair_crews=crews,
+        )
+        return rbd.simulate_timelines(
+            1000.0, mc_samples=60, seed=1, state=UNSEEN
+        ).to_dict()
+
+    assert histories(1) == histories(2)
