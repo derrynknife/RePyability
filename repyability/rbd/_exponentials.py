@@ -570,6 +570,10 @@ def stages(
         raise Unaffordable(_TOO_WIDE)
     ends, due = out.T @ ends, out.T @ due
     mass = -np.linalg.solve(passing, ends + due)
+    # The directions are so long that what is in them goes by the root of the
+    # unit of time: made the same in any, the most that one counts for 1.
+    most = np.abs(mass).max()
+    ends, due, mass = ends / most, due / most, mass / most
     begins = into @ start
     begins = begins / (begins @ mass)
     if never:
