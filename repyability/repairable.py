@@ -67,6 +67,7 @@ from repyability.rbd._processes import (
 )
 from repyability.rbd.routes import AnalysisRoutes, Refused
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import numpy_seed, outside_level
 
 # Simulation draws used to estimate E[N(t)] for a simulation-backed
@@ -193,6 +194,7 @@ def _check_surpyval_model(model) -> None:
     )
 
 
+@owns_models
 @refuse_removed_names
 class Repairable:
     """Repairable component with optimal overhaul and failure-limit policies.

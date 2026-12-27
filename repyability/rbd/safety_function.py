@@ -67,6 +67,7 @@ from repyability.utils.checks import (
 )
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
+from repyability.utils.own_models import owns_models
 
 #: The demand modes of IEC 61508-4, and the measure each one's SIL is
 #: read from.
@@ -334,6 +335,7 @@ def _repair_model(value, name: str):
         ) from None
 
 
+@owns_models
 @dataclass(frozen=True)
 class SafetyChannel:
     """One channel of a safety function, as plain data: its failure rates
@@ -831,6 +833,7 @@ def _alike(stage: _Stage, name: str) -> None:
         )
 
 
+@owns_models
 @refuse_removed_names
 class SafetyFunction:
     """A safety function: channels voted M-out-of-N, with proof tests,

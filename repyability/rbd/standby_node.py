@@ -5,6 +5,7 @@ import numpy as np
 
 from repyability.utils.checks import simulation_options, whole_number
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._dependent_lifetimes import (
@@ -193,6 +194,7 @@ class _ExponentialStandbySurvival:
         return self.shape / self.rate
 
 
+@owns_models
 @refuse_removed_names
 class StandbyModel(LifeRoutes):
     """A k-out-of-n standby arrangement, from cold through warm to hot.

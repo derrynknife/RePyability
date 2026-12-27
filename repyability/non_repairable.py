@@ -32,6 +32,7 @@ from repyability.rbd.standby_node import StandbyModel
 from repyability.utils import checks
 from repyability.utils.checks import is_number, no_distribution, real_array
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 from repyability.utils.roots import last_within
 
 FAILURE = 1
@@ -118,6 +119,7 @@ def _cost_rates(cp, cu, ages, R):
     return rates
 
 
+@owns_models
 @refuse_removed_names
 class NonRepairable:
     """A component renewed by replacement ("as good as new").

@@ -67,6 +67,7 @@ from repyability.rbd._model_utils import reached
 from repyability.rbd._point_availability import _guaranteed
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+from repyability.utils.own_models import owns_models
 from repyability.utils.roots import last_within
 from repyability.utils.vectors import dot, just_after, just_before
 
@@ -757,6 +758,7 @@ def _test_times(test_times, window: float) -> np.ndarray:
     return times[times < just_before(window)]
 
 
+@owns_models
 def failure_finding_window(
     protective,
     test_times,

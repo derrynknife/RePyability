@@ -41,6 +41,7 @@ from repyability.utils.checks import (
     simulation_options,
     structure_method,
 )
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from . import _barlow_proschan, _ccf_modules
@@ -384,6 +385,7 @@ def _check_model(node, model) -> None:
     )
 
 
+@owns_models
 class NonRepairableRBD(RBD):
     """A reliability block diagram (RBD) of non-repairable components.
 

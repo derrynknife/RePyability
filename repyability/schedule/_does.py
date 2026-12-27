@@ -11,6 +11,7 @@ from typing import Any, List, Optional
 import numpy as np
 
 from repyability.utils import checks
+from repyability.utils.own_models import owns_models
 
 from ._task import Task, _done_at
 
@@ -49,6 +50,7 @@ class Replaces:
         return "replaces the part with a new one"
 
 
+@owns_models
 @dataclass(frozen=True)
 class Finds:
     """What a task does: it tests ``device``, a protective device (a
