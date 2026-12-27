@@ -613,3 +613,62 @@ def test_what_is_still_refused():
         beside([wears, wears]).first_failure_sf(
             100.0, state={"a": NodeState(age=10.0, due_in=20.0)}
         )
+
+
+# -- the mean of parts that each fail the system ------------------------------
+
+
+@pytest.mark.parametrize("unit", [1e-6, 1.0, 1e6])
+@pytest.mark.parametrize(
+    "life",
+    [
+        dict(params=[588.0, 2.7]),
+        dict(params=[588.0, 0.8]),
+        dict(params=[500.0, 2.0], gamma=300.0),
+        dict(params=[588.0, 2.7], f0=0.1),
+    ],
+    ids=["wears", "infant", "guaranteed", "some dead"],
+)
+def test_the_mean_of_a_unit_tested_in_no_time_is_its_life_s(life, unit):
+    # Whatever its tests do, it first fails as its first life ends.
+    given = dict(life, params=[life["params"][0] * unit, life["params"][1]])
+    if "gamma" in given:
+        given["gamma"] *= unit
+    model = surv.Weibull.from_params(**given)
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": model,
+                "repairability": surv.Exponential.from_params([0.05 / unit]),
+                "inspection": {"interval": 350.0 * unit, "offset": 90 * unit},
+            }
+        },
+    )
+    assert rbd.mean_time_to_first_failure() == pytest.approx(
+        float(model.mean()), rel=1e-6
+    )
+
+
+def test_the_mean_beside_a_part_that_nothing_replaces():
+    # One replaced every 100, one that lasts 3,000 at the least: next to none
+    # of the second fail in the first cycles, and it is not taken for one that
+    # never does. By quadrature, a cycle at a time.
+    short = surv.Weibull.from_params([1000.0, 3.0])
+    long = surv.Weibull.from_params([2000.0, 4.0], gamma=3000.0)
+    mended = surv.Exponential.from_params([0.1])
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            "a": {
+                "reliability": short,
+                "repairability": mended,
+                "preventive": {"interval": 100.0, "policy": "block"},
+            },
+            "b": {"reliability": long, "repairability": mended},
+        },
+    )
+    x = (np.arange(10_000 * 20) + 0.5) / 20.0
+    kept = short.sf(100.0) ** np.floor(x / 100.0) * short.sf(x % 100.0)
+    right = float(np.sum(kept * long.sf(x))) / 20.0
+    assert rbd.mean_time_to_first_failure() == pytest.approx(right, rel=1e-4)

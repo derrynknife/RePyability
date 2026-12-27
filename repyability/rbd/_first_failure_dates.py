@@ -1663,6 +1663,25 @@ class Factors:
             return self.chains[0].mean()
         return self._summed()
 
+    def _unreplaced(self) -> List[Time]:
+        """The lives of the units that no planned work replaces."""
+        parts = [one.component for one in self.alone]
+        parts += [one for system in self.systems for one in system.components]
+        out: List[Time] = []
+        for one in parts:
+            if isinstance(one, Units):
+                out.append(begun(one.group.life)[0])
+            elif isinstance(one, Component) and one.schedule is None:
+                first = one.first()
+                out += [one.lives()[0]] + ([] if first is None else [first])
+        return out
+
+    def _may_last(self, lives: List[Time]) -> bool:
+        """Whether it may never fail."""
+        return any(life.never > 0.0 for life in lives) or any(
+            chain.may_last for chain in self.chains
+        )
+
     def _summed(self) -> float:
         """The mean where several factors fail the system, from the chance
         that none has: over one cycle of their dates after another, until as
@@ -1672,22 +1691,31 @@ class Factors:
         every = [each for each in dates if each is not None]
         cycle = _repeat([each.period for each in every])
         since = max((each.since for each in every), default=0.0)
+        # A life that nothing replaces is as likely to end in one cycle as in
+        # the last only if these are not short beside it.
+        lives = self._unreplaced()
+        bends = [float(b) for life in lives for b in life.breaks]
+        since = max([since, *bends])
+        long = max(
+            (t.typical for t in lives if t.typical < math.inf), default=0
+        )
         if cycle == math.inf and all(e.period == math.inf for e in every):
-            # Nothing is on dates any more: as long as the longest of its
-            # lives, say.
-            cycle = max([since, *(s.longest() for s in self.systems)]) or 1.0
+            cycle = max([long, since, *(c.long for c in self.chains)]) or 1.0
+        elif cycle < long:
+            cycle *= math.ceil(long / cycle)
         if cycle == math.inf:
             raise Unaffordable(
                 "The dates of its components do not repeat together, so its "
                 "mean time to a failure has no end to follow them to"
             )
-        cuts = sorted(
-            {
-                t
-                for each in every
-                for t in _until(each, (since + cycle) * WITHIN)
-            }
-        )
+        cuts = {
+            t for each in every for t in _until(each, (since + cycle) * WITHIN)
+        }
+        cuts.update(bends)
+        if len(cuts) > MOST_DATES:
+            raise Unaffordable(
+                "Its mean time to a failure takes too many dates"
+            )
         whole = np.unique([0.0, *cuts, since, since + cycle])
         first = whole[whole <= since]
         again = whole[whole >= since] - since
@@ -1706,8 +1734,12 @@ class Factors:
                 return total
             lost = (gone[1] - gone[0]) if gone[1] < 0.5 else left[0] - left[1]
             share = lost / left[0]
-            if share <= _NEVER:
-                return math.inf
+            if share <= _NEVER and k:
+                if share == 0.0 or self._may_last(lives):
+                    return math.inf
+                raise Unaffordable(
+                    "It fails too seldom to be told from one that never does"
+                )
             settled = k > 1 and abs(share - rate) <= 1e-7 * share
             if settled or own <= 1e-9 * share * total:
                 return total + own / share
