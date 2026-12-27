@@ -1602,10 +1602,10 @@ class Runner:
         if not self._capacity.markov:
             return self._capacity.evaluate(self._nodes, up)
         # Some of the bits say which state a Markov component is in.
-        chains = self._model.upkeep[self._kernel._CHAINS][0]
+        chains: Any = self._model.upkeep[self._kernel._CHAINS]
         followed = {
             node: (int(row[6]), bits)
-            for node, row in zip(self._nodes, chains)
+            for node, row in zip(self._nodes, chains[0])
             for bits in [_state_bits(self._rbd).get(node)]
             if bits is not None and row[6] >= 0
         }
