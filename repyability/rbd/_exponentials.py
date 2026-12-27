@@ -509,11 +509,14 @@ def stages(
     last: float = math.inf,
     planned: float = math.inf,
     sharp: bool = True,
+    moments: int = 1,
 ) -> Stages:
     """``time`` in stages, as close as ``exponentials`` has it (with the
     same arguments), one that is ended at the age ``planned`` if it has not
     ended by then. What ends of itself is right to a share of what does,
-    however little that is."""
+    however little that is. So is what is left of it, on average and in so
+    many ``moments``: how likely another unit, that wears, is to fail before
+    it is over goes by the higher ones."""
     if planned == math.inf and time.rate:
         return one_stage(time.rate)
     if planned < math.inf:
@@ -558,6 +561,9 @@ def stages(
     left = slowness @ (ends + due)
     mean = start @ slowness @ left
     seen = np.column_stack([ends / size, due, left / mean])
+    for _ in range(moments - 1):
+        more = slowness @ seen[:, -1]
+        seen = np.column_stack([seen, more / (start @ slowness @ more)])
     into, out = _directions(start, matrix, seen, tol)
     passing = out.T @ matrix @ into.T
     if np.linalg.eigvals(passing).real.max() >= 0.0:

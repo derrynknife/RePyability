@@ -1404,7 +1404,7 @@ def test_the_readme_says_what_is_simulated():
             (rbd, analysis, route)
             for rbd in (
                 repairable["replaced on condition"],
-                repairable["opportunistic maintenance"],
+                repairable["grouped block replacements"],
                 crowd,
             )
             for analysis, route in (
@@ -1851,7 +1851,7 @@ def test_the_readme_says_what_is_simulated():
         ],
         "Opportunistic maintenance (renewals at a group's stops)": [
             (
-                repairable["opportunistic maintenance"],
+                repairable["grouped block replacements"],
                 "mean_availability",
                 "refused",
             ),
@@ -2098,7 +2098,7 @@ def test_the_readme_says_what_is_simulated():
             ),
             (group, "spares_demand", "refused"),
             (
-                repairable["opportunistic maintenance"],
+                repairable["grouped block replacements"],
                 "spares_stock",
                 "refused",
             ),

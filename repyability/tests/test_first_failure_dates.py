@@ -154,24 +154,22 @@ def test_in_a_row_in_no_time_each_by_itself():
 
 def by_intervals(lives, T, intervals):
     """The chance that two units, tested every ``T`` and mended at once when
-    found failed, have not both failed in one interval, after each: over how
-    many intervals old each is."""
-    chance, out = {(0, 0): 1.0}, []
+    found failed, have not both failed in one interval, after each: by how
+    many intervals old each is (rows, columns)."""
+    ages = T * np.arange(intervals + 1)
+    f, g = (
+        1.0 - np.nan_to_num(life.sf(ages + T) / life.sf(ages))
+        for life in lives
+    )
+    chance, out = np.zeros((intervals + 1,) * 2), []
+    chance[0, 0] = 1.0
     for _ in range(intervals):
-        after: dict = {}
-        for (i, j), p in chance.items():
-            f, g = (
-                1.0 - float(life.sf((k + 1) * T) / life.sf(k * T))
-                for life, k in zip(lives, (i, j))
-            )
-            for there, share in (
-                ((i + 1, j + 1), (1 - f) * (1 - g)),
-                ((0, j + 1), f * (1 - g)),
-                ((i + 1, 0), (1 - f) * g),
-            ):
-                after[there] = after.get(there, 0.0) + p * share
+        after = np.zeros_like(chance)
+        after[1:, 1:] = (chance * np.outer(1 - f, 1 - g))[:-1, :-1]
+        after[0, 1:] = (chance * np.outer(f, 1 - g)).sum(axis=0)[:-1]
+        after[1:, 0] = (chance * np.outer(1 - f, g)).sum(axis=1)[:-1]
         chance = after
-        out.append(sum(chance.values()))
+        out.append(chance.sum())
     return np.array(out)
 
 
@@ -181,6 +179,11 @@ def test_two_that_wear_tested_together_by_hand():
     x = T * np.arange(1, 26)
     right = by_intervals(lives, T, 25)
     assert apart(pair.first_failure_sf(x), right) <= 2e-4
+    # (Far ahead, by cycles taken together, each by itself.)
+    pair = beside([spec(W([1000.0, 2.5]), **checked(100.0))] * 2)
+    right = by_intervals([W([1000.0, 2.5])] * 2, 100.0, 350)
+    for k in (90, 200, 350):
+        assert apart(pair.first_failure_sf(100.0 * k), right[k - 1]) <= 2e-4
 
 
 # -- failures at random: the chain written out --------------------------------

@@ -41,6 +41,9 @@ _MOST_PLACES = 20_000
 MOST_WORK = 1.5e12
 #: The terms of the exponential's series, over a span that few leave in.
 _TERMS, _FEW = 16, 0.5
+#: How many products of whole matrices are done in the time of one of a
+#: matrix kept by its entries.
+_SPARSE = 15
 
 
 class Act(NamedTuple):
@@ -432,15 +435,25 @@ class Work:
 class Over:
     """What a chain's states become over any length of time, by its
     ``generator``, whose spans are doubled (see the module's notes); so many
-    of them make the length that is asked for ``often``, if there is one."""
+    of them make the length that is asked for ``often``, if there is one. So
+    many of its last columns are ``counts``, which nothing leaves."""
 
     def __init__(
-        self, generator: np.ndarray, work: Work, often: float = math.inf
+        self,
+        generator: np.ndarray,
+        work: Work,
+        often: float = math.inf,
+        counts: int = 1,
     ):
-        self.work = work
-        self.generator = generator
-        # (But for the last column, the time that goes: no rate.)
-        fastest = float(np.abs(generator[:, :-1]).sum(axis=1).max(initial=0.0))
+        from scipy import sparse
+
+        self.work, self.size = work, len(generator)
+        # (Most states go to few others. Its rows are the moves into each.)
+        self.into = sparse.csr_matrix(generator.T)
+        # (But for the last columns, what is only counted.)
+        fastest = float(
+            np.abs(generator[:, :-counts]).sum(axis=1).max(initial=0.0)
+        )
         self.span = _FEW / fastest if fastest else 1.0
         if often < math.inf:
             more = max(math.ceil(math.log2(often / self.span)), 0)
@@ -451,7 +464,8 @@ class Over:
         """``rows`` after a time of at most a span each."""
         out = term = rows
         for k in range(1, _TERMS + 1):
-            term = self._times(term, self.generator) * (long / k)
+            self.work.more(len(term) * self.into.nnz)
+            term = (self.into @ term.T).T * (long / k)
             out = out + term
         return out
 
@@ -472,10 +486,18 @@ class Over:
         left[left <= ROUNDED * long] = 0.0
         out = self._first(rows, left[:, None]) if left.any() else rows.copy()
         level, spans = 0, spans.astype(np.int64)
+        # So few that they take less one after another than doubled.
+        most = int(spans.max(initial=0))
+        few = most * _TERMS * _SPARSE * self.into.nnz * len(rows)
+        if few < max(most.bit_length() - len(self.powers), 0) * self.size**3:
+            for k in range(most):
+                on = spans > k
+                out[on] = self._first(out[on], self.span)
+            return out
         while spans.any():
             if level == len(self.powers):
                 self.powers.append(
-                    self._first(np.eye(len(self.generator)), self.span)
+                    self._first(np.eye(self.size), self.span)
                     if not level
                     else self._times(self.powers[-1], self.powers[-1])
                 )
