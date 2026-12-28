@@ -7,6 +7,7 @@ tests) that the checks and the exact methods share.
 
 import math
 import weakref
+from functools import partial
 from typing import (
     Any,
     Dict,
@@ -502,23 +503,6 @@ def _restoration_phrase(rbd, node) -> str:
     return phrase
 
 
-def _require_full_restoration(rbd, node) -> None:
-    """Raise if a component's preventive maintenance restores it only
-    partly (a ``"restoration"``): a task does not renew it, so its
-    failures are not a renewal process's, and its long-run values and
-    values over time are known only by simulation."""
-    if node in rbd._restoring:
-        raise NotImplementedError(
-            f"Component {node!r} is restored only partly by its "
-            f"preventive maintenance ({_restoration_phrase(rbd, node)}), "
-            "so a task does not renew it: its failures are not a renewal "
-            "process's, and its availability and costs have no exact "
-            "value here. Estimate them by simulation, with "
-            "availability(), cost(), simulate_timelines() or "
-            "cost_by_window()."
-        )
-
-
 def _served(rbd, node):
     """How the planned tasks of a component that its maintenance restores only
     partly leave it (``_partial_maintenance.Tasks``)."""
@@ -529,12 +513,16 @@ def _served(rbd, node):
     return Tasks(interval, *restoration)
 
 
-def _served_blocker(rbd, node) -> Optional[str]:
-    """Why the values of a component that its maintenance restores only partly
-    are not those of its phases between the tasks (``_partial_maintenance``),
-    in words; None when they are: its tasks go by its operating time since the
-    last, and its failures renew it."""
+def _served_blocker(rbd, node, over_time: bool) -> Optional[str]:
+    """Why the long-run values of a component that its maintenance restores
+    only partly, or with ``over_time`` those over a window, are not those of
+    its phases between the tasks (``_partial_maintenance``), in words; None
+    when they are: its tasks go by its operating time since the last, and its
+    failures renew it."""
     from repyability.rbd import _duty
+    from repyability.rbd._common import _cdf_values
+    from repyability.rbd._model_utils import dead_apart
+    from repyability.rbd._point_availability import _atoms, knots
 
     schedule = rbd._preventive[node]
     if node in rbd._imperfect:
@@ -542,34 +530,49 @@ def _served_blocker(rbd, node) -> Optional[str]:
     if schedule.shutdown is not None:
         return "its tasks are done at a shutdown"
     if schedule.policy != "age":
-        return (
-            "its tasks fall on the calendar, whenever it was last put right"
-        )
+        return "its tasks fall on the calendar, whenever it was last put right"
     if node in rbd._upgrades:
         return "it is upgraded"
     if node in rbd._inspection:
         return "its failures are hidden until a test"
     if _duty.planned_life(rbd, node) is not None:
         return "its duty changes with time"
+    if not over_time:
+        return None
+    life = rbd.components[node].reliability
+    if _atoms(partial(_cdf_values, life), knots(life), np.inf):
+        return "its life may end at an exact time"
+    if rbd._restoring[node].replace_every and dead_apart(life)[1] > 0.0:
+        return "a task that replaces it may put in a unit dead on arrival"
     return None
 
 
-def _require_served(rbd, node) -> None:
+def _require_served(rbd, node, over_time: bool = False) -> None:
     """Raise if a component's preventive maintenance restores it only partly
-    and its values are not worked out (see ``_served_blocker``)."""
+    and its long-run values, or with ``over_time`` those over a window, are
+    not worked out (see ``_served_blocker``)."""
     if node not in rbd._restoring:
         return
-    why = _served_blocker(rbd, node)
-    if why is not None:
-        raise NotImplementedError(
-            f"Component {node!r} is restored only partly by its "
-            f"preventive maintenance ({_restoration_phrase(rbd, node)}), "
-            f"and {why}: its availability and costs have no exact value "
-            "here (they have where its tasks fall by its age, 'policy': "
-            "'age', and a failure renews it). Estimate them by simulation, "
-            "with availability(), cost(), simulate_timelines() or "
-            "cost_by_window()."
+    why = _served_blocker(rbd, node, over_time)
+    if why is None:
+        return
+    if _served_blocker(rbd, node, False) is None:
+        what = (
+            "its values over time are not worked out (its long-run ones are: "
+            "mean_availability(), cost_rate())"
         )
+    else:
+        what = (
+            "its availability and costs have no exact value here (they have "
+            "where its tasks fall by its age, 'policy': 'age', and a failure "
+            "renews it)"
+        )
+    raise NotImplementedError(
+        f"Component {node!r} is restored only partly by its preventive "
+        f"maintenance ({_restoration_phrase(rbd, node)}), and {why}: {what}. "
+        "Estimate them by simulation, with availability(), cost(), "
+        "simulate_timelines() or cost_by_window()."
+    )
 
 
 def _require_perfect_repair(rbd, node) -> None:
@@ -822,6 +825,8 @@ def _on_a_clock(rbd, node) -> bool:
         return True
     if schedule.policy != "age" or schedule.duration is not None:
         return False
+    if node in rbd._restoring:
+        return _long_run._served_cycle(rbd, node).failures == 0.0
     survives = rbd.components[node].reliability_function(schedule.interval)
     return bool(np.ravel(survives)[0] >= 1.0)
 

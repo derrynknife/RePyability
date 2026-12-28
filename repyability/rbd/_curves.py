@@ -435,7 +435,9 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
             partial(_requirements._require_no_opportunities, rbd, node)
         )
     if not message:
-        message = r.refusal(partial(_requirements._require_served, rbd, node))
+        message = r.refusal(
+            partial(_requirements._require_served, rbd, node, over_time=True)
+        )
     if not message and node in rbd._imperfect:
         message = r.refusal(
             partial(_requirements._require_minimal_repair, rbd, node)
@@ -1184,7 +1186,7 @@ def _closed_form_curve(rbd, node, degrading: bool, start):
         return None
     _requirements._require_time_models(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
-    _requirements._require_served(rbd, node)
+    _requirements._require_served(rbd, node, over_time=True)
     life, _ = _closed_form_pair(rbd, node)
     return ExponentialCurve(life, total)
 
@@ -2582,7 +2584,7 @@ def _unit_curve(
     from then on (its ``leaving``, see ``_kept_curve``)."""
     _requirements._require_time_models(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
-    _requirements._require_served(rbd, node)
+    _requirements._require_served(rbd, node, over_time=True)
     component = rbd.components[node]
     if node in rbd._imperfect:
         return _minimal_repair_curve(rbd, node, horizon, counts)

@@ -72,7 +72,8 @@ class Replacements(NamedTuple):
     """What a component's replacements follow: its life, its repair time and
     its maintenance time (None for maintenance in no time), its replacement
     age (``inf`` for none), the mean length of its cycle, the ``component``
-    itself and its ``node``."""
+    itself (None if its life is not that of a new unit, but goes on through
+    tasks that restore it) and its ``node``."""
 
     life: Time
     repair: Time

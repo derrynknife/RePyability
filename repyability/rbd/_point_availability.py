@@ -2334,6 +2334,8 @@ def _grid_curve(
             cells = _cells(_ended(brief[0]), t, brief[1])
             followed = convolve(put_in, phases.now)
             followed = convolve(followed, _lattice(*cells))
+            replacing = convolve(others - followed, phases.replacing)
+            replacing += convolve(followed, phases.late_replacing)
             held = convolve(others - followed, phases.tasks)
             held += convolve(followed, phases.late_tasks)
     elif preventive > 0.0:
@@ -2608,7 +2610,10 @@ def _grid_curve(
         ),
     )
     curve.unit_events.soon = soon
-    curve.unit_events.renewing = served is None
+    if served is not None:
+        curve.unit_events.renewing = False
+        if served.tasks.every is not None:
+            curve.unit_events.replacing = served.replacing(replacing[:-1])
     return curve
 
 
@@ -4422,6 +4427,9 @@ class UnitEvents:
         self.arrivals = arrivals
         #: Whether each maintenance puts in a new unit.
         self.renewing = True
+        #: Those that do, of a unit that the rest restore only partly
+        #: (``_partial_maintenance.Replacing``).
+        self.replacing: Any = None
         self.failure_rate: Optional[float] = None
         self.preventive_rate: Optional[float] = None
         #: What to add to them just after the times at which many units start
@@ -4924,6 +4932,17 @@ class GridCurve:
             lambda early, since: np.array(list(early.events(since).values())),
         )
         return dict(zip(KINDS, rows))
+
+    def replacing(self, x: np.ndarray) -> np.ndarray:
+        """How many of its preventive actions before each time ``x`` replace
+        the unit, where the rest restore it only partly."""
+        events = self.unit_events
+        assert events is not None and events.replacing is not None
+        return self._early(
+            np.asarray(x, dtype=float),
+            lambda x: events.replacing.before(x, events.preventive_rate),
+            lambda early, since: early.replacing(since),
+        )
 
     def intensity(self, x: np.ndarray) -> np.ndarray:
         """The unit's expected failures (``events``) per unit of time at

@@ -605,7 +605,7 @@ def _block_cycle(rbd, node) -> BlockCycle:
     ``_condition_replacement``, or by its level: ``_level_replacement``,
     whose cycle is one inspection interval of the long run), computed
     once and kept. A unit its tasks restore only partly has none."""
-    _requirements._require_full_restoration(rbd, node)
+    _requirements._require_served(rbd, node)
     component = rbd.components[node]
     schedule = rbd._preventive[node]
     if (

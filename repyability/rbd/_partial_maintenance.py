@@ -36,18 +36,22 @@ import numpy as np
 
 from repyability.rbd import _on_schedule
 from repyability.rbd._common import _cdf_from
-from repyability.rbd._measures import density_from
+from repyability.rbd._durations import Time
 from repyability.rbd._mean_lifetime import _integrals, model_knots
+from repyability.rbd._measures import density_from
 from repyability.rbd._model_utils import dead_apart, from_age
 from repyability.rbd._point_availability import (
     ChainDips,
+    Spans,
     _atom_lattice,
+    _bends,
     _capped,
     _cells,
     _ended,
     _lasting,
     _lattice,
     _points,
+    _read,
     _running,
     _Spectra,
 )
@@ -83,6 +87,8 @@ _SAME = 1e-13
 #: The most phases before a unit's first failure that are followed by
 #: themselves over time, and the least chance of coming to one that is.
 _FOLLOWED, _FEW = 48, 1e-6
+#: The most phases before a failure that its spares are counted over.
+_MOST_PHASES = 2**17
 #: The virtual age past which a unit is no older.
 _OLDEST = 1e200
 
@@ -268,18 +274,106 @@ def _mean_times(
     return interval * np.bincount(each, pieces, len(ages))
 
 
+class InPhases:
+    """The time to the first failure of a unit of ``life``, live as it is put
+    in, whose phases each start at one of ``starts`` and are of virtual ages
+    from ``ages`` on, each of ``interval`` and come to with one of the chances
+    ``reach``."""
+
+    def __init__(self, life, interval: float, starts, ages, reach):
+        self.life, self.interval = life, float(interval)
+        self.starts, self.ages = starts, ages
+        self.reach = reach[: len(ages)]
+        fails = from_age(life, ages, ages + interval)[1]
+        self._before = np.append(0.0, np.cumsum(self.reach * fails))
+
+    @cached_property
+    def knots(self) -> np.ndarray:
+        """Where it may bend."""
+        out = [self.starts, self.starts + self.interval]
+        for knot in point_knots(self.life):
+            inside = (self.ages < knot) & (knot < self.ages + self.interval)
+            out.append(self.starts[inside] + (knot - self.ages[inside]))
+        return np.unique(np.concatenate(out))
+
+    def _in_phase(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The phase that each time ``x`` is in, and how long it has gone
+        on."""
+        n = np.searchsorted(self.starts, just_after(x), side="right") - 1
+        n = np.maximum(n, 0)
+        return n, np.maximum(since_dates(x, self.starts[n]), 0.0)
+
+    def _by(self, x) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """That phase, and the chances to work and to have failed by then in
+        it."""
+        n, y = self._in_phase(np.asarray(x, dtype=float))
+        age = self.ages[n]
+        return n, *from_age(self.life, age, age + np.minimum(y, self.interval))
+
+    def cdf(self, x: np.ndarray) -> np.ndarray:
+        """The chance that it has failed by ``x``."""
+        n, _, fails = self._by(x)
+        return self._before[n] + self.reach[n] * fails
+
+    def sf(self, x: np.ndarray) -> np.ndarray:
+        """The chance that it has not."""
+        n, works, _ = self._by(x)
+        return self.reach[n] * works
+
+    def pdf(self, x: np.ndarray) -> np.ndarray:
+        """The rate at which it comes to fail."""
+        n, y = self._in_phase(np.asarray(x, dtype=float))
+        out = np.zeros(len(n))
+        for k in np.unique(n):
+            on = (n == k) & (y < self.interval)
+            age = self.ages[k]
+            rate = density_from(self.life, age, age + y[on])
+            out[on] = self.reach[k] * rate
+        return out
+
+
+class Replacing(NamedTuple):
+    """How many of a unit's tasks are ones that replace it, as its events count
+    all its tasks (``_point_availability.UnitEvents``): the ``first`` unit's,
+    those of the units back from the first failure (``back``), and the
+    ``others``, on the grid ``times``, before each point and how they bend
+    between them, but for any up to ``since``, when the first can be; and their
+    ``share`` of the tasks in the long run."""
+
+    since: float
+    first: Spans
+    back: _on_schedule.Following
+    times: np.ndarray
+    others: np.ndarray
+    bends: np.ndarray
+    share: float
+
+    def before(self, x: np.ndarray, rate: Optional[float]) -> np.ndarray:
+        """Those expected before each ``x``, where the tasks come at ``rate``
+        past the grid's end."""
+        end = float(self.times[-1])
+        begun = np.minimum(x, np.nextafter(end, np.inf))
+        out = _read(self.times, self.others, self.bends, np.minimum(x, end))
+        out[x <= self.since] = 0.0
+        out += self.first.before(begun) + self.back.before(begun)
+        return out + (rate or 0.0) * self.share * np.maximum(x - end, 0.0)
+
+
 class Lattices(NamedTuple):
     """What becomes of a unit put in at 0 up to its first failure, as measures
     on a grid (see ``_point_availability._lattice``): when it fails
-    (``fails``) and its ``tasks``; the failures of the phases that are followed
-    by themselves (``now``); and the failures and the tasks of those after them
-    (``late``, ``late_tasks``), which start at the times ``begin``."""
+    (``fails``), its ``tasks`` and those that replace it (``replacing``); the
+    failures of the phases that are followed by themselves (``now``); and the
+    failures and the tasks of those after them (``late``, ``late_tasks``,
+    ``late_replacing``), which start at the times ``begin``."""
 
     fails: np.ndarray
     tasks: np.ndarray
+    replacing: np.ndarray
     now: np.ndarray
     late: np.ndarray
     late_tasks: np.ndarray
+    late_replacing: np.ndarray
     begin: np.ndarray
 
 
@@ -308,7 +402,7 @@ class Served:
         step: float,
         end: float,
     ):
-        live, dead = dead_apart(life)
+        live, _ = dead_apart(life)
         self.life, self.tasks, self.duration = live, tasks, duration
         self.repair, self.step, self.end = repair, step, end
         self._known: Any = None
@@ -319,11 +413,6 @@ class Served:
         self.reach = reached(live, tasks, phases)
         self.phases = len(self.reach) - 1
         self.ages = tasks.virtual_ages(np.arange(self.phases))
-        if tasks.every is not None and dead and self.phases > tasks.every:
-            raise NotImplementedError(
-                f"each {tasks.every}-th task puts in a unit that may be dead "
-                "on arrival, which is not followed over time"
-            )
         #: Its tasks, and those of a unit put in at once.
         self.chain = self._chain(until_live)
         self.new = self.chain if until_live is None else self._chain(None)
@@ -388,17 +477,20 @@ class Served:
         return _on_schedule.summed(starts, self.end)
 
     @cached_property
+    def _exact(self) -> InPhases:
+        """The time to its first failure, were its tasks the shortest that they
+        can be."""
+        return InPhases(
+            self.life, self.tasks.interval, self.starts, self.ages, self.reach
+        )
+
+    @cached_property
     def splits(self) -> np.ndarray:
         """Where the time to its first failure may bend."""
-        interval = self.tasks.interval
-        knots = np.append(point_knots(self.life), 0.0)
-        out = [self.starts, self.starts + interval]
-        for age, start in zip(self.ages, self.starts):
-            inside = knots[(knots > age) & (knots < age + interval)]
-            out.append(start + (inside - age))
-        if self.new.fixed is None:
-            out.append(self._failures.knots(0.0, self.end))
-        return np.unique(np.concatenate(out))
+        if self.new.fixed is not None:
+            return self._exact.knots
+        inside = self._failures.knots(0.0, self.end)
+        return np.union1d(self._exact.knots, inside)
 
     @cached_property
     def _failures(self) -> _on_schedule.Following:
@@ -413,32 +505,13 @@ class Served:
         t = self.step * np.arange(size)
         return t, _running(late), late / self.step
 
-    def _in_phase(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """The phase that each time ``x`` is in, and how long it has gone on,
-        where each starts at a time known exactly."""
-        n = np.searchsorted(self.starts, just_after(x), side="right") - 1
-        n = np.maximum(n, 0)
-        return n, since_dates(x, self.starts[n])
-
-    @cached_property
-    def _failed_before(self) -> np.ndarray:
-        """The chance that it has failed before each of its phases."""
-        works, fails = from_age(
-            self.life, self.ages, self.ages + self.tasks.interval
-        )
-        return np.append(0.0, np.cumsum(self.reach[:-1] * fails))
-
     def failed(self, x: np.ndarray) -> np.ndarray:
         """The chance that one has failed by ``x`` after it is put in."""
         x = np.asarray(x, dtype=float)
         if self.new.fixed is None:
             t, late, _ = self._late
             return self._failures.at(x) + np.interp(x, t, late)
-        n, y = self._in_phase(x)
-        age = self.ages[n]
-        y = np.clip(y, 0.0, self.tasks.interval)
-        fails = from_age(self.life, age, age + y)[1]
-        return self._failed_before[n] + self.reach[n] * fails
+        return self._exact.cdf(x)
 
     def failing(self, x: np.ndarray) -> np.ndarray:
         """The rate at which that rises."""
@@ -446,14 +519,7 @@ class Served:
         if self.new.fixed is None:
             t, _, late = self._late
             return self._failures.rate(x) + np.interp(x, t, late)
-        n, y = self._in_phase(x)
-        out = np.zeros(len(x))
-        for k in np.unique(n):
-            on = (n == k) & (y < self.tasks.interval)
-            age = self.ages[k]
-            rate = density_from(self.life, age, age + y[on])
-            out[on] = self.reach[k] * rate
-        return out
+        return self._exact.pdf(x)
 
     @cached_property
     def plan(self) -> tuple:
@@ -461,14 +527,8 @@ class Served:
         how many of its maintenances, the ``OnSchedule``, and the repairs in
         two."""
         # One back from its first failure goes through the same phases again.
-        back = self._tabled(self._summed(self.chain, "back"))
-        begun, under_way = [], []
-        for n in range(min(len(self.own), self.phases - 1)):
-            span = self.new.maintained(n)
-            due, times, *rest = _on_schedule.from_start(
-                span, span.chance, back
-            )
-            begun.append((due, times, *rest))
+        begun, under_way = self._begun, []
+        for (due, times, *rest), span in zip(begun, self._tasks_back):
             under_way.append((due, (*times, (span.ends, -1.0)), *rest))
         if self.duration is None:
             under_way = []
@@ -486,6 +546,39 @@ class Served:
             [],
         )
         return self.chain, self.chain.count, schedule, self.split
+
+    @cached_property
+    def _tasks_back(self) -> list:
+        """The tasks of one put in at once that are followed by themselves."""
+        count = min(len(self.own), self.phases - 1)
+        return [self.new.maintained(n) for n in range(count)]
+
+    @cached_property
+    def _begun(self) -> list:
+        """When each of those begins of the units back from the first failure
+        (see ``_on_schedule.summed``)."""
+        back = self._tabled(self._summed(self.chain, "back"))
+        return [
+            _on_schedule.from_start(span, span.chance, back)
+            for span in self._tasks_back
+        ]
+
+    def replacing(self, lattice: np.ndarray) -> Replacing:
+        """How many of its tasks replace it, ``lattice`` those of the other
+        units on the grid."""
+        every, others = self.tasks.every, _running(lattice)
+        assert every is not None
+        long_run = cycle(self.life, self.tasks)
+        ours = range(every - 1, self.phases - 1, every)
+        return Replacing(
+            every * self.tasks.interval,
+            Spans([self.chain.maintained(n) for n in ours]),
+            _on_schedule.summed(self._begun[every - 1 :: every], self.end),
+            self.step * np.arange(len(lattice)),
+            others,
+            _bends(others, lattice),
+            long_run.replaced / long_run.tasks,
+        )
 
     def _tabled(self, sums: _on_schedule.Following) -> _on_schedule.Tables:
         """``sums``, from 0 to the end, as one function."""
@@ -532,40 +625,71 @@ class Served:
                 return after
             return _convolved(later(n // 2), later(n - n // 2), size)
 
-        def phases(first: int, last: int) -> Tuple[np.ndarray, np.ndarray]:
-            """The failures and the tasks of those from the ``first`` up to
-            the ``last``, from when the ``first`` starts: of the first half of
-            them and, later, of the rest."""
+        every, whole = self.tasks.every or np.inf, np.zeros(size)
+
+        def phases(first: int, last: int) -> Tuple[np.ndarray, ...]:
+            """The failures, the tasks and those that replace it of those from
+            the ``first`` up to the ``last``, from when the ``first`` starts:
+            of the first half of them and, later, of the rest."""
             if last - first == 1:
-                return phase(first), self.reach[last] * due
+                task = self.reach[last] * due
+                return (
+                    phase(first),
+                    task,
+                    task[: len(task) * (last % every == 0)],
+                )
             half = first + (last - first) // 2
             until = later(half - first)
-            fails, tasks = (
+            return tuple(
                 _added(ours, _convolved(until, theirs, size))
                 for ours, theirs in zip(
                     phases(first, half), phases(half, last)
                 )
             )
-            return fails, tasks
 
         begun = int(np.sum(self.starts <= t[-1]))
         followed = min(len(self.own), begun)
-        now, tasks = phases(0, followed)
-        late = late_tasks = np.zeros(1)
+        now, late = phases(0, followed), (whole, whole, whole)
         if begun > followed:
-            late, late_tasks = (
-                _convolved(later(followed), each, size)
+            late = tuple(
+                _added(whole, _convolved(later(followed), each, size))
                 for each in phases(followed, begun)
             )
-        whole = np.zeros(size)
         return Lattices(
-            _added(whole, _added(now, late)),
-            _added(whole, _added(tasks, late_tasks)),
-            _added(whole, now),
-            _added(whole, late),
-            _added(whole, late_tasks),
+            *(_added(theirs, ours) for ours, theirs in zip(now, late)),
+            _added(whole, now[0]),
+            *late,
             self.starts[followed:begun],
         )
+
+
+def to_first_failure(life, tasks: Tasks, takes: float) -> Tuple[Time, float]:
+    """The time to the first failure of a unit of ``life``, each of its
+    ``tasks`` (but the one that replaces it) taking a time of ``takes``; and
+    when it is replaced if it has not failed by then (``inf`` for never)."""
+    phases, replaced = tasks.every or _MOST_PHASES, np.inf
+    if tasks.every is not None:
+        replaced = tasks.every * tasks.interval + (tasks.every - 1) * takes
+    reach = reached(life, tasks, phases)
+    if tasks.every is None and len(reach) > phases and reach[-1] > _NONE:
+        raise NotImplementedError(
+            f"more than {phases} of its tasks may pass before it fails"
+        )
+    n = np.arange(len(reach) - 1)
+    starts = n * (tasks.interval + takes)
+    ages = tasks.virtual_ages(n)
+    live, dead = dead_apart(life)
+    lasts = InPhases(live, tasks.interval, starts, ages, reach)
+    # (None that is not replaced comes to more phases than those.)
+    last = starts[-1] + tasks.interval if tasks.every is None else np.inf
+    return (
+        Time(
+            lambda x: dead + (1.0 - dead) * lasts.cdf(x),
+            lasts.knots,
+            lambda x: (1.0 - dead) * lasts.sf(x) * (np.asarray(x) < last),
+        ),
+        replaced,
+    )
 
 
 def _short(series: np.ndarray) -> np.ndarray:
@@ -583,5 +707,7 @@ def _added(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 def _convolved(a: np.ndarray, b: np.ndarray, size: int) -> np.ndarray:
     """The first ``size`` terms, at most, of the convolution of ``a`` and
     ``b``: as ``_Spectra.convolve``, by the FFT of the length they need."""
+    if not (len(a) and len(b)):
+        return np.zeros(0)
     most = min(len(a) + len(b) - 1, size)
     return _Spectra(max(len(a), len(b), most)).convolve(a, b, most)

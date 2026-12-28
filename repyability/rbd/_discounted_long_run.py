@@ -131,7 +131,11 @@ def require_discounted(rbd) -> None:
             refuse(f"component {node!r}, renewed early at its group's stops")
         if schedule is not None and schedule.policy != "age":
             refuse(f"component {node!r}, under {schedule.policy} replacement,")
-        _requirements._require_full_restoration(rbd, node)
+        if node in rbd._restoring:
+            refuse(
+                f"component {node!r}, which its maintenance restores only "
+                "partly,"
+            )
         _requirements._require_times(rbd, node)
 
 
