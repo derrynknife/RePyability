@@ -1646,6 +1646,21 @@ def repairable_kinds():
                     replace_cost=10.0,
                 )
             ),
+            "imperfect repair, replaced at its failures": system(
+                unit(
+                    repair={"model": "kijima1", "q": 0.5},
+                    replace_after=3,
+                    repair_cost=1.0,
+                    replace_cost=10.0,
+                )
+            ),
+            "imperfect repair that settles": system(
+                unit(
+                    repair={"model": "kijima2", "q": 0.5},
+                    repair_cost=1.0,
+                    replace_cost=10.0,
+                )
+            ),
             "minimal repair in no time": system(
                 {
                     "reliability": life,

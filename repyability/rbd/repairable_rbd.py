@@ -383,16 +383,14 @@ class RepairableRBD(RBD):
           repair is then charged only its ``"repair_cost"``; a replacement
           its ``"repair_cost"`` and ``"replace_cost"``, and it uses a spare.
           A preventive replacement renews the unit, and age replacement
-          counts its operating time since it was renewed. The exact
-          methods refuse such a component, and the simulations follow it,
-          in Python; but minimally repaired (``q = 1``), with no
-          ``"replace_after"``, maintenance or tests, it fails at its
-          life's hazard at its operating age, the time it has been up:
-          in no time it is up throughout and fails ``H(t)`` times by
-          ``t`` on average (``H`` its life's cumulative hazard), which
-          the values over a window from new (``expected_failures`` and
-          the others) take in exactly, and with repairs that take time
-          its operating age is followed on a grid, numerically.
+          counts its operating time since it was renewed. The simulations
+          follow it, in Python. Repaired by Kijima I, minimally or not,
+          and never replaced, maintained or tested, its values over a
+          window from new (``expected_failures`` and the others) are
+          worked out too, and so are its long-run values where it is
+          replaced (at the ``N``-th failure, at an age or at the first
+          of both), or is repaired by Kijima II and not replaced at an
+          age (see the guide's imperfect repair).
           ``"duty"``, a fraction ``d`` in (0, 1], is the share of the time
           the component operates, for a ``"reliability"`` fitted in
           operating time: it ages only while it operates, so its life on
@@ -5127,8 +5125,8 @@ class RepairableRBD(RBD):
             As for ``point_availability``.
         NotImplementedError
             As for ``point_availability``; or if a component is replaced or
-            inspected on a calendar, repaired as bad as old in repairs that
-            take time, a standby pair whose lives or repairs are not
+            inspected on a calendar, repaired but not renewed in repairs
+            that take time, a standby pair whose lives or repairs are not
             exponential, or called on at set times: its failures over time
             are counted (see ``expected_failures``), but have no rate at an
             instant.
@@ -10951,11 +10949,10 @@ class RepairableRBD(RBD):
             common-cause group's tuple of members, or None for the repair
             crews; floats, but for an array ``x`` arrays in its shape.
             With a tuple ``of``, a dict of these by quantity. Over time
-            (``x`` or ``window``) the ``repair.q`` lever of a minimally
-            repaired component (``q = 1``, the one imperfect repair the
-            values over time take) is left out: the derivative in ``q``
-            does not exist there (``levers()`` still lists it, for
-            ``with_levers``).
+            (``x`` or ``window``) the ``repair.q`` lever of a component
+            minimally repaired by Kijima II (``q = 1``) is left out: the
+            values are not worked out just below 1 (``levers()`` still
+            lists it, for ``with_levers``).
 
         Raises
         ------

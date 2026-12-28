@@ -962,8 +962,10 @@ and tested against).
   (`on_grid`). All are `_grid_curve`, the one set of equations, so a
   change to them is a change to every grid; a new method of `GridCurve`
   takes its early grid's values up to its end (`_early`). A unit repaired as
-  it was, in repairs that take time, is a `GridCurve` too
-  (`_minimal_repair.py`).
+  it was, or by Kijima I, in repairs that take time, is a `GridCurve` too
+  (`_minimal_repair.py`: one sum over its failures, from an object that says
+  when they come in the time it runs, `PoissonFailures` or
+  `_virtual_age.FailureTimes`).
   `test_point_availability.py` checks the closed form against its
   formulas and the grids against one grid of an 8,192nd of an hour
   (`test_a_short_repair_is_resolved_from_the_start`).
@@ -1815,8 +1817,7 @@ What remains:
 An ARA, ARI or G1 renewal model is no longer refused (surpyval #833 is
 in 0.27): the Python simulation steps the fitted model itself with its
 `states`, `next_failure_qf` and `advance` (`rbd/_processes.py`), and the
-exact methods refuse it as they refuse any imperfect repair but minimal
-repair.
+exact methods refuse it.
 
 List each new workaround here with its surpyval issue and where it lives,
 so it can go once the minimum surpyval in `pyproject.toml` includes the

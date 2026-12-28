@@ -324,8 +324,8 @@ of 6 000 for `tolerance=0.0005`.
   (unless its units are exponential, when its own chain follows it, or it
   is a pair, cold or with a switch that never fails, which renewal
   equations do), whose
-  units then operate together; imperfect repair (but minimal repair,
-  which the exact methods take, its repairs taking time or not); and
+  units then operate together; imperfect repair (but Kijima I, minimal
+  repair included, never replaced, which the exact methods take); and
   inspections they do not take
   (tests that can last as long as their interval), whose failures are then
   revealed. It
@@ -359,21 +359,20 @@ comparison):
 | One crew, with age replacement | 0.980 | 3.5 | 1.3 | 5.5 | 1.6 |
 | Cold standby of three units (Weibull) | 0.987 | 81 | 18 | 6.3 | 2.4 |
 | Inspections that take time | 0.958 | 2.8 | 2.5 | 5.0 | 1.8 |
-| Imperfect repair (Kijima I, q = 0.5) | 0.946 | 1.4 | 1.0 | 1.2 | 1.5 |
 | An opportunistic maintenance group | 0.987 | 14.9 | 5.9 | 8.8 | 2.4 |
 
 It gains most where the system is a small step from its twin: a crew
 rarely busy, a spare rarely needed. Each controlled estimate was within 1.8
 standard errors of a plain run of 100 000 simulations. It is not the
-default: where the twin is far from the system (imperfect repair, above) it
-gains nothing for the time it takes. (The default takes a system's modules
+default: where the twin is far from the system (a unit repaired by Kijima
+II, whose twin is repaired as new) it gains nothing for the time it takes. (The default takes a system's modules
 instead, see [Conditional runs](#conditional-runs).)
 
 ## Conditional runs
 
 A system needs simulating when some of it does: a warm standby pair of
 units that wear and a switch that can fail, a nested RBD sharing a repair
-crew, a unit repaired imperfectly. The
+crew, a unit repaired by Kijima II. The
 rest is usually independent components, whose point availabilities and
 expected events are exact, and whose randomness is most of a plain run's
 error. `conditional=True` simulates only the *modules*, the nodes the exact
@@ -489,8 +488,8 @@ without the spread.
   the exact twin's stand-ins for the modules alongside them, with common
   random numbers: each simulation's expected values given the stand-ins'
   histories, whose mean is the twin's exact one, control the means (by as
-  much as the stand-ins follow the modules: little for a unit repaired
-  imperfectly, whose stand-in, repaired as new, drifts from it).
+  much as the stand-ins follow the modules: little for a unit repaired by
+  Kijima II, whose stand-in, repaired as new, drifts from it).
 
 What it gains depends on how much of the error the independent part makes.
 On the line above, most: 19 times. Where the modules' own failures make

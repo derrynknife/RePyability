@@ -501,11 +501,14 @@ left out here.
 
 ### Cells that exist but are not worked out
 
-- **Imperfect repair and partial restoration have no exact or numerical
-  route.** Kijima I/II repairs, Kijima restorations at preventive tasks,
-  `restore_to` and fitted G1, ARA and ARI processes are simulated only:
-  their failures are not a renewal process, and the long run, values over
-  time and spares counts refuse. Minimal repair is exact.
+- **Imperfect repair is worked out in part.** Kijima I (minimal repair
+  included) over time from new and, replaced at its failures or at an age, in
+  the long run; Kijima II in the long run. Kijima I over time where it is
+  replaced, Kijima II over time or replaced at an age, both with tests or from
+  a state, and fitted G1, ARA and ARI processes are simulated only, as are the
+  spares they use.
+- **Partial restoration has no exact or numerical route.** Kijima
+  restorations at preventive tasks and `restore_to` are simulated only.
 - **Repair crews with lives or repairs that are not exponential**, or with
   a delay of a component's own before it asks for one (`repair_delay`). The
   crews' Markov chain needs exponential lives and repairs; otherwise the
