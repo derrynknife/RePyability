@@ -25,7 +25,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.wrappers import outside_level
 
-from ._model_utils import nudging
+from ._model_utils import NoSlope, nudging
 
 #: The first step either way, as a share of the lever's size, how many times
 #: smaller each next one is, and how many there are at most.
@@ -115,7 +115,10 @@ def _surest_slope(
     def rate(step):
         """How far the values move by ``step``, per unit of it."""
         with nudging():
-            found = at(value + step)
+            try:
+                found = at(value + step)
+            except NoSlope:
+                found = None
         if found is None:
             return np.full(base.shape, np.nan)
         with np.errstate(all="ignore"):

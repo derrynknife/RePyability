@@ -83,6 +83,11 @@ def nudging():
         _NUDGING.reset(token)
 
 
+class NoSlope(Exception):
+    """A value cannot follow so small a change of a model as a slope takes:
+    it has no slope there (``_slopes`` gives it as nan)."""
+
+
 def is_nudging() -> bool:
     """Whether a slope is being taken."""
     return _NUDGING.get()

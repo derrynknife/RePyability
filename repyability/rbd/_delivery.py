@@ -18,6 +18,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from repyability.rbd import (
+    _curves,
     _long_run,
 )
 from repyability.rbd import _montecarlo as montecarlo
@@ -94,7 +95,10 @@ def delivery(
         "broken_nodes": broken_nodes,
         "state": state,
     }
-    if method != "simulate" and tank is None:
+    slow = _curves.slow_over_time(
+        rbd, {*(working_nodes or ()), *(broken_nodes or ())}
+    )
+    if tank is None and (method == "exact" or (method is None and not slow)):
         try:
             return _over_a_window(rbd, asked, t, held)
         except NotImplementedError:
@@ -393,6 +397,14 @@ def route(rbd, out: dict):
     )
     if not unknown:
         later += " Through a storage, a window is simulated."
+    slow = window.route != r.REFUSED and _curves.slow_over_time(rbd)
+    if slow and not unknown:
+        return replace(
+            simulated,
+            reason="Over a window: simulated histories, each state's capacity "
+            "against the demand for as long as it lasts"
+            f"{_curves.ASKED_FOR}. {later}",
+        )
     if window.route != r.REFUSED:
         return replace(
             window,

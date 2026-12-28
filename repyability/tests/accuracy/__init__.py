@@ -55,6 +55,7 @@ FAMILIES = (
     "single_parts",
     "spares",
     "spares_sites",
+    "standby_groups_that_wear",
     "standby_pairs",
     "system_results",
     "systems_by_month",

@@ -60,15 +60,15 @@ from repyability.rbd._exponentials import (
     Time,
     at_rate,
     begun,
-    in_phases,
     one_stage,
+    own_stages,
     stages,
     time_of,
 )
 from repyability.rbd._joint_stages import Act, Joint, Over, Part, Work
 from repyability.rbd._mean_lifetime import _integrate
-from repyability.rbd._model_utils import dead_apart, from_age
-from repyability.rbd._phase_type import Phases, Unaffordable, exact
+from repyability.rbd._model_utils import from_age
+from repyability.rbd._phase_type import Unaffordable
 from repyability.rbd.ccf import Shocks
 from repyability.utils.vectors import ROUNDED, WITHIN
 
@@ -112,6 +112,16 @@ LEVELS = (
     Fine(1e-4, 10, 1, (20, 1), (6, 1)),
     Fine(2e-5, 12, 1, (16, 2), (8, 1)),
     Fine(5e-6, 14, 2, (16, 4), (12, 1)),
+)
+
+#: Those beside a standby group of units that are not exponential: it seldom
+#: fails but in a repair far longer than most, which takes finer ones.
+GROUPED = (
+    Fine(1e-3, 8, 1, (10, 1), (4, 1)),
+    Fine(1e-4, 10, 1, (20, 1), (6, 1)),
+    Fine(1e-5, 12, 1, (16, 2), (8, 1)),
+    Fine(1e-6, 14, 1, (16, 4), (12, 1)),
+    Fine(1e-7, 16, 1, (16, 4), (12, 2)),
 )
 
 #: A date of a component's: when, whether something comes back then (which
@@ -216,12 +226,12 @@ class Asked(NamedTuple):
         self,
         time: Time,
         last: float = math.inf,
-        own: Optional[Phases] = None,
+        own: Optional[Stages] = None,
     ) -> Stages:
         """One that nothing ends but itself, up to an age; with phases of
         its ``own``, if it has any."""
         if own is not None:
-            return in_phases(own)
+            return own
         tol, points, parts = self.level[:3]
         last = min(last, self.last)
         return stages(time, tol, self.least, points, parts, last)
@@ -234,15 +244,15 @@ class Asked(NamedTuple):
         tol = 10.0 * self.level.tol
         return stages(time, tol, self.least, points, parts, planned=planned)
 
-    def repair(self, time: Time, own: Optional[Phases] = None) -> Stages:
+    def repair(self, time: Time, own: Optional[Stages] = None) -> Stages:
         """A repair, or work of a length that varies."""
         if own is not None:
-            return in_phases(own)
+            return own
         tol, points, parts = self.level[:3]
         return stages(time, tol, self.least, points, parts, sharp=False)
 
     def work(
-        self, time: Time, long: Optional[float], own: Optional[Phases]
+        self, time: Time, long: Optional[float], own: Optional[Stages]
     ) -> Stages:
         """Planned work, that may always take as ``long``."""
         if long is None:
@@ -260,12 +270,6 @@ def fixed(model) -> Optional[float]:
     if distribution_name(model) not in ("ExactEventTime", "Exact"):
         return None
     return float(np.ravel(model.params)[0])
-
-
-def phases_of(model) -> Optional[Phases]:
-    """The phases of a time that has its own, as it begins, or None."""
-    live, _ = dead_apart(model)
-    return exact(live)
 
 
 class Component(NamedTuple):
@@ -288,9 +292,9 @@ class Component(NamedTuple):
         return begun(self.model)
 
     @property
-    def own_phases(self) -> Optional[Phases]:
+    def own_phases(self) -> Optional[Stages]:
         """A life's own phases, if it has any."""
-        return phases_of(self.model) if self.own is None else None
+        return own_stages(self.model) if self.own is None else None
 
     @property
     def age(self) -> float:
@@ -469,7 +473,7 @@ class _Build:
         if not of.instant:
             time, self.at_once = begun(of.repair)
             if self.at_once < 1.0:
-                mends = self.asked.repair(time, phases_of(of.repair))
+                mends = self.asked.repair(time, own_stages(of.repair))
                 kinds.add("repair", mends, False)
         state = of.state
         if state is not None and not state.alive:
@@ -496,7 +500,7 @@ class _Build:
         if of.inspection is not None:
             going = None
             if self.long is None:
-                going = self.asked.repair(time, phases_of(self.takes))
+                going = self.asked.repair(time, own_stages(self.takes))
             for name in self.working:
                 kinds.add("in " + name, _frozen(kinds[name], going), False)
             self.test = going
@@ -505,7 +509,7 @@ class _Build:
         if self.long is not None:
             kinds.add("off", None, False)
         if self.long is None or self.policy == "age":
-            work = self.asked.work(time, self.long, phases_of(self.takes))
+            work = self.asked.work(time, self.long, own_stages(self.takes))
             kinds.add("task", work, False)
         state = of.state
         if state is not None and not state.alive and state.maintenance:
@@ -732,6 +736,9 @@ class System(NamedTuple):
         """The shortest typical life, repair or task."""
         typical = [1e300]
         for each in self.components:
+            if isinstance(each, Units):
+                times = each.group.life, each.group.repair
+                typical += [begun(time)[0].typical for time in times]
             if isinstance(each, Component):
                 typical.append(each.lives()[0].typical)
                 if not each.instant:
@@ -743,6 +750,8 @@ class System(NamedTuple):
     def exact(self) -> bool:
         """Whether every life, repair and task is one stage by itself."""
         for each in self.components:
+            if isinstance(each, Units):
+                return False
             if not isinstance(each, Component):
                 continue
             by_age = getattr(each.schedule, "policy", None) == "age"
@@ -750,7 +759,7 @@ class System(NamedTuple):
             times += [] if each.instant else [each.repair]
             if each.takes is not None and each.long is None:
                 times.append(each.takes)
-            if by_age or any(phases_of(time) is None for time in times):
+            if by_age or any(own_stages(time) is None for time in times):
                 return False
             state = each.state
             if state is not None and (state.age or state.down_for):
@@ -762,6 +771,8 @@ class System(NamedTuple):
         the sooner is asked about (0: none is)."""
         out = 0.0
         for each in self.components:
+            if isinstance(each, Units):
+                out = max(out, each.longest)
             if isinstance(each, Component):
                 lives = [each.first()]
                 if each.own_phases is None:
@@ -815,10 +826,10 @@ class Followed:
     ):
         self.work = Work() if work is None else work
         asked = Asked(level, level.tol * system.shortest, last)
-        kept: List[Tuple[Component, Built]] = []
+        kept: List[Tuple[Any, Built]] = []
 
         def build(component) -> Built:
-            if not isinstance(component, Component):
+            if isinstance(component, Built):
                 return component
             for other, built in kept:
                 if other is component:
@@ -828,9 +839,13 @@ class Followed:
 
         #: The longest of its typical lives; and whether some never end.
         lives = [
-            each.lives()[0]
+            (
+                begun(each.group.life)[0]
+                if isinstance(each, Units)
+                else each.lives()[0]
+            )
             for each in system.components
-            if isinstance(each, Component)
+            if isinstance(each, (Units, Component))
         ]
         self.long = max(
             (life.typical for life in lives if life.typical < math.inf),
@@ -1243,6 +1258,39 @@ def on_dates(rbd) -> bool:
     return bool(rbd._preventive or rbd._inspection)
 
 
+def groups_that_wear(rbd) -> bool:
+    """Whether the diagram has a standby group whose units are not
+    exponential, or a group that shocks fail (``Shocks``) of members that are
+    not."""
+    from repyability.rbd import _long_run
+
+    return any(
+        _long_run._standby_by_cycle(rbd, node) for node in rbd._standby
+    ) or any(
+        isinstance(group.model, Shocks)
+        and any(
+            _constant_rate(rbd.components[m].reliability) is None
+            or not _repair_rate(rbd.components[m].time_to_replace)
+            for m in group.members
+            if m not in rbd._standby
+        )
+        for group in rbd.ccf_groups
+    )
+
+
+def followed(rbd) -> bool:
+    """Whether the diagram's first failure is worked out here."""
+    return on_dates(rbd) or groups_that_wear(rbd)
+
+
+def _says(rbd) -> str:
+    """How a refusal begins."""
+    what = "tests or planned replacements"
+    if not on_dates(rbd):
+        what = "a group of units that wear"
+    return f"The exact values, beside {what}, do not "
+
+
 def require(rbd) -> None:
     """Raise if the first failure of a diagram with tests or planned work is
     not worked out: for what a component has, or how large its chain is at
@@ -1250,7 +1298,7 @@ def require(rbd) -> None:
     from repyability.rbd import _crews, _requirements
     from repyability.rbd._first_failure import _refuse
 
-    says = "The exact values, beside tests or planned replacements, do not "
+    says = _says(rbd)
     if rbd._maintenance:
         _refuse(
             says
@@ -1306,18 +1354,17 @@ def require(rbd) -> None:
 
 
 def _standby_fits(rbd, node, members) -> None:
-    from repyability.rbd import _long_run
+    from repyability.rbd import _long_run, _standby_stages
     from repyability.rbd._first_failure import _refuse
 
     what = rbd._standby[node].what
-    try:
-        _long_run._standby_rates(rbd, node)
-    except NotImplementedError:
-        _refuse(
-            f"The exact values cover {what} only of units with exponential "
-            f"lives and repair times, which those of component {node!r} are "
-            "not"
-        )
+    if _long_run._standby_by_cycle(rbd, node):
+        why = _standby_stages.why_not(rbd, node)
+        if why is not None:
+            _refuse(
+                f"The first failure of {what}, component {node!r}, is that of "
+                f"a chain of its units' lives and repairs in stages, and {why}"
+            )
     if node in members:
         _refuse(
             "The exact values do not cover a standby group in a common-cause "
@@ -1425,6 +1472,27 @@ def _until(dates: Dates, last: float) -> Iterator[float]:
         yield t
 
 
+class Units(NamedTuple):
+    """A standby group (or units that share a load) that is not exponential:
+    a part whose states are its units', in stages (``_standby_stages``)."""
+
+    group: Any
+
+    def build(self, asked: "Asked") -> Built:
+        from repyability.rbd import _standby_stages
+
+        chain = _standby_stages.Staged(self.group, asked.level, asked.last)
+        return Built(_standby_stages.part(chain), {}, None, None)
+
+    @property
+    def longest(self) -> float:
+        """Up to which time its lives are followed closer the sooner is asked
+        about."""
+        time = begun(self.group.life)[0]
+        own = own_stages(self.group.life) is not None
+        return 0.0 if own or time.typical == math.inf else time.typical
+
+
 def _of_chain(chain, first: np.ndarray) -> Built:
     """A standby group, or a Markov component, as a part: each state of its
     own ``chain`` a kind, from the chances ``first``."""
@@ -1517,16 +1585,25 @@ class Factors:
         #: the sooner is asked about (see ``System.longest``).
         self.runs = [s for s in self.systems if not s.exact]
         self.longest = max((s.longest() for s in self.runs), default=0.0)
-        self.levels, self.work = LEVELS, Work()
+        grouped = any(isinstance(one, Units) for one in each.values())
+        self.levels = GROUPED if grouped else LEVELS
+        self.work = Work()
         #: (So many halvings of the longest are taken together.)
         self.halvings = 2
         self.chains: List[Followed] = []
 
     @staticmethod
     def _component(rbd, node, state) -> Any:
-        from repyability.rbd import _ccf_groups, _first_failure
+        from repyability.rbd import (
+            _ccf_groups,
+            _first_failure,
+            _long_run,
+            _standby_stages,
+        )
 
         if node in rbd._standby:
+            if _long_run._standby_by_cycle(rbd, node):
+                return Units(_standby_stages.group_of(rbd, node))
             chain, first = _first_failure._group(rbd, node, state)
             return _of_chain(chain, first)
         component = rbd.components[node]
@@ -1584,7 +1661,7 @@ class Factors:
         out = object.__new__(Factors)
         out.__dict__.update(self.__dict__)
         out.chains = [
-            Followed(s, LEVELS[-1] if s.exact else level, last, self.work)
+            Followed(s, self.levels[-1] if s.exact else level, last, self.work)
             for s in self.systems
         ]
         return out
@@ -1624,6 +1701,8 @@ class Factors:
         parts += [one for system in self.systems for one in system.components]
         out: List[Tuple[float, Time]] = []
         for one in parts:
+            if isinstance(one, Units):
+                out.append((0.0, begun(one.group.life)[0]))
             if not isinstance(one, Component):
                 continue
             if one.schedule is None:
@@ -1721,7 +1800,7 @@ def check_states(rbd, states: dict) -> None:
     """Raise if the chain does not start from a component's state."""
     from repyability.rbd._first_failure import _refuse
 
-    says = "The exact values, beside tests or planned replacements, do not "
+    says = _says(rbd)
     for node, state in states.items():
         if state.stationary:
             _refuse(
@@ -1747,8 +1826,9 @@ def require_sizes(rbd) -> None:
     from repyability.rbd._first_failure import _refuse
 
     try:
-        for system in Factors(rbd, {}).systems:
-            Followed(system, LEVELS[1])
+        factors = Factors(rbd, {})
+        for system in factors.systems:
+            Followed(system, factors.levels[1])
     except Unaffordable as error:
         _refuse(f"The first failure: {error}")
 

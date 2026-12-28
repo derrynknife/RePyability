@@ -156,6 +156,9 @@ Not yet single:
 | UC-215 | Long runs of a line with a pump known by its states: the spread of its costs, in seconds and not minutes | **Built**: numba's loop takes a `MarkovComponent` |
 | UC-220 | Two pumps, each replaced every 4,000 hours: how long until both are down together | **Built**: `first_failure_sf`, `mean_time_to_first_failure` with `"preventive"` |
 | UC-221 | A protection of two channels, tested every year: how long until neither would work | **Built**: the same, with `"inspection"` |
+| UC-222 | A duty pump and its standby, which wear: how long until neither runs | **Built**: `first_failure_sf`, `mean_time_to_first_failure` with `"standby"` or `"load_sharing"` units of any lives, and with a `Shocks` group's |
+| UC-223 | Three pumps, two needed, the third on the bench: how often are we short of one, and for how much of the time | **Built**: the long-run and the over-time values of a `"standby"` group of more than two units |
+| UC-224 | A warm standby whose changeover valve may stick: the first year, not only the long run | **Built**: the same, over time |
 | UC-230 | A base that works its systems harder than the others: the stock when each base asks for spares at a rate of its own | **Built**: `"demand_rate"` by base, `"demand_factor"` |
 | UC-231 | A base that waits for two parts in every system it has: the first spares to send it, by availability | **Built**: `spares_front` takes a step of several parts at once |
 | UC-232 | A small fleet, or few spares: the stock when a system that waits for a part asks for no more | **Built**: `spares_front(waiting_demand=)`, `spares_allocation(waiting_demand=)` |
@@ -8386,6 +8389,76 @@ coarsest grid's refusal.
 - **Learned / open questions.** A channel off line for its test, its partner
   failed unseen, leaves the trip down by planned work: no failure, as the
   simulation has it, though the process stands as bare.
+
+### UC-222: "The duty pump has a standby. How long until neither runs?"
+
+- **Status.** Built, from new.
+- **Who asks, and why.** Whoever answers for the first loss of flow, where the
+  availability and how often it is lost in the long run were worked out
+  already.
+- **What they know.** The pumps' lives and repairs, how the spare ages, the
+  chance that the changeover works, and how many are repaired at once.
+- **What they want back.** The chance of no loss of flow by a time, and the
+  mean time to the first.
+- **Today** (by hand). A cold pair, a repair at a time: after the first pump
+  has failed, each later one lasts longer than the other's repair with the
+  chance `p = P(X > R)`, or the flow is lost with it. So the mean is
+  `E[X] + E[X] / (1 - p)`: the first life, and as many more as it takes. With
+  lives and repairs at the steady rates `l` and `m` that is
+  `1 / l + (l + m) / l^2`, as the pair's Markov chain has it.
+- **How it is solved.** Each life and each repair in a few stages, the group's
+  Markov chain with its stages (`_standby_stages`), a part of the first
+  failure's chain as a component is.
+- **Checks.** `test_first_failure_groups.py`: the above, the simulation.
+  `accuracy/standby_groups_that_wear.py`: every state followed.
+- **Learned / open questions.** From the long run (`state="stationary"`) it is
+  refused: the state then is of units part way through their lives and repairs
+  given that the group works, and a queue for the crews as well.
+
+### UC-223: "Three pumps, of which two must run, and the third is on the bench. How often are we short?"
+
+- **Status.** Built, for units of any lives and repairs, up to three or so.
+- **Who asks, and why.** The operator of a plant with an installed spare for
+  several duties, the commonest arrangement there is after the pair.
+- **What they know.** As in UC-222, and how many must run.
+- **What they want back.** The share of the time short of a pump, how often
+  that starts, and each over a window from new.
+- **Today** (by hand). At steady rates, a cold spare and a crew each, the
+  number failed goes from 0 to 1 to 2 at the rate `2 l`, on to 3 at `l` (the
+  one that is left runs on), and back at `m`, `2 m` and `3 m`. With
+  `r = l / m` it is 0, 1, 2 or 3 as `1`, `2 r`, `2 r^2` and `2 r^3 / 3` are to
+  their sum, and short at the last two. Pumps that wear fail less at random, so theirs is
+  less where the repairs are short beside the lives.
+- **How it is solved.** As UC-222, by the chain's balance in the long run and
+  its matrix's powers over time. Alike units are counted, so that three take
+  hundreds of states and not tens of thousands.
+- **Checks.** `test_standby_stages.py`: the chain of steady rates, to the last
+  digits; the pairs' own methods; a chain that tells every unit apart; the
+  simulation, on groups of two to four, cold and warm, with one crew and more,
+  with a switch that can fail and with a load that is shared.
+- **Learned / open questions.**
+  - A small chance soon after new is of units that fail young, which stages
+    fitted to a whole life follow badly: so they are fitted to what a life does
+    by the time asked for, one stretch of time after another.
+  - What a repair has left matters by more than its mean, as the units that run
+    meanwhile wear: three moments of it are kept.
+  - Four units of lives and repairs of any kind take more states than are
+    worth working out. A unit dead on arrival would be one more failure at the
+    instant of another, and is refused, as is a life of a fixed length.
+
+### UC-224: "The standby's changeover valve may stick. What does the first year look like?"
+
+- **Status.** Built, by UC-223's chain.
+- **Who asks, and why.** Whoever had the pair's long run with that valve, and
+  its first year with one that never sticks, and not both.
+- **What they know, and what they want back.** As in UC-223.
+- **Today** (by hand). At steady rates, a chain of the pumps ready, one under
+  repair, one under repair with the other still waiting (the valve stuck, the
+  flow lost), and both under repair.
+- **How it is solved, and the checks.** As UC-223: the chain has the stuck
+  valve as a place of its own, which a repair leaves.
+- **Learned / open questions.** Within 0.1% of the simulation and the chain of
+  steady rates, so no method of the pair's own was needed.
 
 ### UC-230: "The south flies its aircraft twice as hard as the north. Why does the stock say they are alike?"
 

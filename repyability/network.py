@@ -5843,19 +5843,14 @@ class Network:
                 ),
             )
         )
-        exact = r.refusal(
-            functools.partial(_first_failure._require_exact, diagram)
-        )
-        for name in ("first_failure_sf", "mean_time_to_first_failure"):
-            out[name] = (
-                r.refused(exact)
-                if exact
-                else AnalysisRoute(
-                    r.NUMERICAL,
-                    _first_failure.exact_route(diagram),
-                    may_refuse=_first_failure.may_refuse(diagram),
-                )
+        try:
+            exact = _first_failure.exact_route(
+                diagram, _first_failure._bracketed(diagram)
             )
+        except (NotImplementedError, r.Refused) as error:
+            exact = r.refused(str(error))
+        for name in ("first_failure_sf", "mean_time_to_first_failure"):
+            out[name] = exact
 
     def _capacity_routes(self, out: dict, built) -> None:
         """The routes of the capacity's analyses, in ``out``: refused

@@ -184,6 +184,8 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         )
         if message:
             return r.REFUSED, message
+        if _standby_in_stages(rbd, node):
+            return r.NUMERICAL, _IN_STAGES
         if rbd._standby[node].dormancy_factor != 0.0:
             if _standby_crews(rbd) != 1:
                 return (
@@ -1494,25 +1496,55 @@ def _standby_by_cycle(rbd, node) -> bool:
     return False
 
 
+#: How a group is worked out in stages, in words.
+_IN_STAGES = (
+    "the chain of its units, each life and repair in a few stages, followed "
+    "closer and closer until two levels in a row agree to 1e-3 (with a "
+    "warning where they do not)"
+)
+
+
+def _standby_in_stages(rbd, node, over_time: bool = False) -> bool:
+    """Whether a standby group whose units are not exponential is worked out
+    from their chain in stages (``_standby_stages``): where its cycle does
+    not give its values (``_standby_cycle_blocker``). Raise if neither
+    does."""
+    from repyability.rbd import _standby_stages
+
+    message = _standby_cycle_blocker(rbd, node, over_time)
+    if message is None:
+        return False
+    why = _standby_stages.why_not(rbd, node, over_time)
+    if rbd._standby[node].key == "identical" and _standby_crews(rbd) is None:
+        # (Each goes its own way, which its own curve has more closely.)
+        why = (
+            "its units do not affect each other (draw them out as components "
+            "of their own, whose values are worked out)"
+        )
+    if why is None:
+        return True
+    ends = ": simulate it with availability() or cost()."
+    raise NotImplementedError(
+        message.removesuffix(ends)
+        + f". Nor is it followed as a chain of its units in stages, as {why}"
+        + ends
+    )
+
+
 def _require_standby_over_time(rbd, node) -> None:
     """Raise if a standby group has no values over time: its units are
-    not exponential, and its cycle's renewal equation does not give them
-    either."""
+    not exponential, and neither its cycle's renewal equation nor their
+    chain in stages gives them."""
     if _standby_by_cycle(rbd, node):
-        message = _standby_cycle_blocker(rbd, node, over_time=True)
-        if message is not None:
-            raise NotImplementedError(message)
+        _standby_in_stages(rbd, node, over_time=True)
 
 
 def _require_standby_long_run(rbd, node) -> None:
     """Raise if a standby group has no long-run values: its units are not
-    exponential, and its cycle does not give them either."""
-    try:
-        _standby_rates(rbd, node)
-    except NotImplementedError:
-        message = _standby_cycle_blocker(rbd, node)
-        if message is not None:
-            raise NotImplementedError(message) from None
+    exponential, and neither its cycle nor their chain in stages gives
+    them."""
+    if _standby_by_cycle(rbd, node):
+        _standby_in_stages(rbd, node)
 
 
 def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
@@ -1523,13 +1555,15 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
     on the other unit's elapsed repair with both repaired at once
     (``_standby_both``), and for a warm pair with one repair at a time
     from the one on its operating unit's used life
-    (``_standby_warm``). The crews do not tie it to other
+    (``_standby_warm``); and for any other group from its units' chain in
+    stages (``_standby_stages``). The crews do not tie it to other
     nodes here (see ``_crews_couple``): its units' repairs wait only for
     each other, with ``repair_crews`` crews when they are the crews' only
     jobs."""
     from repyability.rbd import (
         _standby_both,
         _standby_cycle,
+        _standby_stages,
         _standby_warm,
         _standby_warm_both,
     )
@@ -1537,7 +1571,10 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
     try:
         life, repair = _standby_rates(rbd, node)
     except NotImplementedError:
-        _require_standby_long_run(rbd, node)
+        if _standby_in_stages(rbd, node):
+            return _standby_stages.long_run(
+                _standby_stages.group_of(rbd, node)
+            )
         component = rbd.components[node]
         repair = _group_repair(rbd, node)
         if math.isinf(model_mean(component.reliability)):

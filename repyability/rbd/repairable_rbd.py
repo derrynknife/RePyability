@@ -4567,10 +4567,10 @@ class RepairableRBD(RBD):
 
         Everything else (replacement on condition, maintenance groups and
         shutdowns; a redundant part with units that may be dead on arrival,
-        but beside dates; common-cause or standby groups of units that are
-        not exponential;
-        a coupled sub-system; a redundant part of too many states, or whose
-        levels do not agree to ``rtol``) refuses and points to
+        but beside dates; a standby group of units that are not exponential
+        from its long-run state; a coupled sub-system; a redundant part of
+        too many states, or whose levels do not agree to ``rtol``) refuses and
+        points to
         ``method="simulate"``, which reads the first failures off
         [`simulate_timelines`][repyability.RepairableRBD.simulate_timelines]:
         the share of simulations with no failure by each time; and to
@@ -8913,9 +8913,9 @@ class RepairableRBD(RBD):
         """The nodes a conditional run simulates (#189, see
         ``_conditional``), in the order of the components: those whose
         values over time the exact methods do not work out (see
-        ``_node_over_time``), with every member of a maintenance group one
-        of them is in. Raise if the others cannot be taken exactly given
-        them."""
+        ``_node_over_time``), or take long to (``followed_in_stages``),
+        with every member of a maintenance group one of them is in. Raise if
+        the others cannot be taken exactly given them."""
         from repyability.rbd import routes as r
 
         # A shut holds the modules and the other nodes off line together.
@@ -8925,7 +8925,11 @@ class RepairableRBD(RBD):
             node
             for node in self.components
             if node not in held
-            and _curves._node_over_time(self, node, "window")[0] == r.REFUSED
+            and (
+                _curves.followed_in_stages(self, node)
+                or _curves._node_over_time(self, node, "window")[0]
+                == r.REFUSED
+            )
         }
         if self._crews_couple():
             # A job can wait for a crew behind any other: every node the
