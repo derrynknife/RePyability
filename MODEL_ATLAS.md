@@ -249,7 +249,7 @@ counts weigh kinds, not how often they are used.
 
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
-| `NonRepairableRBD` | 36 | 59 | 2124 | 832 | 638 | 269 | 199 | 186 |
+| `NonRepairableRBD` | 37 | 59 | 2183 | 835 | 718 | 280 | 159 | 191 |
 | `RepairableRBD` | 157 | 93 | 14601 | 2014 | 4406 | 2386 | 3546 | 2249 |
 | `FaultTree` | 30 | 39 | 1170 | 272 | 254 | 71 | 409 | 164 |
 | `Network` | 20 | 51 | 1020 | 297 | 243 | 82 | 132 | 266 |
@@ -257,16 +257,16 @@ counts weigh kinds, not how often they are used.
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 18 | 180 | 124 | 10 | 22 | 0 | 24 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 288 | 329 | 19962 | 3963 | 5700 | 2944 | 4445 | 2910 |
+| **All** | 289 | 329 | 20021 | 3966 | 5780 | 2955 | 4405 | 2915 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
-<details><summary><code>NonRepairableRBD</code>: 199 cells</summary>
+<details><summary><code>NonRepairableRBD</code>: 159 cells</summary>
 
 | Cells | Reason |
 |---|---|
 | 92 | The diagram is too meshed to work out exactly |
-| 79 | This StandbyModel has no exact or numerical reliability |
+| 39 | This StandbyModel has no exact or numerical reliability |
 | 12 | Condition-based evaluation does not take common-cause group …, which splits a probability of failing |
 | 9 | The exact MTTF does not account for common-cause groups that split a failure probability |
 | 3 | The simulated lifetimes leave out common-cause groups that split a failure probability, so they do not estimate this diagram's unreliability |

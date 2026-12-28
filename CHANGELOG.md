@@ -12,6 +12,15 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- **Warm spares with several units operating.** A `StandbyModel` with `k` of
+  two or more, a `dormancy_factor` above 0 and spares all alike (one life
+  model, one chance of switching in and one of starting) has a reliability,
+  a mean life and a density, worked out in a fraction of a second. It had
+  none, and only simulations took it. The units that start operating may
+  differ. Each operating position can be followed by itself, whatever the
+  lives: that is proven in Lean (`docs/proofs/lean`). A diagram with such a
+  group is worked out too, and its `mean()` needs no `mc_samples` (which it
+  refuses, as any exact mean does; `method="simulate"` still takes them).
 - **Bases that work their systems harder.** In `spares_front` and
   `spares_allocation`, a part's `"demand_rate"` may be given by base, and its
   `"demand_factor"` (one number or by base) multiplies the demand that the

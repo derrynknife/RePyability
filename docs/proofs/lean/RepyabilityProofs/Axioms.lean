@@ -1,4 +1,5 @@
 import RepyabilityProofs.Examples
+import RepyabilityProofs.WarmSparesProof
 
 /-!
 # What the main theorems rest on
@@ -82,3 +83,27 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Examples.drawnTwice_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Examples.drawnTwice_ends
+
+/-- info: 'Repyability.Spares.warm_spares' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Spares.warm_spares
+
+/-- info: 'Repyability.Spares.warm_spares_or_not' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Spares.warm_spares_or_not
+
+/-- info: 'Repyability.Spares.group_is_its_places' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Spares.group_is_its_places
+
+/-- info: 'Repyability.Spares.endsAt_zero' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Spares.endsAt_zero
+
+/-- info: 'Repyability.Spares.endsAt_succ' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Spares.endsAt_succ
+
+/-- info: 'Repyability.Spares.lasts_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Spares.lasts_one

@@ -1666,7 +1666,7 @@ def taking_over(lives, kinds, needed, switches, starts, ageing):
         """``(chance, state)`` once the spares ``waiting`` are called on,
         in order, until enough are ``running``."""
         if len(running) == needed:
-            yield 1.0, (tuple(sorted(running)), waiting)
+            yield 1.0, (tuple(sorted(running, key=repr)), waiting)
         elif not waiting:
             yield 1.0, None
         else:
@@ -1686,7 +1686,9 @@ def taking_over(lives, kinds, needed, switches, starts, ageing):
             others, (route, left) = running[:i] + running[i + 1 :], stage
             rate = lives[unit].rate(stage)
             if left > 1:
-                after = tuple(sorted((*others, (unit, (route, left - 1)))))
+                after = tuple(
+                    sorted((*others, (unit, (route, left - 1))), key=repr)
+                )
                 yield rate, (after, waiting), {}
                 continue
             for chance, after in called(others, waiting):
