@@ -1386,6 +1386,17 @@ def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
     return out
 
 
+def only_simulated_from(rbd, node, state) -> bool:
+    """Whether only a simulation starts the component from what ``state``
+    (the components', see ``_states``) gives it: an age of one repaired
+    imperfectly, say."""
+    from repyability.rbd import routes as r
+
+    if not isinstance(state, Mapping) or node not in state:
+        return False
+    return bool(r.refusal(partial(_states, rbd, {node: state[node]})))
+
+
 def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
     """Raise if a component cannot be in ``state``: a ``since_scheduled``
     off a calendar or past its interval, maintenance it does not have, an age

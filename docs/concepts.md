@@ -841,9 +841,9 @@ resets the virtual age `v` after an operating interval `x`: in Kijima I to
 `v + q·x` (the repair keeps a fraction `q` of the age added since the last
 repair), in Kijima II to `q·(v + x)` (it keeps a fraction `q` of the whole
 age). `q = 0` is perfect repair (a renewal) and `q = 1` minimal repair.
-`E[N(t)]` then has no closed form and is estimated by simulating the process,
-and the same overhaul policy applies. Replacing at the *N*-th failure instead
-gives `C(N) = (c_r (N − 1) + c_o) / E[T_N]`.
+`E[N(t)]` then has no closed form and is worked out numerically, one failure
+after another, and the same overhaul policy applies. Replacing at the *N*-th
+failure instead gives `C(N) = (c_r (N − 1) + c_o) / E[T_N]`.
 
 ## The models a diagram is given
 

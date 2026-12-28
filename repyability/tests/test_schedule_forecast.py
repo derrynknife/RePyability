@@ -546,7 +546,7 @@ def inspected(task, beside, price=None, shut=False):
 
 #: What the exact methods refuse, so that the events are counted in the
 #: simulations' histories, and what changes nothing of the unit beside it.
-SIMULATED = {"repair": {"model": "kijima1", "q": 0.5}}
+SIMULATED = {"repair": {"model": "kijima2", "q": 0.5}}
 ON_CONDITION = {
     "in no time": {"policy": "condition", "interval": 20.0, "threshold": 0.02},
     "taking a day": {

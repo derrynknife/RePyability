@@ -45,7 +45,6 @@ from typing import (
 import numpy as np
 from scipy import sparse
 from scipy.interpolate import CubicSpline
-from scipy.special import gammaln
 
 from ._measures import guaranteed
 from ._minimal_cycle import Cycle, power_law
@@ -271,7 +270,7 @@ class FailureTimes:
         first = -10.0 * np.expm1(-often / 10.0) + np.log(u - self.begin)
         # A life that cannot end before ``begin`` has each failure begin at
         # a time of its own, about which its chance is followed closely.
-        begins = 0.0
+        begins = np.zeros(len(u))
         soonest, close = self.begin, 1e-4 * self.begin
         for _ in range(_BEGINS if self.begin > 0.0 else 0):
             soonest = self.begin + (1.0 - self.q) * soonest
@@ -389,7 +388,8 @@ class FailureTimes:
         self._reaches(x)
         within = np.clip(x, self.lines[0], self.until)
         u, scale = self._table
-        logs = np.linspace(*np.log(u[[0, -1]] - self.begin), 100_001)
+        first, last = np.log(u[[0, -1]] - self.begin).tolist()
+        logs = np.linspace(first, last, 100_001)
         past = np.exp(logs)
         slope = np.interp(self.begin + past, u, scale)
         slope = np.gradient(slope, logs, edge_order=2) / past
@@ -662,7 +662,8 @@ def power_law_ages(alpha: float, beta: float, q: float, n: int) -> np.ndarray:
     j, log_r = np.arange(1, n), beta * math.log(q)
     grow = np.expm1(j * log_r + math.log(q)) / np.expm1(j * log_r)
     logs = np.concatenate(([0.0], np.cumsum(np.log(grow))))
-    return alpha * np.exp(gammaln(1.0 + 1.0 / beta) + logs)
+    mean = alpha * math.gamma(1.0 + 1.0 / beta)
+    return np.asarray(mean * np.exp(logs))
 
 
 def power_law_long_run(alpha: float, beta: float, q: float) -> float:
@@ -735,9 +736,11 @@ def cycle(life, kijima: str, q: float, n: Optional[int], age: float) -> Cycle:
 
         def made() -> np.ndarray:
             chain = AgesAtFailure(life, q, guaranteed(life))
-            return chain.long_run() if n is None else chain.means(n)
+            return (
+                np.array([chain.long_run()]) if n is None else chain.means(n)
+            )
 
-        ages = np.atleast_1d(_kept(life, ("II", q, n), made))
+        ages = _kept(life, ("II", q, n), made)
     # It fails at the age e, and runs on from q e: to the next failure's
     # age, in the long run as old on average as at the last.
     if n is None:

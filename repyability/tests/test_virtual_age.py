@@ -15,7 +15,7 @@ import surpyval as surv
 from scipy.integrate import quad
 from scipy.special import gammainc, gammaln
 
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
 from repyability.rbd import _virtual_age
 from repyability.rbd import routes as r
 from repyability.rbd._virtual_age import (
@@ -506,3 +506,40 @@ def test_the_catalogue_s_units_by_their_routes():
     report = kinds["imperfect repair"].analysis_routes()
     assert report["expected_failures"].route == r.NUMERICAL
     assert report["mean_availability"].route == r.REFUSED
+
+
+@pytest.mark.parametrize("q", [0.5, 1.0])
+def test_from_an_age_it_is_the_unit_a_run_simulates(q):
+    """The worked-out values start new: from an age, a run simulates the
+    unit and takes the others exactly given it, by default too."""
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            "a": {
+                "reliability": W([300.0, 2.0]),
+                "repairability": E([0.1]),
+                "repair": kijima(1, q),
+            },
+            "b": {"reliability": E([0.01]), "repairability": E([0.2])},
+        },
+    )
+    aged = {"a": NodeState(age=40.0, virtual_age=80.0)}
+    held = set(), set()
+    assert rbd._conditional_modules(*held) == []
+    assert rbd._conditional_modules(*held, {"b": NodeState(age=9.0)}) == []
+    assert rbd._conditional_modules(*held, aged) == ["a"]
+    given, usual, plain = (
+        rbd.availability(
+            500.0, mc_samples=1000, seed=seed, state=aged, **how
+        ).mean_availability_interval()
+        for seed, how in (
+            (1, {"conditional": True}),
+            (1, {}),
+            (2, {"control_variate": False, "conditional": False}),
+        )
+    )
+    assert usual.method == "conditional" and plain.method == "simulated"
+    assert usual.standard_error < plain.standard_error
+    assert given.estimate == pytest.approx(usual.estimate, rel=1e-9)
+    error = math.hypot(given.standard_error, plain.standard_error)
+    assert abs(given.estimate - plain.estimate) < 4.0 * error

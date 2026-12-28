@@ -203,7 +203,7 @@ class _ModuleRun:
         self.antithetic, self.n_jobs = antithetic, n_jobs
         states = _curves._simulation_states(rbd, state, working | broken)
         if modules is None:
-            modules = rbd._conditional_modules(working, broken)
+            modules = rbd._conditional_modules(working, broken, state)
         self.modules = modules
         self.module_states = {
             node: states[node] for node in modules if node in states

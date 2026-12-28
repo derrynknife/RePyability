@@ -8907,13 +8907,16 @@ class RepairableRBD(RBD):
             control_variate=control_variate,
         )
 
-    def _conditional_modules(self, working: set, broken: set) -> list:
+    def _conditional_modules(
+        self, working: set, broken: set, state=None
+    ) -> list:
         """The nodes a conditional run simulates (#189, see
         ``_conditional``), in the order of the components: those whose
         values over time the exact methods do not work out (see
-        ``_node_over_time``), or take long to (``followed_in_stages``),
-        with every member of a maintenance group one of them is in. Raise if
-        the others cannot be taken exactly given them."""
+        ``_node_over_time``), take long to (``followed_in_stages``), or
+        do not take from its ``state``, with every member of a maintenance
+        group one of them is in. Raise if the others cannot be taken exactly
+        given them."""
         from repyability.rbd import routes as r
 
         # A shut holds the modules and the other nodes off line together.
@@ -8927,6 +8930,7 @@ class RepairableRBD(RBD):
                 _curves.followed_in_stages(self, node)
                 or _curves._node_over_time(self, node, "window")[0]
                 == r.REFUSED
+                or _curves.only_simulated_from(self, node, state)
             )
         }
         if self._crews_couple():

@@ -402,7 +402,7 @@ def test_a_module_held_exactly_is_the_exact_values():
         },
         downtime_cost_rate=3.0,
     )
-    rbd._conditional_modules = lambda working, broken: ["a"]
+    rbd._conditional_modules = lambda *held: ["a"]
     T, n = 1500.0, 4000
     run = rbd.availability(T, mc_samples=n, seed=2, conditional=True)
     interval = run.mean_availability_interval()
