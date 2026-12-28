@@ -36,6 +36,7 @@ from repyability.rbd import (
     _duty,
     _long_run,
     _overrides,
+    _partial_maintenance,
     _repairable_capacity,
     _requirements,
     _shutdowns,
@@ -434,9 +435,7 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
             partial(_requirements._require_no_opportunities, rbd, node)
         )
     if not message:
-        message = r.refusal(
-            partial(_requirements._require_full_restoration, rbd, node)
-        )
+        message = r.refusal(partial(_requirements._require_served, rbd, node))
     if not message and node in rbd._imperfect:
         message = r.refusal(
             partial(_requirements._require_minimal_repair, rbd, node)
@@ -1185,7 +1184,7 @@ def _closed_form_curve(rbd, node, degrading: bool, start):
         return None
     _requirements._require_time_models(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
-    _requirements._require_full_restoration(rbd, node)
+    _requirements._require_served(rbd, node)
     life, _ = _closed_form_pair(rbd, node)
     return ExponentialCurve(life, total)
 
@@ -2583,7 +2582,7 @@ def _unit_curve(
     from then on (its ``leaving``, see ``_kept_curve``)."""
     _requirements._require_time_models(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
-    _requirements._require_full_restoration(rbd, node)
+    _requirements._require_served(rbd, node)
     component = rbd.components[node]
     if node in rbd._imperfect:
         return _minimal_repair_curve(rbd, node, horizon, counts)
@@ -2726,6 +2725,11 @@ def _unit_curve(
         first=first,
         switch=switched,
         successors=successors,
+        tasks=(
+            _requirements._served(rbd, node)
+            if node in rbd._restoring
+            else None
+        ),
     )
     if curve.failed_curve is not None and long_run is not None:
         curve.failed_curve.long_run_down = _long_run._node_failed(rbd, node)
@@ -2782,6 +2786,7 @@ def _followed_curve(
     switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
     successors: bool = False,
     steps: Optional[int] = None,
+    tasks=None,
 ):
     """``_point_availability.unit_curve`` of a unit of ``life`` and
     ``repair`` over ``[0, horizon]``: on a grid of ``steps`` steps
@@ -2791,7 +2796,9 @@ def _followed_curve(
     ``long_run``, its long-run probability of being down (None, or with
     ``successors``: to the horizon), some ``cycle``s of its up and down times
     on (past any ``switch``), after which its events go on at ``rates``. The
-    rest as ``_unit_curve`` has them."""
+    ``tasks`` at its ``age`` that restore it only partly are as
+    ``_partial_maintenance.Tasks`` has them (None: they renew it). The rest as
+    ``_unit_curve`` has them."""
     up_sf = life.sf
     up_splits = point_knots(life)
 
@@ -2837,12 +2844,35 @@ def _followed_curve(
     if age is not None and takes_time and dead < 1.0:
         survive = float(_sf_values(up_sf, np.array([age]))[0]) / (1.0 - dead)
     end = max(horizon, 16.0 * step)
-    settles = age is None or survive ** (horizon // age) < 1e-10
+    served, reaches = None, np.empty(0)
+    if tasks is not None and age is not None:
+        times = maintenance_sf and (maintenance_sf, point_knots(duration))
+        served = partial(_partial_maintenance.Served, life, tasks, times)
+        reaches = _partial_maintenance.reached(
+            life, tasks, int(end // age) + 1
+        )
+
+    def on_schedule(end: float) -> float:
+        """The chance that one put in at 0 has yet to fail by ``end``, and its
+        tasks so to be spread out."""
+        if age is None:
+            return 0.0
+        if served is not None:
+            n = int(end // age)
+            return float(reaches[n]) if n < len(reaches) else 0.0
+        return survive ** (end // age)
+
+    settles = on_schedule(horizon) < 1e-10
     settles = settles and not successors
     changed = 0.0 if switch is None else switch[0]
     if long_run is not None and settles and np.isfinite(cycle) and cycle > 0.0:
         first_end = max(8.0 * cycle, 16.0 * step)
-        if age is not None and survive > 0.0:
+        if served is not None:
+            faded = np.argmax(
+                np.append(reaches, 0.0) < settled_within(long_run)
+            )
+            first_end = max(first_end, float(faded) * age / 0.75 + cycle)
+        elif age is not None and survive > 0.0:
             # Those on schedule fade by ``survive`` each age, whatever the
             # rest does: to where they have three quarters of the way along,
             # and a cycle more (as ``_settling_end``).
@@ -2873,7 +2903,7 @@ def _followed_curve(
                     point_knots(repair),
                     step,
                     n,
-                    age=age,
+                    age=age if served is None else None,
                     maintenance_sf=maintenance_sf,
                     maintenance_splits=(
                         () if duration is None else point_knots(duration)
@@ -2888,6 +2918,7 @@ def _followed_curve(
                     switch=switch,
                     up_pdf=up_pdf,
                     successors=successors,
+                    served=served,
                 )
         except NotImplementedError as error:
             raise NotImplementedError(
@@ -2913,7 +2944,7 @@ def _followed_curve(
                 np.abs(curve.down_at(tail) - long_run)
                 < settled_within(long_run)
             )
-            and (age is None or survive ** (end // age) < 1e-10)
+            and on_schedule(end) < 1e-10
             and (events is None or events.settled())
             and (curve.stages is None or curve.stages.settled())
         ):

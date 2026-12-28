@@ -519,16 +519,69 @@ def _require_full_restoration(rbd, node) -> None:
         )
 
 
+def _served(rbd, node):
+    """How the planned tasks of a component that its maintenance restores only
+    partly leave it (``_partial_maintenance.Tasks``)."""
+    from repyability.rbd._partial_maintenance import Tasks
+
+    restoration = rbd._restoring[node]
+    interval = float(rbd._preventive[node].interval)
+    return Tasks(interval, *restoration)
+
+
+def _served_blocker(rbd, node) -> Optional[str]:
+    """Why the values of a component that its maintenance restores only partly
+    are not those of its phases between the tasks (``_partial_maintenance``),
+    in words; None when they are: its tasks go by its operating time since the
+    last, and its failures renew it."""
+    from repyability.rbd import _duty
+
+    schedule = rbd._preventive[node]
+    if node in rbd._imperfect:
+        return "its repairs do not renew it either"
+    if schedule.shutdown is not None:
+        return "its tasks are done at a shutdown"
+    if schedule.policy != "age":
+        return (
+            "its tasks fall on the calendar, whenever it was last put right"
+        )
+    if node in rbd._upgrades:
+        return "it is upgraded"
+    if node in rbd._inspection:
+        return "its failures are hidden until a test"
+    if _duty.planned_life(rbd, node) is not None:
+        return "its duty changes with time"
+    return None
+
+
+def _require_served(rbd, node) -> None:
+    """Raise if a component's preventive maintenance restores it only partly
+    and its values are not worked out (see ``_served_blocker``)."""
+    if node not in rbd._restoring:
+        return
+    why = _served_blocker(rbd, node)
+    if why is not None:
+        raise NotImplementedError(
+            f"Component {node!r} is restored only partly by its "
+            f"preventive maintenance ({_restoration_phrase(rbd, node)}), "
+            f"and {why}: its availability and costs have no exact value "
+            "here (they have where its tasks fall by its age, 'policy': "
+            "'age', and a failure renews it). Estimate them by simulation, "
+            "with availability(), cost(), simulate_timelines() or "
+            "cost_by_window()."
+        )
+
+
 def _require_perfect_repair(rbd, node) -> None:
     """Raise if a component is repaired imperfectly (a spec's
     ``"repair"``): a repair does not renew it, so its long-run values
     are known only by simulation (its values over time, only by
     simulation too, but for minimal repair: see
     ``_require_minimal_repair``); or if its maintenance restores it only
-    partly (``_require_full_restoration``). First, if it draws on a
-    shelf of spares (see ``_require_no_shelf``)."""
+    partly in a way that is not worked out (``_require_served``). First, if
+    it draws on a shelf of spares (see ``_require_no_shelf``)."""
     _require_no_shelf(rbd, node)
-    _require_full_restoration(rbd, node)
+    _require_served(rbd, node)
     if node in rbd._imperfect and _minimal_cycle_blocker(rbd, node) is None:
         # Minimally repaired and replaced: a renewal cycle (#402).
         _minimal_cycle_model(rbd, node)  # raises if it may never end
