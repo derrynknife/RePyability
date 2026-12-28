@@ -434,7 +434,9 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | An upgrade, tests of varying length | N | N | N | N | N | N | S | N; ✗ `allocate_redundancy` | ✗ `optimal_inspection_intervals` | ✗ | – | S |
 | An upgrade, tests that take time, the unit in service kept | N | N | N | N | N | N | S | N; ✗ `allocate_redundancy` | ✗ `optimal_inspection_intervals` | ✗ | – | S |
 | A shelf of spares | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
-| Imperfect repair (Kijima) | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
+| Imperfect repair by Kijima I | ✗ | ✗ | N | N; ✗ `expected_cost_rate` | N; ✗ 10 of 11 | ✗ | S; ✗ `mean_availability_uncertainty`, `expected_cost_rate_uncertainty` | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
+| Imperfect repair by Kijima I, replaced at the *N*-th failure | N | N | ✗ | N; ✗ `expected_cost`, `expected_npv` | N; ✗ `availability_rate` | N | S; ✗ `expected_npv_uncertainty` | N | – | ✗ | – | S |
+| Imperfect repair by Kijima II | E | E | ✗ | E; ✗ `expected_cost`, `expected_npv` | E; ✗ `availability_rate` | E N | S; ✗ `expected_npv_uncertainty` | E | – | ✗ | – | S |
 | Minimal repair | ✗ | ✗ | N | N; ✗ `expected_cost_rate` | N; ✗ 10 of 11 | ✗ | S; ✗ `mean_availability_uncertainty`, `expected_cost_rate_uncertainty` | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
 | Minimal repair, repairs that take time | ✗ | ✗ | N | N; ✗ `expected_cost_rate` | N; ✗ 10 of 11 | ✗ | S; ✗ `mean_availability_uncertainty`, `expected_cost_rate_uncertainty` | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
 | Limited repair crews | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | ✗ | ✗ `capacity_distribution` | S |

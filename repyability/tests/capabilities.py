@@ -799,7 +799,12 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "upgraded at a time, tests that take time, the unit kept",
         ),
         ("A shelf of spares", "a shelf of spares"),
-        ("Imperfect repair (Kijima)", "imperfect repair"),
+        ("Imperfect repair by Kijima I", "imperfect repair"),
+        (
+            "Imperfect repair by Kijima I, replaced at the *N*-th failure",
+            "imperfect repair, replaced at its failures",
+        ),
+        ("Imperfect repair by Kijima II", "imperfect repair that settles"),
         ("Minimal repair", "minimal repair in no time"),
         (
             "Minimal repair, repairs that take time",
