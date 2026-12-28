@@ -505,7 +505,9 @@ left out here.
   route.** Kijima I/II repairs, Kijima restorations at preventive tasks,
   `restore_to` and fitted G1, ARA and ARI processes are simulated only:
   their failures are not a renewal process, and the long run, values over
-  time and spares counts refuse. Minimal repair is exact.
+  time and spares counts refuse. Minimal repair is exact, and tasks by age
+  (`"policy": "age"`) that restore partly a unit which a failure renews are
+  numerical, as its age after each is known.
 - **Repair crews with lives or repairs that are not exponential**, or with
   a delay of a component's own before it asks for one (`repair_delay`). The
   crews' Markov chain needs exponential lives and repairs; otherwise the
