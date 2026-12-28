@@ -732,7 +732,7 @@ and tested against).
   methods copy them: the Markov chain of exponential units
   (`_markov_standby.py`), one unit operating at a time
   (`_dependent_lifetimes.InTurnSurvival`), spares all alike
-  (`ColdStandbySurvival`, with `served_probabilities`) and two operating
+  (`AlikeSparesSurvival`, with `served_probabilities`) and two operating
   with spares that differ (`_two_way_tables.ColdPairSurvival`). A change
   to one goes into the others:
   `test_standby_cases.py` checks the chain against closed forms, the

@@ -1513,10 +1513,11 @@ def test_the_readme_says_what_is_simulated():
             ),
             (plain, "ff", "exact"),
         ],
-        "Warm standby with two or more units operating, of "
-        "non-exponential units": [
+        "Warm standby with two or more units operating and spares that "
+        "differ, of non-exponential units": [
             (nonrepairable["simulated standby"], "sf", "refused"),
             (nonrepairable["simulated standby"], "random", "simulated"),
+            (nonrepairable["numerical warm standby"], "sf", "numerical"),
             (
                 alone(StandbyModel([unit] * 2, dormancy_factor=0.5)),
                 "sf",

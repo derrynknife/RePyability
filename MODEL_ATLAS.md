@@ -515,10 +515,10 @@ left out here.
 - **Standby, load sharing and blocks of identical units that are not
   exponential in a repairable diagram** (but cold and warm pairs, which
   are numerical): their values over time and in the long run come from a
-  Markov chain of exponential units. In a non-repairable diagram, warm
-  standby with two or more units operating, cold standby with three or more
-  units operating and spares that differ, and load sharing of different
-  units have no exact or numerical reliability.
+  Markov chain of exponential units. In a non-repairable diagram, spares
+  that differ behind two or more units operating (warm) or three or more
+  (cold), and load sharing of different units, have no exact or numerical
+  reliability.
 - **Common-cause groups** whose members are not exponential (repairable),
   have scheduled maintenance, or are asked for values from a current
   state; and the exact MTTF of a group that splits a probability of

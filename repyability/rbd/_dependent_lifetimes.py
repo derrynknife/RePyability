@@ -12,8 +12,8 @@ through stages and units that share a load, worked out without simulation
   ``ff`` (sums of products, so both tails keep their precision).
 - :class:`InTurnSurvival`, numerical: one unit running at a time, each of
   the others called on in turn, cold, warm or hot.
-- :class:`ColdStandbySurvival`, numerical: several units running, with cold
-  spares all alike.
+- :class:`AlikeSparesSurvival`, numerical: several units running, with
+  spares all alike, cold, warm or hot.
 
 The numerical ones are tables of when things happen, each worked out from
 the ones before (``_tabulated``). Each has ``sf``, ``ff``, ``df`` and
@@ -285,19 +285,27 @@ class InTurnSurvival(TabulatedLife):
     @functools.cached_property
     def never_fails(self) -> float:  # type: ignore[override]
         """The probability that a unit that never fails comes to run."""
+        return self._never_with(len(self.models) - 1)
+
+    def _never_with(self, spares: int) -> float:
+        """``never_fails`` with the first ``spares`` of its spares alone."""
         never = self._never[0]
-        for m in range(1, len(self.models)):
+        for m in range(1, spares + 1):
             stays = self._works[m] * self._begins[m] * self._never[m]
             if stays > 0.0:
                 never += stays * self.calls[m - 1].ever
         return never
 
     def _ends(self) -> Tabulated:
-        last = len(self.models) - 1
-        if last == 0:
+        return self.ends_with(len(self.models) - 1)
+
+    def ends_with(self, spares: int) -> Tabulated:
+        """When it ends with the first ``spares`` of its spares alone."""
+        if spares == 0:
             return self._lives[0]
-        ever = 1.0 - self.never_fails
-        return self._table(self._ended, last, self.calls, ever)
+        ever = 1.0 - self._never_with(spares)
+        chances = functools.partial(self._ended, spares)
+        return self._table(chances, spares, self.calls[:spares], ever)
 
     def _table(self, chances, m, calls, ever, low=None, off=0.0) -> Tabulated:
         """The table of something that the end of the ``m``-th unit may
@@ -353,17 +361,17 @@ class InTurnSurvival(TabulatedLife):
             others += (1.0 - s) * self._found(m, call, t)[0]
         return self._after(m, call, t, others)
 
-    def _ended(self, t) -> np.ndarray:
+    def _ended(self, last: int, t) -> np.ndarray:
         """The chances that it ends at 0, after that by ``t``, and later: a
-        switch failed, or the last unit did not start or ended."""
-        call, last = self.calls[-1], len(self.calls)
+        switch failed, or the ``last`` spare it has did not start or
+        ended."""
         ready = self._works[last] * self._begins[last]
-        others = (1.0 - ready) * call.parts(t)
-        for m, call in enumerate(self.calls[:-1], 1):
+        others = (1.0 - ready) * self.calls[last - 1].parts(t)
+        for m, call in enumerate(self.calls[: last - 1], 1):
             if self._works[m] < 1.0:
                 alive = self._found(m, call, t)[1]
                 others += (1.0 - self._works[m]) * alive
-        return self._after(last, self.calls[-1], t, others)
+        return self._after(last, self.calls[last - 1], t, others)
 
     def _after(self, m, call, t, others) -> np.ndarray:
         """The chances of the ``others`` ways, and that the ``m``-th unit,
@@ -463,18 +471,31 @@ def _in_all(counts, others) -> np.ndarray:
     )
 
 
-class ColdStandbySurvival(TabulatedLife):
-    """Numerical lifetime distribution of cold standby with ``k`` units
-    running and spares that are all alike.
+class AlikeSparesSurvival(TabulatedLife):
+    """Numerical lifetime distribution of standby with ``k`` units running
+    and spares that are all alike, cold, warm or hot.
 
-    A spare goes into the place of the unit that failed and starts new. As
-    the spares are alike it does not matter which goes where, so each place
+    A spare goes into the place of the unit that failed. How long it runs
+    there depends on when it is called on, by how much of its life it used
+    up as it waited, but not on what happened at the other places. And as
+    the spares are alike it does not matter which goes where. So each place
     runs its first unit and then spares, one after another, whatever happens
-    at the others: it has failed at least ``a`` times by ``t`` when its
-    first ``a`` lives have ended by then (``InTurnSurvival``'s ``calls``).
-    The places' failures add up, and the arrangement works while they have
-    all been met by a spare, which has the same chance whichever units they
-    were (``served_probabilities``).
+    at the others: it has taken more than ``a`` spares by ``t`` when with
+    ``a`` alone it would have ended by then (:class:`InTurnSurvival`). What
+    the places have taken adds up, and the arrangement works while it is no
+    more than there are.
+
+    That this is so of any lives, and of any way of taking over that
+    depends on the time alone, is proven in Lean (``docs/proofs/lean``,
+    ``WarmSpares``).
+
+    A switch that fails, or a spare that does not start, is its place's
+    too, where the chances are the same of every spare. Cold spares are
+    switched in one by one, whatever their chances, so there it is told
+    apart: how many failures were met has the same chance whichever units
+    they were (``served_probabilities``). A warm one that has died as it
+    waited is passed over with no switch, and so its chances must be the
+    others' (:meth:`takes`).
     """
 
     how = "a numerical integral over its units' lives, one place at a time"
@@ -485,22 +506,46 @@ class ColdStandbySurvival(TabulatedLife):
         k: int,
         switching: Sequence[float],
         starting: Sequence[float],
+        dormancy: float = 0.0,
     ):
-        first, spare, spares = models[:k], models[k], len(models) - k
-        self._served = served_probabilities(switching, starting)
-        # One more than there are, for a failure too many.
-        places = {
-            id(unit): InTurnSurvival([unit] + [spare] * (spares + 1))
-            for unit in first
-        }
+        first, waiting, spares = models[:k], models[k:], len(models) - k
+        sure = all(p == 1.0 for p in (*switching, *starting))
+        self._served = np.ones(spares + 1)
+        if dormancy == 0.0:
+            self._served, sure = (
+                served_probabilities(switching, starting),
+                True,
+            )
+
+        def ends(unit) -> List[Tabulated]:
+            """When a place ends with 0, 1, ... spares and with all."""
+            if sure:  # (as the next is called on, were there one more)
+                place = InTurnSurvival(
+                    [unit, *waiting, waiting[0]], dormancy=dormancy
+                )
+                return place.calls
+            place = InTurnSurvival(
+                [unit, *waiting], switching, starting, dormancy
+            )
+            return [place.ends_with(m) for m in range(spares + 1)]
+
+        places = {id(unit): ends(unit) for unit in first}
         self._places = [places[id(unit)] for unit in first]
+
+    @staticmethod
+    def takes(switching, starting, dormancy: float) -> bool:
+        """Whether it takes spares, all alike, with these chances that each
+        one's switch works and that it starts."""
+        return dormancy == 0.0 or (
+            len(set(switching)) == 1 and len(set(starting)) == 1
+        )
 
     def _chances(self, t) -> np.ndarray:
         """The chances that it fails at 0, that it does after that by ``t``,
         and that it works (a row each)."""
         most, t = len(self._served), np.append(0.0, t)
-        # Those of 0, 1, ... failures in all, met or not, and of too many,
-        # and how far each has moved since 0.
+        # Those of 0, 1, ... spares taken in all, met or not, and of too
+        # many, and how far each has moved since 0.
         counts, moved, rising = np.zeros((3, most, len(t)))
         beyond, more = np.zeros((2, len(t)))
         counts[0] = 1.0
@@ -509,7 +554,7 @@ class ColdStandbySurvival(TabulatedLife):
             # of fewer.
             now, since, fewer, pace = np.zeros((4, most + 1, len(t)))
             now[0] = 1.0
-            for a, call in enumerate(place.calls, 1):
+            for a, call in enumerate(place, 1):
                 now[a], since[a], fewer[a], pace[a - 1] = call.parts(t)
                 fewer[a] += 1.0 - call.ever
             by = now + since
@@ -534,13 +579,13 @@ class ColdStandbySurvival(TabulatedLife):
     def never_fails(self) -> float:  # type: ignore[override]
         """The probability that places come to run units that never fail
         before the spares run out."""
-        if all(x.ever == 1.0 for place in self._places for x in place.calls):
+        if all(x.ever == 1.0 for place in self._places for x in place):
             return 0.0
         return float(self._chances(np.array([np.inf]))[2][0])
 
     def _ends(self) -> Tabulated:
         never = self.never_fails
-        calls = [x for place in self._places for x in place.calls]
+        calls = [x for place in self._places for x in place]
         rows, stays = _rows(calls), np.array([[0.0], [0.0], [never], [0.0]])
         return Tabulated(
             lambda t: (self._chances(t) - stays)[:rows],

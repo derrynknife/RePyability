@@ -1656,31 +1656,11 @@ def stages_of_life(rng, mean, most=3) -> Stages:
     return Stages(((1.0, 1, 1 / mean),), **some_shares(rng))
 
 
-@drawn("every state followed (chain.Chain), its rules from the docstring")
-def spares(rng):
-    """Two to four units, some of them spares: cold, warm or hot, whose
-    switches may fail and which may not start."""
-    count = int(rng.integers(2, 5))
-    needed = int(rng.integers(1, count))
-    ageing = float(rng.choice([0.0, 0.0, rng.uniform(0.01, 0.99), 1.0]))
-    most = 1 if count == 4 and rng.random() < 0.5 else 3
-    lives = [stages_of_life(rng, mean, most) for mean in lengths(rng, count)]
-    if rng.random() < 0.5:
-        lives = [lives[0]] * count
-    # (Whether one dead on arrival is switched in is only the same as whether
-    # it is passed over where every switch works.)
-    sure = any(life.at_once for life in lives)
-    switches, starts = (
-        [1.0 if sure else sometimes(rng) for _ in range(count - needed)]
-        for _ in range(2)
-    )
-    model = StandbyModel(
-        [life.model() for life in lives],
-        k=needed,
-        switching_probability=switches,
-        dormancy_factor=ageing,
-        start_probability=starts,
-    )
+def taking_over(lives, kinds, needed, switches, starts, ageing):
+    """The chain of the ``needed`` units running and the others waiting,
+    and its moves: None once too few are left. Unit ``i`` is of the kind
+    ``kinds[i]``, the index of its life, and units of one kind are not told
+    apart."""
 
     def called(running, waiting):
         """``(chance, state)`` once the spares ``waiting`` are called on,
@@ -1722,15 +1702,46 @@ def spares(rng):
             )
 
     start: dict = {}
-    for drawn_ in itertools.product(*map(begun, lives)):
+    for drawn_ in itertools.product(*(begun(lives[i]) for i in kinds)):
         units = tuple(
-            (i, stage) for i, (_, stage) in enumerate(drawn_) if stage
+            (i, stage) for i, (_, stage) in zip(kinds, drawn_) if stage
         )
         chance = math.prod(share for share, _ in drawn_)
         state = (units[:needed], units[needed:])
         state = state if len(units) >= needed else None
         start[state] = start.get(state, 0.0) + chance
-    chain = Chain(start, moves)
+    return Chain(start, moves), moves
+
+
+@drawn("every state followed (chain.Chain), its rules from the docstring")
+def spares(rng):
+    """Two to four units, some of them spares: cold, warm or hot, whose
+    switches may fail and which may not start."""
+    count = int(rng.integers(2, 5))
+    needed = int(rng.integers(1, count))
+    ageing = float(rng.choice([0.0, 0.0, rng.uniform(0.01, 0.99), 1.0]))
+    most = 1 if count == 4 and rng.random() < 0.5 else 3
+    lives = [stages_of_life(rng, mean, most) for mean in lengths(rng, count)]
+    if rng.random() < 0.5:
+        lives = [lives[0]] * count
+    # (Whether one dead on arrival is switched in is only the same as whether
+    # it is passed over where every switch works.)
+    sure = any(life.at_once for life in lives)
+    switches, starts = (
+        [1.0 if sure else sometimes(rng) for _ in range(count - needed)]
+        for _ in range(2)
+    )
+    model = StandbyModel(
+        [life.model() for life in lives],
+        k=needed,
+        switching_probability=switches,
+        dormancy_factor=ageing,
+        start_probability=starts,
+    )
+
+    chain, moves = taking_over(
+        lives, range(count), needed, switches, starts, ageing
+    )
     steps = steps_for(rng)
     at = chain.follow(steps, step=1e-3)
     yield from compared(
@@ -1745,6 +1756,44 @@ def spares(rng):
             if sum(life.never > 0 for life in lives) >= needed
             else ended(chain)
         ),
+    )
+
+
+@drawn("every state followed (chain.Chain), its rules from the docstring")
+def many_spares_alike(rng):
+    """Two to four units running, of any kinds, and two to five spares all
+    alike: cold, warm or hot, with one chance that a switch works and one
+    that a spare starts."""
+    needed, count = int(rng.integers(2, 5)), int(rng.integers(2, 6))
+    ageing = float(rng.choice([0.0, rng.uniform(0.01, 0.99), 0.5, 1.0]))
+    # (Few stages where many run, so that the states stay few.)
+    lives = [stages_of_life(rng, m, 1) for m in lengths(rng, needed)]
+    if needed == 2:
+        lives[0] = stages_of_life(rng, 1.0, 3)
+    lives.append(stages_of_life(rng, 1.0, 5 - needed))
+    sure = any(life.at_once for life in lives)
+    works, begins = (1.0 if sure else sometimes(rng) for _ in range(2))
+    model = StandbyModel(
+        [life.model() for life in lives[:needed]]
+        + [lives[needed].model()] * count,
+        k=needed,
+        switching_probability=works,
+        dormancy_factor=ageing,
+        start_probability=begins,
+    )
+    kinds = [*range(needed), *[needed] * count]
+    chain, moves = taking_over(lives, kinds, needed, [works], [begins], ageing)
+    steps = steps_for(rng)
+    at = chain.follow(steps, step=1e-3)
+    ever = sum(lives[i].never > 0 for i in kinds) >= needed
+    yield from compared(
+        "StandbyModel",
+        model,
+        steps * 1e-3,
+        at.probability(lambda state: state is not None),
+        at.probability(lambda state: state is None),
+        ending(at, moves),
+        math.inf if ever else ended(chain),
     )
 
 
