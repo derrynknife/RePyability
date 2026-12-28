@@ -44,6 +44,7 @@ from repyability.tests.catalogue import (
     fault_tree_kinds,
     mission_kinds,
     nonrepairable_kinds,
+    only_simulated,
     programme_kinds,
     repairable_kinds,
 )
@@ -1175,7 +1176,8 @@ def test_nodes_are_routed_by_how_their_reliability_is_found():
         (StandbyModel([unit] * 3, k=2), routes.NUMERICAL),
         (StandbyModel([unit] * 2, dormancy_factor=0.5), routes.NUMERICAL),
         (StandbyModel([unit] * 3, k=2, dormancy_factor=1.0), routes.EXACT),
-        (StandbyModel([unit] * 3, k=2, dormancy_factor=0.5), routes.REFUSED),
+        (StandbyModel([unit] * 3, k=2, dormancy_factor=0.5), routes.NUMERICAL),
+        (only_simulated(), routes.REFUSED),
         (RepeatedStandbyNode(unit, 3), routes.NUMERICAL),
         (RepeatedNode(unit, 3, "series"), routes.EXACT),
         (DegradingNode([(1.0, unit), (0.5, unit)]), routes.NUMERICAL),

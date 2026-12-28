@@ -242,7 +242,9 @@ def test_the_report_routes_the_mttf_through_the_nodes():
         series(E([0.01])).analysis_routes()["mean"].route == routes.NUMERICAL
     )
     simulated = series(
-        StandbyModel([W([100, 2])] * 3, k=2, dormancy_factor=0.5)
+        StandbyModel(
+            [W([100, 2])] * 3 + [W([80, 2])], k=2, dormancy_factor=0.5
+        )
     )
     report = simulated.analysis_routes()
     assert report["mean"].route == routes.REFUSED

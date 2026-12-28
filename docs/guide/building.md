@@ -509,14 +509,15 @@ spare = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")], {"sb": StandbyModel([unit, unit])}
 )
 spare.is_analytically_solvable()            # True: worked out numerically
-two_of_three = NonRepairableRBD(
+other = surv.Weibull.from_params([800, 1.5])
+two_of_four = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")],
-    {"sb": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)},
+    {"sb": StandbyModel([unit] * 3 + [other], k=2, dormancy_factor=0.5)},
 )
-two_of_three.is_analytically_solvable()     # False: warm, two operating
-two_of_three.get_non_analytic_nodes()       # {'sb': 'StandbyModel'}
-two_of_three.analysis_routes()["sf"].route  # 'refused'
-two_of_three.analysis_routes()["random"].route  # 'simulated'
+two_of_four.is_analytically_solvable()      # False: warm spares that differ
+two_of_four.get_non_analytic_nodes()        # {'sb': 'StandbyModel'}
+two_of_four.analysis_routes()["sf"].route   # 'refused'
+two_of_four.analysis_routes()["random"].route   # 'simulated'
 ```
 
 ## Low-level building blocks
