@@ -412,9 +412,10 @@ class Served:
         self.life, self.tasks, self.duration = live, tasks, duration
         self.repair, self.step, self.end = repair, step, end
         self._known: Any = None
-        # (Of its phases, those that can have begun by the end.)
+        # (Of its phases, those that can have begun by the end, or whose task
+        # before them can.)
         least = 0.0 if duration is None else _lasting(*duration, end)[0]
-        phases = int(end / (tasks.interval + least) + 1e-9) + 1
+        phases = int((end + least) / (tasks.interval + least) + 1e-9) + 1
         #: The chance that it comes to each of its phases, and to one more.
         self.reach = reached(live, tasks, phases)
         self.phases = len(self.reach) - 1
