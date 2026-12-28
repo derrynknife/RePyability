@@ -915,8 +915,8 @@ def _own_cost(
                 ("inspection_cost", "inspection", "inspections"),
             ):
                 if category == "replace" and node in rbd._imperfect:
-                    # Minimally repaired (the only imperfect repair
-                    # with exact values), it is never replaced: its
+                    # Imperfectly repaired, it has values over time only
+                    # where it is never replaced: its
                     # repairs are charged only as repairs, as the
                     # simulation charges them.
                     continue

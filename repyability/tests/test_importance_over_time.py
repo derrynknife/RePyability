@@ -386,8 +386,8 @@ def test_what_it_refuses():
         rbd.criticality_importance(x=1.0, kind="both")
     with pytest.raises(ValueError, match="fv_type"):
         rbd.fussell_vesely(x=1.0, fv_type="x")
-    # A unit repaired imperfectly has no curve over time.
-    imperfect = {**unit(W([100.0, 2.0])), "repair": {"model": "kijima1"}}
+    # A unit repaired by Kijima II has no curve over time.
+    imperfect = {**unit(W([100.0, 2.0])), "repair": {"model": "kijima2"}}
     imperfect["repair"]["q"] = 0.5
     kijima = RepairableRBD([("s", "a"), ("a", "t")], {"a": imperfect})
     with pytest.raises(NotImplementedError):

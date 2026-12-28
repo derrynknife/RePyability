@@ -26,7 +26,12 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import gammaincc
 
-from repyability.rbd import _crews, _discounted_long_run, _requirements
+from repyability.rbd import (
+    _crews,
+    _discounted_long_run,
+    _requirements,
+    _virtual_age,
+)
 from repyability.rbd._block_replacement import _Duration
 from repyability.rbd._common import _crew_salaries, _discount_rate
 from repyability.rbd._mean_lifetime import model_breaks
@@ -1372,7 +1377,16 @@ def _searched_replacements(
 
         def at_least(interval: float) -> Tuple[float, float, float]:
             age = interval / per_given
-            if imperfect:
+            if imperfect and imperfect.q < 1.0:
+                times = _virtual_age.failure_times(
+                    part.reliability, imperfect.q
+                )
+                failures, _, reaching = times.cycle(
+                    imperfect.replace_after, age
+                )[1:]
+                repair = _mean_time(part.time_to_replace)
+                lasts = age + (failures * repair if repair else 0.0)
+            elif imperfect:
                 n = imperfect.replace_after or math.inf
                 h = float(np.ravel(part.reliability.Hf(np.array([age])))[0])
                 reaching = float(gammaincc(n, h)) if n < math.inf else 1.0

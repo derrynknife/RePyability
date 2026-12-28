@@ -137,7 +137,7 @@ def _node_cost_rate(
             rbd, node, availability, working, broken
         )
         if node in rbd._imperfect:
-            # Repaired minimally and replaced (#402): every failure is
+            # Not renewed by its repairs (#402): every failure is
             # charged its repair, and only the one that replaces it its
             # replacement, as in the simulation.
             cycle = _long_run._minimal_cycle_terms(rbd, node)

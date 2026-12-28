@@ -962,8 +962,10 @@ and tested against).
   (`on_grid`). All are `_grid_curve`, the one set of equations, so a
   change to them is a change to every grid; a new method of `GridCurve`
   takes its early grid's values up to its end (`_early`). A unit repaired as
-  it was, in repairs that take time, is a `GridCurve` too
-  (`_minimal_repair.py`).
+  it was, or by Kijima I, in repairs that take time, is a `GridCurve` too
+  (`_minimal_repair.py`: one sum over its failures, from an object that says
+  when they come in the time it runs, `PoissonFailures` or
+  `_virtual_age.FailureTimes`).
   `test_point_availability.py` checks the closed form against its
   formulas and the grids against one grid of an 8,192nd of an hour
   (`test_a_short_repair_is_resolved_from_the_start`).
@@ -1353,6 +1355,18 @@ and tested against).
   new unit's curve. A curve that may change at once says when
   (`may_jump`, `_point_availability.curve_jumps`): a rate of change is
   taken from one side of it (`_rates`).
+- **A unit that its repairs do not renew is followed by one number**
+  (`_virtual_age.py`; UC-252, UC-253; proven in `ImperfectRepair.lean`):
+  under Kijima I its age after a repair is `q` times the time it has run, so
+  its failures are a chain in that time (`FailureTimes`), and under Kijima II
+  one in the age it fails at (`AgesAtFailure`). Repairs' lengths are added
+  after, in the one sum that minimal repair has
+  (`_minimal_repair.later_failures`). The lines a chain is on are laid where
+  its chances change (`_laid`): a new kind of kink in a life goes there.
+  Neither tells the other's number, so what needs both (Kijima II over time
+  or replaced at an age) is refused (`_requirements`). `test_virtual_age.py`
+  checks them by quadrature, closed forms and the simulation.
+
 - **An MTTF is integrated on pieces that start at its models' kinks**
   (`repyability/rbd/_mean_lifetime.py`, #229): every kink
   (`model_kinks`: a numerical curve's grid, where a support starts)
@@ -1815,8 +1829,7 @@ What remains:
 An ARA, ARI or G1 renewal model is no longer refused (surpyval #833 is
 in 0.27): the Python simulation steps the fitted model itself with its
 `states`, `next_failure_qf` and `advance` (`rbd/_processes.py`), and the
-exact methods refuse it as they refuse any imperfect repair but minimal
-repair.
+exact methods refuse it.
 
 List each new workaround here with its surpyval issue and where it lives,
 so it can go once the minimum surpyval in `pyproject.toml` includes the

@@ -162,9 +162,25 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         )
     rbd = _shocked(rbd, node)
     if node in rbd._imperfect:
-        # Passed _require_perfect_repair: minimally repaired and
-        # replaced, a renewal cycle (#402).
+        # Passed _require_perfect_repair: replaced, a renewal cycle (#402),
+        # or of an age that settles.
         cycle = _requirements._minimal_cycle_model(rbd, node)
+        imperfect = rbd._imperfect[node]
+        if imperfect.q < 1.0 and imperfect.kijima == "kijima1":
+            return (
+                r.NUMERICAL,
+                "its replacement cycle with Kijima I repairs: its failures "
+                "a chain in the time it has run, one step a failure, on a "
+                "grid",
+            )
+        if imperfect.q < 1.0:
+            how = (
+                "Kijima II repairs: the ages it fails at, a chain of one "
+                "step a failure"
+            )
+            if cycle.route == r.EXACT:
+                return r.EXACT, how + ", in closed form for a Weibull life"
+            return r.NUMERICAL, how + ", on a grid"
         how = (
             "its replacement cycle with minimal repairs: the failures "
             "of a Poisson process in its operating age"
@@ -1677,7 +1693,7 @@ def _node_frequencies(rbd, node) -> Tuple[float, float, float]:
 
 
 class _MinimalTerms(NamedTuple):
-    """A minimally repaired component's replacement cycle on the
+    """An imperfectly repaired component's replacement cycle on the
     diagram's clock (see ``_minimal_cycle_terms``)."""
 
     up: float
@@ -1693,12 +1709,12 @@ class _MinimalTerms(NamedTuple):
 
 
 def _minimal_cycle_terms(rbd, node) -> _MinimalTerms:
-    """A minimally repaired component's replacement cycle (#402; see
-    ``_minimal_cycle``): its operating time, then its length, adding a
-    repair's mean time for each failure (the one at ``replace_after``,
-    which replaces it, takes a repair's time too, as in the simulation)
-    and the replacement's mean time at its age; its mean failures, and
-    the chances that it ends at a failure or at the age."""
+    """An imperfectly repaired component's replacement cycle (#402; see
+    ``_minimal_cycle`` and ``_virtual_age``): its operating time, then its
+    length, adding a repair's mean time for each failure (the one at
+    ``replace_after``, which replaces it, takes a repair's time too, as in
+    the simulation) and the replacement's mean time at its age; its mean
+    failures, and the chances that it ends at a failure or at the age."""
     _requirements._require_perfect_repair(rbd, node)
     cycle = _requirements._minimal_cycle_model(rbd, node)
     component = rbd.components[node]

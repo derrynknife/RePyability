@@ -21,6 +21,17 @@ release between minors that only adds (0.19.1).
   lives: that is proven in Lean (`docs/proofs/lean`). A diagram with such a
   group is worked out too, and its `mean()` needs no `mc_samples` (which it
   refuses, as any exact mean does; `method="simulate"` still takes them).
+- **Repairs that undo part of the wear, worked out.** A component's `"repair"`
+  by Kijima I, `q` below 1, now has its values over a window from new
+  (`point_availability`, `expected_failures`, `expected_cost` and the others) and,
+  replaced at its `N`-th failure or at an age, its long-run values and its best
+  age. By Kijima II it has its long-run values, never replaced or replaced at its
+  `N`-th failure, in closed form for a Weibull life. Only simulations took them,
+  minimal repair apart. They hold for any life and any repair times, and what
+  they rest on is proven in Lean. A fitted `GeneralizedRenewal` gets them too.
+  The guide's pump, repaired by halves, is up 0.8524 of its first year. So
+  `availability()` and `cost()` of a diagram whose units are repaired by Kijima I
+  give the worked-out means by default, as they do for any worked-out diagram.
 - **Bases that work their systems harder.** In `spares_front` and
   `spares_allocation`, a part's `"demand_rate"` may be given by base, and its
   `"demand_factor"` (one number or by base) multiplies the demand that the
@@ -121,6 +132,9 @@ release between minors that only adds (0.19.1).
   are as they were; a `seed` alone no longer simulates. The failure limits are
   simulated as before.
 - **surpyval 0.36 is the least RePyability runs with** (it was 0.35).
+- The values over time of a unit repaired minimally, in repairs that take time,
+  take a third to a quarter of the time where it fails hundreds of times: the
+  sum over its failures ends once the rest no longer matters.
 - `spares_allocation(budget=...)` spends the whole budget. It gave the front's
   last point within it, and left the rest, or bought nothing where the front's
   first step cost more. It now goes on with the best steps that what is left

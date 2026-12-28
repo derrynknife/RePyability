@@ -16,7 +16,7 @@ ends of how effective a repair is:
   (minimal repair, "as bad as old"), and the unit is periodically
   **overhauled or replaced** to as good as new. A `Repairable` is a
   standalone tool, not an RBD node; in a `RepairableRBD` a component's
-  `"repair"` simulates the same imperfect repair (see [Repairable
+  `"repair"` is the same imperfect repair (see [Repairable
   systems](repairable.md#imperfect-repair)).
 
 Fitting the lifetime or recurrence models is surpyval's job; these classes

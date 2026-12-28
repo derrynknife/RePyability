@@ -259,7 +259,10 @@ def test_the_aged_life_is_surpyvals(model):
 
 
 def test_the_exact_methods_refuse_imperfect_repair():
-    rbd = single(dict(WORN, **kijima("kijima2", 0.5)), downtime_cost_rate=1.0)
+    # Kijima II maintained by age: its age after a repair does not tell how
+    # long it has run (the rest are in test_virtual_age.py).
+    spec = dict(WORN, **kijima("kijima2", 0.5), preventive={"interval": 80.0})
+    rbd = single(spec, downtime_cost_rate=1.0)
     for method in (
         rbd.mean_availability,
         rbd.node_availability,
@@ -472,8 +475,8 @@ def test_minimal_repair_in_a_system_agrees_with_the_simulation():
     "spec, blocker",
     [
         (
-            minimal(W([100.0, 2.0]), repair={"model": "kijima1", "q": 0.9}),
-            "q below 1",
+            minimal(W([100.0, 2.0]), repair={"model": "kijima2", "q": 0.9}),
+            "does not follow from the time it has run",
         ),
         (
             minimal(W([100.0, 2.0]), replace_after=3),
@@ -486,7 +489,7 @@ def test_minimal_repair_in_a_system_agrees_with_the_simulation():
         (minimal(W([100.0, 2.0], f0=0.1)), "dead on arrival"),
     ],
     ids=[
-        "q below 1",
+        "Kijima II",
         "replaced",
         "maintained",
         "dead on arrival",

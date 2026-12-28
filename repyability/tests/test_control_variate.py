@@ -207,7 +207,7 @@ def test_the_twin_leaves_out_what_ties_components_together():
                 group="g", preventive={"interval": 80.0, "opportunity": 40.0}
             ),
             "B": unit(group="g", preventive={"interval": 80.0}),
-            "C": unit(repair={"model": "kijima1", "q": 0.5}),
+            "C": unit(repair={"model": "kijima2", "q": 0.5}),
             "D": unit(
                 inspection={"interval": 20.0, "duration": E([1.0])},
                 priority=2.0,
