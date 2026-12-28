@@ -1655,11 +1655,13 @@ def events_by_period(
         exactly, as a block's ``"duty"``. With a plan that changes over
         time (weekday shifts), a unit whose repairs and tasks take no time
         (a task counted in operating time) is its operating-time process
-        seen through the plan, exact too; otherwise each unit's life is
-        drawn in operating time and put on the calendar by its plan, so
-        the events are the means of the simulations' histories (every
-        task and test counted, those in zero time too, and a shut's
-        starts exact), and the cost's means simulated too.
+        seen through the plan, exact too, and one whose repairs take time
+        and that has no task or tests is worked out from new; otherwise
+        each unit's life is drawn in operating time and put on the
+        calendar by its plan, so the events are the means of the
+        simulations' histories (every task and test counted, those in zero
+        time too, and a shut's starts exact), and the cost's means
+        simulated too.
     period : str, optional
         ``"day"``, ``"week"``, ``"month"`` (the default), ``"quarter"`` or
         ``"year"``.
@@ -1749,7 +1751,7 @@ def events_by_period(
     unit = _resolve_unit(unit, _model_label(rbd), "diagram", notes)
     found, seconds = _period_edges(usage, period, year_start)
     ends = seconds / 3600.0 / UNITS[unit]
-    from repyability.rbd._covariate_schedule import on_clock
+    from repyability.rbd._clock_renewal import on_clock
     from repyability.rbd._curves import slow_over_time
     from repyability.rbd._streams import shared_seed
 

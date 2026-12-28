@@ -3197,9 +3197,11 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
 - ~~`failure_finding_window` with a test's coverage and duration~~:
   built (UC-125 of the maintenance README, and UC-126 for the long run).
 - ~~Exact values on a duty plan that changes, with time taken~~
-  (struck for 1.0): a unit on such a plan whose repairs or tasks take
-  time, whose task is counted in calendar time, which is tested, or which
-  is in a maintenance group (`_duty.time_change_blocker`) is worked out
+  (struck for 1.0; since built for repairs that take time and no task,
+  from new, UC-251 of the maintenance README): a unit on such a plan
+  whose tasks take time, or whose repairs do beside a task, whose task is
+  counted in calendar time, which is tested, or which is in a maintenance
+  group (`_duty.time_change_blocker`) is worked out
   by simulation (UC-64): the simulated results say so in their notes and
   routes, and the exact methods refuse it, naming why. One whose repairs
   and tasks take no time is exact. Replacement on condition by a

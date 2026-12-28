@@ -12,6 +12,20 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- **Maintenance by age that restores a unit only partly, worked out.** A
+  `"preventive"` spec with a `"restoration"` or a `"restore_to"`, under the
+  `"age"` policy, with a `"replace_every"` or without, where a failure is
+  repaired as new: its availability, failures, costs and importances, over time
+  from new and in the long run, its spares (with tasks that take no time or a
+  fixed one) and its best interval were refused, and only simulated. How old the
+  unit is after its tasks does not depend on chance, so its life is one phase
+  after another, which is proven in Lean (`docs/proofs/lean`). A pump overhauled
+  every 4,380 running hours, each overhaul leaving 30% of the wear and every
+  third replacing it, costs 16,763 a year over ten years and 17,314 in the long
+  run, and is best overhauled every 4,223 hours. `availability()` and `cost()`
+  give the worked-out means for it by default, as they do for any other unit
+  that is worked out. On the calendar or on condition, with a `"repair"` of its
+  own, for the first failure or from a state it is simulated as before.
 - **Warm spares with several units operating.** A `StandbyModel` with `k` of
   two or more, a `dormancy_factor` above 0 and spares all alike (one life
   model, one chance of switching in and one of starting) has a reliability,
@@ -21,6 +35,15 @@ release between minors that only adds (0.19.1).
   lives: that is proven in Lean (`docs/proofs/lean`). A diagram with such a
   group is worked out too, and its `mean()` needs no `mc_samples` (which it
   refuses, as any exact mean does; `method="simulate"` still takes them).
+- **Two units operating with warm spares that differ.** With `k=2` the spares
+  of a `StandbyModel` need no longer be alike: warm, or hot, of any lives,
+  each with its own chances of switching in and starting, the arrangement has
+  a reliability, a mean life and a density, worked out in some seconds. When
+  the units running will fail is followed from one spare to the next, each
+  time rounded to a grid. The right answer lies between the two that rounding
+  down and rounding up give, which is proven in Lean, and the package's tests
+  hold its answers to that. Only three or more units operating with spares
+  that differ are still simulated.
 - **Repairs that undo part of the wear, worked out.** A component's `"repair"`
   by Kijima I, `q` below 1, now has its values over a window from new
   (`point_availability`, `expected_failures`, `expected_cost` and the others) and,
@@ -131,6 +154,20 @@ release between minors that only adds (0.19.1).
   numerical. Give `mc_samples` for the simulation, whose results for a `seed`
   are as they were; a `seed` alone no longer simulates. The failure limits are
   simulated as before.
+- **The values over time of a unit whose load changes with the calendar are
+  worked out, not simulated.** A component with `"covariates"` (a schedule or a
+  path, that ends or repeats), or on a duty plan or a demand plan that changes
+  and with repairs that take time, now has a `point_availability`,
+  `mission_availability`, `expected_events`, `expected_cost`,
+  `failure_frequency`, `mission_capacity` and the rest, from new, where it is
+  repaired as new and has no task, tests, maintenance group or shutdown. When a
+  unit goes in depends on the past through the one before it alone, which is
+  proven in Lean (`docs/proofs/lean`). `availability()` and `cost()` give those
+  means by default for a system of such units, as for any other that is worked
+  out, and `schedule.events_by_period` counts nothing by simulation; the
+  simulations are as they were, and `control_variate=False` gives their own
+  means. The long run, and anything else such a unit has, are refused as
+  before, and the message says what is worked out.
 - **surpyval 0.36 is the least RePyability runs with** (it was 0.35).
 - The values over time of a unit repaired minimally, in repairs that take time,
   take a third to a quarter of the time where it fails hundreds of times: the
@@ -168,6 +205,11 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **Failures still to come from an age of a life that may never end.** Of a
+  life with a share of units that never fail (`lfp_p` below 1), at an age that
+  all but few of the others have failed by, the chance of failing soon after
+  lost its digits, and came to 0 below about 1e-16. Those that do fail are now
+  taken by themselves, so it keeps its digits.
 - **Parts replaced at an age by work whose length has a heavy tail**, as a
   log-logistic of shape under 2 or a lognormal of a spread of 4 (most jobs
   short, a few hundreds of times as long): every value over time after the first

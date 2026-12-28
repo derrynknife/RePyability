@@ -187,8 +187,8 @@ and tested against).
   covariate schedule's `ScheduledLife`, and a duty plan that changes
   over time, `_duty.PlannedLife`): what is left of a unit's life depends
   on when it is put into service (`life_left(t0, age, u)`, the loop's
-  `_ScheduledComponent`), so the exact methods refuse it (but a unit
-  that a plan only time-changes). A covariate schedule, and a virtual
+  `_ScheduledComponent`), so it has no long run, and its values over
+  time are `_clock_renewal`'s (below). A covariate schedule, and a virtual
   age on a plan, are the Python loop's alone (`_compiled.unsupported`
   hands them over); a plan's unit that keeps no virtual age draws its
   lives in operating time from its stream (`_duty.lives_streamed`), and
@@ -209,7 +209,17 @@ and tested against).
   in operating time) is its operating-time process seen through `D`, so
   the values over time take it as the curve of its one-node diagram with
   no duty, at `D(t)` (`_duty.time_change_blocker`,
-  `_point_availability.TimeChangedCurve`); `on_clock` leaves it out.
+  `_point_availability.TimeChangedCurve`). Any other such unit repaired as
+  new, with nothing done to it but repairs, is `_clock_renewal.ClockCurve`'s
+  from new: a renewal equation in when each unit goes in, whose kernel
+  (`ClockLife.failed(since, to)`) depends on both times. A kind of life says
+  there when it changes (`changes`, where its hazard may jump, `bends`, where
+  it only turns), what repeats (`cycle`), what it is like at a time (`laws`,
+  which size the cells) and what is not followed (`unfollowed`): a time at
+  which the rate of failing jumps must be in one of them, or a cell spans it.
+  Anything new that such a unit can have goes in `_clock_renewal.blocker`
+  until the equation takes it (`on_clock` says whether one is left to the
+  simulations).
 - **A life along a covariate path** (`PathLife`) hands surpyval each unit's
   path with its points, or the breakpoints it was given, moved to the
   unit's ages (`on_ages`), and its lives are where `Hf_tvc` along it
@@ -734,10 +744,13 @@ and tested against).
   (`_dependent_lifetimes.InTurnSurvival`), spares all alike, cold or
   warm (`AlikeSparesSurvival`: one place at a time, which
   `docs/proofs/lean`'s `WarmSpares` proves; `served_probabilities` for
-  cold spares of different chances) and two operating
-  with cold spares that differ (`_two_way_tables.ColdPairSurvival`). A
+  cold spares of different chances), and two operating
+  with spares that differ, cold (`_two_way_tables.ColdPairSurvival`) and
+  warm (`_rounded_ends.RoundedEndsSurvival`: when the running units end,
+  rounded to a grid; `RoundedEnds` proves the truth lies between the
+  ends rounded down and up, which its test holds it to). A
   change to one goes into the others (and the draws' rules into
-  `WarmSpares.lean`):
+  `WarmSpares.lean` and `RoundedEnds.lean`):
   `test_standby_cases.py` checks the chain against closed forms, the
   numerical methods against the chain, and each against the draws (#339).
 - **A common-cause group's chains (`repyability/rbd/_ccf_chain.py`) copy
@@ -1288,6 +1301,18 @@ and tested against).
   has all that a unit of gamma times of one rate does in closed form, from any
   start, and `test_first_moments.py` holds the corners of the promised range
   to it: check there any change to how a unit is followed soon after a start.
+- **A unit that its tasks restore only partly, by age, is a plain unit of
+  another life** (`_partial_maintenance.py`, UC-250): its virtual age after its
+  tasks is known (`Tasks.virtual_ages`), so from new to its first failure it goes
+  through phases, whose chances multiply (`docs/proofs/lean`'s
+  `PartialMaintenance`). The long run is one cycle's sums (`cycle`), and over time
+  `Served` gives `_grid_curve` what `_on_schedule` gives it under age replacement:
+  there is no second grid. The rules are the simulation's
+  (`_events._Restoration`, `_ImperfectComponent`): a change to how a task leaves a
+  unit, or to which one replaces it, goes into `Tasks`, and into the Lean's
+  `Unit.maintained`. What takes such a unit asks `_requirements._require_served`
+  first, which says what is worked out. A task that replaces it is counted apart
+  (`GridCurve.replacing`), for its price and its spare.
 - **Tables of what follows a start that varies are held to their values and to
   their rates** (`_on_schedule.sampled`, `_CLOSE`, `_RATE`), and begin where
   next to none has failed, or where failures come evenly and next to none of

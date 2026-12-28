@@ -711,18 +711,18 @@ worked out from the components' own failure probabilities, not as one less
 the reliability); through a numerical node, such as a cold-standby group of
 non-exponential units, to the [accuracy standard](../accuracy.md), however
 small too. Where a node has no exact or numerical reliability (warm standby
-with two Weibull pumps operating, say), `ff` refuses, and
+with three Weibull pumps operating and spares that differ, say), `ff` refuses, and
 `unreliability_interval(x)` estimates `P(T <= x)` by simulation, to a
 relative precision, with methods that find rare failures:
 
 ```python
 from repyability import StandbyModel
 
-pump = surv.Weibull.from_params([1000, 1.5])
-pumps = StandbyModel([pump] * 4, k=2, dormancy_factor=0.3)
+pump, spare = surv.Weibull.from_params([1000, 1.5]), surv.Weibull.from_params([800, 1.5])
+pumps = StandbyModel([pump] * 4 + [spare], k=3, dormancy_factor=0.3)
 station = NonRepairableRBD([("s", "pumps"), ("pumps", "t")], {"pumps": pumps})
 tail = station.unreliability_interval(50.0, seed=1)
-tail.estimate                            # ~> 1.59e-06
+tail.estimate                            # ~> 6.23e-06
 tail.method, tail.n_samples              # ('subset', 570000)
 ```
 

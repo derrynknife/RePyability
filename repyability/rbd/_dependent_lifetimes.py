@@ -13,7 +13,9 @@ through stages and units that share a load, worked out without simulation
 - :class:`InTurnSurvival`, numerical: one unit running at a time, each of
   the others called on in turn, cold, warm or hot.
 - :class:`AlikeSparesSurvival`, numerical: several units running, with
-  spares all alike, cold, warm or hot.
+  spares all alike, cold, warm or hot. (Two running with spares that
+  differ are ``_two_way_tables.ColdPairSurvival``'s, cold, and
+  ``_rounded_ends.RoundedEndsSurvival``'s, warm or hot.)
 
 The numerical ones are tables of when things happen, each worked out from
 the ones before (``_tabulated``). Each has ``sf``, ``ff``, ``df`` and

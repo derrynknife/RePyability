@@ -507,6 +507,77 @@ def sorry_spares(rng, alike):
     )
 
 
+@drawn(SORRY)
+def warm_spares_of_all_kinds(rng):
+    """Two units that wear out running and two warm or hot spares that
+    differ, which wear as they wait, whose switches may fail and which may
+    not start."""
+    mean, idle = 1000 * math.exp(rng.uniform(-1, 1)), rng.uniform(0.05, 1)
+    if rng.random() < 0.2:
+        idle = 1.0
+    stages = [int(k) for k in rng.integers(1, 4, 4)]
+    stages[0] = 2
+    rates = [k / (mean * math.exp(rng.uniform(-0.7, 0.7))) for k in stages]
+    sure, starts = rng.uniform(0.6, 1, (2, 2)).tolist()
+    model = StandbyModel(
+        [
+            surv.Gamma.from_params([float(k), rate])
+            for k, rate in zip(stages, rates)
+        ],
+        k=2,
+        dormancy_factor=idle,
+        switching_probability=sure,
+        start_probability=starts,
+    )
+
+    def called(running, waiting):
+        """The chance of each state once spares are called on until two units
+        run: a unit is its number and how many stages it has left."""
+        if len(running) == 2:
+            yield 1.0, (tuple(sorted(running)), waiting)
+        elif not waiting:
+            yield 1.0, None
+        else:
+            (unit, left), *rest = waiting
+            if left == 0:  # It has died waiting, and is passed over.
+                yield from called(running, tuple(rest))
+                return
+            works, begins = sure[unit - 2], starts[unit - 2]
+            yield 1 - works, None
+            for share, on in (
+                (begins, (*running, (unit, left))),
+                (1 - begins, running),
+            ):
+                for chance, after in called(on, tuple(rest)):
+                    yield works * share * chance, after
+
+    def moves(state):
+        running, waiting = state or ((), ())
+        for i, (unit, left) in enumerate(running):
+            other = (running[1 - i],)
+            if left > 1:
+                after = tuple(sorted((*other, (unit, left - 1))))
+                yield rates[unit], (after, waiting), {}
+                continue
+            for chance, then in called(other, waiting):
+                yield rates[unit] * chance, then, {}
+        for i, (unit, left) in enumerate(waiting):
+            if left > 0:
+                aged = (*waiting[:i], (unit, left - 1), *waiting[i + 1 :])
+                yield idle * rates[unit], (running, aged), {}
+
+    units = tuple(enumerate(stages))
+    steps = np.unique(np.exp(rng.uniform(0, np.log(6e3), 5)).astype(int))
+    at = Chain({(units[:2], units[2:]): 1.0}, moves).follow(
+        steps, step=mean / 1000
+    )
+    t = steps * mean / 1000
+    works = at.probability(lambda s: s is not None)
+    fails = at.probability(lambda s: s is None)
+    yield Answer("StandbyModel.sf", lambda: model.sf(t), works)
+    yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)
+
+
 @drawn("every state of the units counted, each life's formula written out")
 def hot_spares(rng):
     """Two to four units that all run, of any lives, so many of them

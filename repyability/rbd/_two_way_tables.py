@@ -55,6 +55,8 @@ class TwoWaySurvival(TabulatedLife):
     #: What the tables add to a cumulative hazard, so that its log is smooth
     #: where it is next to nothing.
     _little = 0.0
+    #: How close the answers at two steps must come.
+    _within = _WITHIN
 
     def _at_step(self, step: float) -> Tuple[Callable, np.ndarray]:
         """The chances, for an array of times, that it ends at 0, that it
@@ -79,7 +81,7 @@ class TwoWaySurvival(TabulatedLife):
             before, (kept, times) = kept, self._at_step(step)
             new, old = kept(times), before(times)
             agreed = bool(
-                np.all(np.abs(new - old) <= _WITHIN * new + _NOTHING)
+                np.all(np.abs(new - old) <= self._within * new + _NOTHING)
                 and np.all(np.abs(new.sum(axis=0) - 1.0) <= _WITHIN)
                 # Nothing that ends is left at the last of the times.
                 and new[2, -1] - never <= _WITHIN * never + _NOTHING

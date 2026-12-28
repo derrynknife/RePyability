@@ -216,7 +216,10 @@ The nodes can change a route:
   exact when no member is renewed early, unless two members are replaced on
   a clock (block replacement, or never failing before an instant age
   replacement): their replacements can share a stop, and `cost()` counts
-  that.
+  that. Maintenance that [restores a unit only
+  partly](system-maintenance.md#planned-maintenance-that-restores-partly) is
+  numerical too where it goes by age and a failure renews the unit; the exact
+  methods refuse it otherwise.
 - **Hidden failures.** Their values are exact in closed form for a
   constant failure rate and tests and repairs in no time, and numerical
   otherwise: summed over the test intervals for any other life, and, with
@@ -248,6 +251,14 @@ The nodes can change a route:
   exact methods refuse, but for the first failure, and the simulations follow
   the same rules, in Python. One that runs on without what it needs changes
   no route.
+- **A load or a duty that changes with the clock.** A component under a
+  covariate schedule or path, or on a duty plan that changes, has a life that
+  depends on when each unit goes in. Its values over time are numerical from
+  new, where it is repaired as new and has no task, tests, maintenance group or
+  shutdown (on a duty plan, also with tasks in no time counted in operating
+  time, where its repairs take none). The long run, the exact first failure and
+  the spares counts refuse it, and the simulations take it (see [Covariates
+  that change over time](repairable.md#covariates-that-change-over-time)).
 - **Spares.** The spares counts need each component's replacements to be a
   renewal process, or to fall on a calendar: under block replacement they
   are counted block interval by block interval, and with hidden failures on
@@ -306,8 +317,8 @@ pair = NonRepairable(StandbyModel([bearing, bearing]), planned_cost=1, unplanned
 routes = pair.analysis_routes()
 routes["optimal_replacement_policy"].route   # -> 'numerical'
 routes["cost_distribution"].route            # -> 'numerical'
-spare = surv.Weibull.from_params([800, 1.5])         # two running, two spares that differ
-StandbyModel([bearing] * 3 + [spare], k=2, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
+spare = surv.Weibull.from_params([800, 1.5])         # three running, two spares that differ
+StandbyModel([bearing] * 4 + [spare], k=3, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
 ```
 
 ## Performance

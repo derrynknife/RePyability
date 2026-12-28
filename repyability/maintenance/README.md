@@ -168,6 +168,8 @@ Not yet single:
 | UC-236 | One bin of spares for pumps drawn at several levels, and a sub-system's own tasks, tests and crews with a shelf | **Built**: `spares_stock(method="simulate", parts=)`, a component's `"spares"` at any level |
 | UC-237 | Sizing a shelf by simulation in seconds and not minutes | **Built**: numba's loop takes the shelves of plain components |
 | UC-238 | The most that a budget buys, when it falls between two points of the front | **Built**: `spares_allocation(budget=)` spends what is left |
+| UC-250 | Overhauls by running hours that restore a unit only partly: availability, failures, cost, spares and the best interval, without a simulation | **Built**: UC-22's keys under `"policy": "age"`, worked out where a failure renews the unit |
+| UC-251 | A unit whose load changes with the calendar: how often it fails, and when, without a simulation | **Built**: `"covariates"`, and a duty plan that changes, in the values over time from new |
 | UC-252 | A pump whose repairs undo part of the wear since the last one: how often it fails and how long it is down over the first years, and at which failure or age to replace it | **Built**: a `"repair"` by Kijima I in the values over time and, replaced, in the long run and the best age, numerical |
 | UC-253 | A pump whose repairs undo part of all its wear: where it settles, and whether to replace it after so many failures | **Built**: a `"repair"` by Kijima II in the long run, in closed form for a Weibull life |
 
@@ -4238,8 +4240,9 @@ coarsest grid's refusal.
 - **Learned / left:** the long-run analyses are refused (a list of
   times ends, so its long run is that of a unit never called on), as are
   imperfect repair and tasks (the curve has no place for them), which the
-  simulations take. A rate that changes is exact only where its repairs
-  and tasks take no time, as duty plans are; else simulated. A unit with
+  simulations take. A rate that changes is exact where its repairs
+  and tasks take no time, as duty plans are, and worked out from new where its
+  repairs take time and it has no task (UC-251); else simulated. A unit with
   a life and a demand mode in one component is a separate use case.
 
 
@@ -8774,6 +8777,57 @@ coarsest grid's refusal.
   - Where the budget cannot bring every base up, `"log-availability"` has nothing
     to choose by (the product is 0), and brings up the bases that it can.
 
+### UC-250: "The overhaul takes off half the wear. You gave me 17,700 give or take 44, and I am comparing plans that differ by 30. Which one is it?"
+
+- **Status.** Built.
+- **Who asks, and why.** UC-22's reliability engineer, with overhauls counted in
+  running hours since the last. The plans they compare (when to overhaul, and
+  whether each second or third should replace) differ by less than what a
+  simulation leaves in doubt, and a search over intervals simulates every one.
+- **What they know, and want back.** As in UC-22, but for `"policy": "age"`: the
+  life, what an overhaul leaves of the age (Kijima's rules, or an age it restores
+  to), what it takes and costs, which one replaces, and that a failure is
+  repaired as new. The availability, failures and costs over a horizon from new
+  and in the long run; the spares; the best interval.
+- **How it is solved.** A unit that has come through `n` overhauls has run
+  exactly the interval before each, so its virtual age after them is known. From
+  new to its failure, or to the overhaul that replaces it, it goes through phases,
+  each from a known age, and comes to the next with the chance `R(v + I) / R(v)`.
+  That is one life made of pieces, and what a plan with it is worth in the long
+  run is a sum over them. Over time it is a plain unit whose life is the time from
+  when it is put in to its first failure, its overhauls among it.
+  `docs/proofs/lean`'s `PartialMaintenance` proves the reduction.
+- **Today** (by hand). A life evenly between 0 and 100 hours; a task of 1 hour
+  once it has run 40 leaves half of its age, and the next replaces it; repairs of
+  10 hours; 5 for a repair, 2 for a task and 7 for the one that replaces. It comes
+  to the first with the chance 0.6, 32 hours after it is put in on average, and is
+  then as if 20 hours old. Of the 0.8 that outlast 20 hours 0.4 outlast 60, so it
+  comes to the second with the chance 0.3, after 0.6 of 30 hours more. A cycle is 50
+  hours up, 0.7 failures and 0.9 tasks, 57.9 hours in all: up 0.86356 of the time,
+  at `(5 * 0.7 + 2 * 0.6 + 7 * 0.3) / 57.9 = 0.11744` an hour. By 45 hours from
+  new it has failed 0.49388 times.
+- **Built:** the same numbers, to ten digits in the long run and to six over
+  time. UC-22's pump overhauled every 4,380 running hours with `q = 0.3`: 17,732
+  a year over ten years where 4,000 runs give 17,686 with a standard error of 44,
+  and with every third a replacement 16,763 (16,766 and 49). The best interval,
+  4,223 hours at 17,303 a year in the long run, takes a tenth of a second.
+- **Checks.** `test_partial_maintenance.py`: the cycle above; the first failures of
+  a Weibull unit summed phase by phase; a task that restores nothing is no task,
+  and each third a replacement is age replacement at three times the interval, its
+  prices and spares too; a constant failure rate; the unit of time; the best
+  interval against its neighbours; the simulation; the refusals.
+  `accuracy/restored.py`: units of stages of any life in the standard's range,
+  their delay equations solved by a matrix exponential, alone and in systems.
+- **Learned / open questions.**
+  - Tasks can come many times in a life, each phase from an age of its own. The
+    first units are followed phase by phase while they are at known times, and the
+    rest on the grid that every unit's curve has.
+  - Refused still, over time: a life that may end at an exact time, and
+    `"replace_every"` with a unit that may be dead on arrival.
+  - Not built: overhauls on the calendar or on condition, where the age that a task
+    finds is a matter of chance; imperfect repair with them; the first failure; and
+    a start from a state.
+
 ### UC-252: "The workshop does a fair job, not a new pump. How bad does it get, and when do I stop repairing it?"
 
 - **Status.** Built.
@@ -8828,3 +8882,46 @@ coarsest grid's refusal.
 - **Checks.** As UC-252.
 - **Learned / open questions.** Over time, and replaced at an age, it is simulated:
   the time it has run does not tell its age, and both would have to be followed.
+### UC-251: "From March the pump runs at 85% and not at 60%. How often will it stop, and in which months?"
+
+- **Status.** Built.
+- **Who asks, and why.** A process engineer whose throughput is going up, on a
+  date that is known. The pump's life was fitted against its load, and the
+  repairs and the spares of the year are to be budgeted by month.
+- **What they know, and want back.** The fitted regression, the loads and from
+  when each is in force (once, or every day or season over and over), and how
+  long a repair takes. The failures and the time down in each month, from new:
+  numbers to budget by, not means of runs that move with the seed.
+- **How it is solved.** What a unit does depends on when it goes in, and on
+  nothing that went before, so with `F(s, t)` the chance that one put in at `s`
+  has failed by `t`, the expected failures `N` follow from the units put in, `V`:
+  `N(t) = F(0, t) + integral F(s, t) dV(s)`, and `V(t) = N(t) - D(t)`, `D(t) =
+  integral P(repair > t - v) dN(v)` the chance of being down. That is proven in
+  Lean (`docs/proofs/lean`, `ClockLives.lean`). It is solved forward on the
+  clock, in cells cut where the load changes (`rbd/_clock_renewal.py`). A duty
+  plan or a demand plan that changes, with repairs that take time, is the same
+  equation with another `F`.
+- **Today** (by hand). A life at random of 1,000 h at the first load and 250 h
+  at the second, from 2,000 h on, and repairs at random of 24 h on average: two
+  states. The chance of being down settles at `0.001 / (0.001 + 1/24)` = 0.0234
+  by 2,000 h and at `0.004 / (0.004 + 1/24)` = 0.0876 by the year's end. The
+  failures are the rate times the time up: 0.001 x 1,953.7 + 0.004 x 6,169.3 =
+  1.95 + 24.68 = 26.63 in 8,760 h, and it is up for 0.92728 of them.
+- **Checks.** `test_clock_renewal.py`: lives of 1 to 30 stages under loads and on
+  a duty plan, against every stage followed; a load that rises evenly, against
+  its differential equations; a load that stays the same, against the diagram
+  without it; a system against its simulation; any unit of time. The accuracy
+  problem `under_a_pace_that_changes`: loads and duties drawn, for good or up to
+  300 times over.
+- **Learned / open questions.**
+  - `_demand_renewal` solves an equation of the same shape for demands on a plan
+    beside a life. Its sums over the units put in before are convolutions, as a
+    unit's survival there is a function of its age times one of the clock; under
+    a load that changes it is no such product, so its solver does not take it.
+  - A window with thousands of changes that never repeat (a load recorded every
+    hour for a year) takes too long and is refused; one that repeats is worked
+    out for one period and used again.
+  - There is no long run yet for a load that repeats: the same equation over
+    one period, whose start is what its end leaves, would give it.
+  - Tasks and tests at set times on such a unit are left to the simulation. They
+    are more times at which units go in, and the equation could take them.

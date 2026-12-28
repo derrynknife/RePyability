@@ -376,8 +376,12 @@ fails at the `n − k + 1`-th. When the spares differ, which one goes where
 depends on the order of failures. With two operating, all that matters of the
 unit still running when a spare is called on is how much longer it runs, so
 the chances from then on are a table of that and the time asked about, worked
-out from the last spare back to the first. With three or more, and warm with
-`k ≥ 2` (the spares' ages too), they are simulated.
+out from the last spare back to the first. If those spares are warm, how long
+each has waited matters too: when the two running units are to fail is then
+followed from one spare to the next, rounded to a grid of times, and the right
+answer lies between the two that rounding down and rounding up give
+([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean)).
+With three or more operating, they are simulated.
 
 ## Dependent failures: load sharing
 

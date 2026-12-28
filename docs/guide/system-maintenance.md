@@ -26,7 +26,8 @@ between preventive and corrective maintenance:
 | `duration` | `"instant"` (the default): renewed in place, never down. Or a time-to-maintain model: the unit is down meanwhile, a *planned outage*. |
 | `cost` | Charged at each preventive replacement: a number or a distribution (under `"calendar"`, none: the calendar's price is charged). |
 | `restoration` | The task restores the unit only partly: Kijima's model and restoration factor `q` (see [below](#planned-maintenance-that-restores-partly)). Left out, each task renews the unit. |
-| `replace_every`, `replacement_cost` | With a `restoration`: every `N`-th task replaces the unit as new instead, at this cost (by default the task's `cost`). |
+| `restore_to` | In place of a `restoration`: the virtual age that each task leaves the unit at (an overhaul that leaves a pump as if 3,000 hours old). |
+| `replace_every`, `replacement_cost` | With a `restoration` or `restore_to`: every `N`-th task replaces the unit as new instead, at this cost (by default the task's `cost`). |
 | `shutdown` | The task is done at every shut of the diagram's shutdown of this name, whose calendar and duration it takes (no `interval` or `duration`; see [Shutdowns](#shutdowns)). |
 | `older_than` | With a `shutdown`: replaced at a shut only if its age then is at least this: the calendar time since it was put in or, with `"basis": "operating"`, its running hours since. |
 | `basis` | What the task's times are counted in: `"calendar"` (the default) or `"operating"`, the block's running hours, put on the calendar through its `"duty"` (see [Operating part of the time](repairable.md#operating-part-of-the-time)). A `shutdown` is on the calendar: there it says what `older_than` is counted in. |
@@ -711,10 +712,10 @@ overhauled every 6 months (4,380 h, 24 h, 2,500), every third overhaul
 replacing it (9,000). The overhaul history fits Kijima I with `q = 0.3`:
 
 ```python
-def overhauled(interval, restoration=None, every=None):
+def overhauled(interval, restoration=None, every=None, policy="block"):
     preventive = {
         "interval": interval,                                  # hours
-        "policy": "block",
+        "policy": policy,
         "duration": surv.ExactEventTime.from_params([24.0]),
         "cost": 2500.0,
     }
@@ -755,6 +756,25 @@ interval is chosen by simulating each, with one seed:
 | Cost a year (standard error 50 to 70) | 21,550 | 18,574 | **17,292** | 18,176 | 18,961 |
 | Cost a year, if each renewed (exact) | 11,991 | **10,685** | 10,851 | 13,166 | 15,565 |
 
+**By age, it is worked out.** Under `"policy": "age"` a task falls due once
+the unit has run the interval since the last one. So a pump that has come
+through two overhauls has run exactly the interval before each, and its
+virtual age is known, whatever else happened. Where a failure is repaired as
+new, its life is then one phase after another, each from an age known
+beforehand, and its values need no simulation: over time from new, in the
+long run, and for the best interval. (That the chances of the phases multiply
+is [proven and machine-checked](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean).)
+The same pump, overhauled once it has run 4,380 hours since the last:
+
+```python
+by_age = overhauled(4380.0, kijima, every=3, policy="age")
+by_age.expected_cost(years).mean / 10   # -> 16763.5   a year, over ten from new
+by_age.expected_cost_rate() * 8760      # -> 17314.0   a year, in the long run
+best = by_age.optimal_replacement_intervals()
+best.intervals["pump"]                  # -> 4222.7    the cheapest interval
+best.cost_rate * 8760                   # -> 17303.1   a year
+```
+
 - **When the task falls.** Under `"block"` on the calendar, as before.
   Under `"age"`, when the operating time since the last task or renewal
   reaches the interval (an imperfect repair does not restart it).
@@ -769,15 +789,20 @@ interval is chosen by simulating each, with one seed:
   renew the unit), and is taken as no restoration, worked out exactly.
 - **Costs and spares.** Each task is charged its `cost`; the `N`-th its
   `replacement_cost`, and only that one uses a spare.
-- **Exact or simulated.** A task that restores partly does not renew the
-  unit, so its failures are not a renewal process's: the exact long-run
-  values, the values over time and the exact spares counts refuse it, and
-  `availability`, `cost`, `simulate_timelines`, `cost_by_window` and
-  `spares_demand(method="simulate")` simulate it, in Python. From a
-  state, the simulations take its `virtual_age` at its last action and
-  its `age` since (and `since_scheduled` on a calendar), but not with
-  `replace_every`, whose count a state does not give. `q` is a lever
-  (`preventive.restoration.q`, from 0 up).
+- **Worked out or simulated.** By age, where a failure is repaired as new:
+  the long-run values, the values over time from new, the importances, the
+  costs, the best intervals and, with tasks that take no time or a fixed one,
+  the spares are worked out, whatever the life and the repairs, with
+  `replace_every` or not. (Over time, not for a life that may end at an exact
+  time, nor with `replace_every` for a unit that may be dead on arrival.)
+  On the calendar, on condition, with a `"repair"` of its own, with limited
+  crews, for the first failure or from a state, those methods refuse the
+  unit, and `availability`, `cost`, `simulate_timelines`, `cost_by_window` and
+  `spares_demand(method="simulate")` simulate it, in Python.
+- **From a state,** the simulations take its `virtual_age` at its last action
+  and its `age` since (and `since_scheduled` on a calendar), but not with
+  `replace_every`, whose count a state does not give.
+- `q` is a lever (`preventive.restoration.q`, from 0 up).
 - Not taken with a `"calendar"` policy (worked out for a unit renewed at
   each replacement), a `"level"` (a degradation level is not a virtual
   age), or an `"opportunity"`.

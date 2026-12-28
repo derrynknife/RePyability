@@ -3,7 +3,7 @@
 [Lean](https://lean-lang.org) checks every step of the proofs in this folder. What is left to a reader is whether a
 theorem says what it should: its statement and the definitions in it.
 
-There are four things here:
+There are six things here:
 
 1. **A proof of the method.** The reliability that RePyability works out for a diagram is always what adding up every
    combination of working and failed parts gives.
@@ -15,6 +15,10 @@ There are four things here:
    running place at a time. See [Spares that wait](#spares-that-wait).
 4. **A proof about repairs that undo part of the wear.** Such a unit can be followed with one number, and for a Weibull life its
    mean time between failures has a closed form. See [Repairs that undo part of the wear](#repairs-that-undo-part-of-the-wear).
+5. **A proof about a load that changes with the clock.** Units run one after another, and how long each lasts depends on when it goes
+   in. The failures and the repairs over time follow from three equations. See [A load that changes](#a-load-that-changes).
+6. **A proof about maintenance that restores only partly.** The chance that a unit lasts is a product, one factor for each task. See
+   [Maintenance that restores only partly](#maintenance-that-restores-only-partly).
 
 ## What a diagram means
 
@@ -124,6 +128,22 @@ that never fail (a life past any time that is asked about).
 The integral itself is worked out numerically, and that is not proven: the package's tests compare it with exact chains, with closed
 forms and with a million draws.
 
+**Spares that differ.** Then it matters which goes where, and the places cannot be taken apart. But all that is to come depends on
+when each running unit will end, and on nothing else of the past. Round each of those times to a grid as it is made and there are
+only so many of them, so that the group's reliability is worked out by adding up. The rounding is an error, but one with a side:
+
+| In one sentence | For which spares | Theorem |
+| --- | --- | --- |
+| Round every end down, and the group's reliability is no more than it is. Round every end up, and it is no less. | Independent, of any lives, each its own, ageing at up to the rate of a running unit, with switches and starts that may fail | `reliability_between` |
+
+It is not as plain as it sounds. A warm spare called later may be dead by then, so that the next is called: a group whose units all
+last longer can use up its spares sooner. The proof shows that it still ends no sooner. It is in `RoundedEndsProof.lean`, about the
+group of `RoundedEnds.lean`.
+
+`RoundedEndsSurvival` works out the two rounded groups in this way. What it gives is closer than either: each end shared between the
+two times beside it, on three grids, extrapolated. That it is as close as it is said to be is not proven, but tested. That the
+answer is between the two is a check that needs no other method, and the package's tests make it.
+
 ## Repairs that undo part of the wear
 
 A unit fails and is repaired, again and again, and each repair leaves it as good as a unit of some age, its virtual age. Under Kijima's
@@ -163,6 +183,65 @@ All are in `ImperfectRepairProof.lean`.
 
 The numbers that `FailureTimes` gives, and `AgesAtFailure` for other lives than a Weibull, are worked out on a grid. That is not proven:
 the package's tests compare them with closed forms, with quadrature by hand and with histories played out.
+
+## A load that changes
+
+One unit runs at a time. When it fails it is repaired, and then a new one goes in. The load changes with the clock (a season, a shift, a
+date from which the plant runs harder), so how long a unit lasts depends on when it goes in.
+`RepyabilityProofs/ClockLives.lean` says this first, and then proves what follows.
+
+The plain equations for renewals do not hold here, as they need every unit to last as long as any other. But a unit put in at `s` does
+not care how the units before it did: what happens from `s` on depends on `s` alone. So the units need not be followed one by one:
+
+| In one sentence | Theorem |
+| --- | --- |
+| Whatever is known of the units before, when the next goes in depends on when this one did, and on nothing else. | `next_depends_on_last` |
+| The expected failures by `t` are the chance that the first unit has failed, plus, for each unit put in later, at `s`, the chance that one put in at `s` has failed: `N(t) = F(0, t) + ∫ F(s, t) dV(s)`. | `expected_failures` |
+| The chance of being in repair at `t` is, for each failure by then, at `v`, the chance that a repair takes longer than `t - v`: `D(t) = ∫ P(R > t - v) dN(v)`. | `expected_in_repair` |
+| Each failure is still being repaired, or the next unit is in: `N(t) = V(t) + D(t)`. | `failures_are_repairs` |
+
+All they ask is that the units' lives and repairs are independent, that one put in at the same time has the same chances, and that no
+repair takes less than no time. Lives and repairs are any probability distributions, and the load may change in any way.
+
+| Python (`repyability/rbd/_clock_renewal.py`) | Lean |
+| --- | --- |
+| `ClockLife.failed(s, t)`: `F` | `failedBy` |
+| `ClockCurve.events`: the expected failures, `N` | `failuresBy`, on average (`expectedFailures`, `expectedFailures_Iic`) |
+| `ClockCurve.down_at`: the chance of being in repair, `D` | `inRepair`, on average |
+
+The equations are solved numerically, a step of the clock at a time, and that is not proven: the package's tests compare the answers
+with exact chains and with closed forms.
+
+## Maintenance that restores only partly
+
+A unit is maintained each time that it has worked `I` hours. A task does not make it new: it leaves it at some *virtual age*, and
+what is left of its life then is what is left to a unit of that age. A failure is repaired with a new unit.
+`RepyabilityProofs/PartialMaintenance.lean` says this, drawn as the simulation draws it, in its first part, which is the one to compare
+with the guide.
+
+How old a unit is looks as if it depended on chance. It does not: one that has come through `n` tasks has worked exactly `I` hours
+before each. So its age `v(n)` after them is known, and with `R` the life's reliability:
+
+> the chance that a new unit comes through `n` tasks, and works for more than `x` hours after them, is the product of
+> `R(v(j) + I) / R(v(j))` over the phases `j` before, times `R(v(n) + x) / R(v(n))`.
+
+| In one sentence | For which units | Theorem |
+| --- | --- | --- |
+| The chance that it lasts is that product. | Any life; any rule for what a task does to an age; each so many-th task a replacement, or none | `works_chance` (`comes_chance` for the next task) |
+| The hours it works on average in a phase are the chance of coming to it, times the mean time that a unit of that age works within `I` hours. | The same | `mean_hours` |
+| It has failed for the first time by `t`, the time of the tasks before it among it, with the sum of its chances in each phase. So it is a plain unit of that life, put in new at each failure. | The same; tasks that take any times, as long as these do not depend on the lives | `first_failure` |
+| After `n` tasks its age is `n q I` by Kijima's first rule, `(q + q² + … + qⁿ) I` by his second, and the age given where a task restores it to one. | Any `q` and `I` | `kijima1_ages`, `kijima2_ages`, `restoredTo_ages` |
+| With each `N`-th task a replacement, the ages repeat. | Any rule | `virtualAge_mod` |
+
+| Python | Lean |
+| --- | --- |
+| The simulation's units (`_ImperfectComponent`, with `_events._Restoration`) | `Works` and `Fails`, with `Unit.maintained` |
+| `Tasks.virtual_ages` and `reached`, in `_partial_maintenance` | `virtualAge` and `reaches` |
+| `cycle`, a mean time up and a mean number of tasks | the sums of `mean_hours` and of `comes_chance` over the phases |
+| `InPhases.cdf`, the life that `Served` is followed with | `first_failure` |
+
+The sums and the integrals are worked out numerically, and that is not proven: the package's tests compare them with closed forms, with
+other units that they must agree with, and with equations solved another way.
 
 ## How to check it
 
@@ -263,11 +342,13 @@ one moment, one number at a time, and diagrams that are valid.
   short and not proven.
 - **Lean itself**: its kernel, which checks the proofs, and its compiler and its library of whole numbers, on which the calculator runs.
 - **Everything else RePyability does with a diagram**: path and cut sets as answers of their own, importances, lifetimes, common-cause
-  failures, capacities, and anything over time but [spares that wait](#spares-that-wait) and
-  [repairs that undo part of the wear](#repairs-that-undo-part-of-the-wear). Any other dependence between parts is outside these
+  failures, capacities, and anything over time but [spares that wait](#spares-that-wait),
+  [repairs that undo part of the wear](#repairs-that-undo-part-of-the-wear), [a load that changes](#a-load-that-changes) and
+  [one unit's partial maintenance](#maintenance-that-restores-only-partly). Any other dependence between parts is outside these
   theorems.
-- **Spares that differ, and the integral for one place where a switch or a start may fail.** The first is another problem. For the
-  second the Lean shows what the place's chances have to be, but not the formula that the Python integrates.
+- **How close the answer is for spares that differ**, but for the two that it lies between, **and the integral for one place where a
+  switch or a start may fail.** For the second the Lean shows what the place's chances have to be, but not the formula that the Python
+  integrates.
 
 ## The files
 
@@ -282,7 +363,11 @@ one moment, one number at a time, and diagrams that are valid.
 - `RepyabilityProofs/FromPaths.lean`, `FromGraph.lean`: the two ways.
 - `RepyabilityProofs/Method.lean`: the whole method. `MethodProof.lean` and `FoldProof.lean`: that it is right.
 - `RepyabilityProofs/WarmSpares.lean`: what spares that wait mean. `WarmSparesProof.lean`: that the places can be taken one at a time.
+- `RepyabilityProofs/RoundedEnds.lean`: spares that differ, their ends rounded. `RoundedEndsProof.lean`: that the answer is between
+  the two ways to round.
 - `RepyabilityProofs/ImperfectRepair.lean`: what repairs that undo part of the wear mean. `ImperfectRepairProof.lean`: how such a unit
   can be followed, and its mean times.
+- `RepyabilityProofs/ClockLives.lean`: units run one after another under a load that changes, and the equations for them.
+- `RepyabilityProofs/PartialMaintenance.lean`: a unit that its maintenance restores only partly, and its chances phase by phase.
 - `RepyabilityProofs/Examples.lean`: small diagrams, worked through.
 - `RepyabilityProofs/Axioms.lean`: what the theorems rest on.

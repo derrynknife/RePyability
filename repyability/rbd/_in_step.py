@@ -58,6 +58,18 @@ def _is_fixed(time) -> bool:
     return bool(_lengths(time))
 
 
+def _failing(rbd, node) -> float:
+    """The chance that a cycle of a component under age replacement, or that is
+    restored partly at an age, ends in a failure."""
+    from repyability.rbd import _long_run
+
+    schedule = rbd._preventive[node]
+    if node in rbd._restoring:
+        return _long_run._served_cycle(rbd, node).failures
+    life = rbd.components[node].reliability
+    return float(model_ff(life, schedule.interval))
+
+
 def _keeps_step(rbd, node) -> bool:
     """Whether every cycle of a component is made of fixed times: whichever
     of its failure and its age replacement may end its time up, and the time
@@ -71,7 +83,7 @@ def _keeps_step(rbd, node) -> bool:
         return _is_fixed(life) and _is_fixed(repair)
     if schedule.policy != "age":
         return False
-    failed = float(model_ff(life, schedule.interval))
+    failed = _failing(rbd, node)
     fails = failed == 0.0 or (_is_fixed(life) and _is_fixed(repair))
     replaced = schedule.duration is None or _is_fixed(schedule.duration)
     return fails and (failed == 1.0 or replaced)
@@ -82,7 +94,7 @@ def _varies(rbd, node) -> bool:
     last one of several times by chance."""
     component, schedule = rbd.components[node], rbd._preventive.get(node)
     life = component.reliability
-    if schedule is not None and not model_ff(life, schedule.interval) > 0.0:
+    if schedule is not None and not _failing(rbd, node) > 0.0:
         return False
     return _fixed_length(life) is None or (
         _fixed_length(component.time_to_replace) is None

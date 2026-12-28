@@ -1518,8 +1518,8 @@ def test_the_readme_says_what_is_simulated():
             ),
             (plain, "ff", "exact"),
         ],
-        "Warm standby with two or more units operating and spares that "
-        "differ, of non-exponential units": [
+        "Standby with three or more units operating and spares that differ, "
+        "of non-exponential units, and load sharing of different units": [
             (nonrepairable["simulated standby"], "sf", "refused"),
             (nonrepairable["simulated standby"], "random", "simulated"),
             (nonrepairable["numerical warm standby"], "sf", "numerical"),
@@ -1533,9 +1533,6 @@ def test_the_readme_says_what_is_simulated():
                 "sf",
                 "exact",
             ),
-        ],
-        "Cold standby with three or more units operating and spares that "
-        "differ, and load sharing of different units": [
             (
                 alone(
                     StandbyModel([unit] * 3 + [W([80, 1.5]), W([90, 3])], k=3)
@@ -1554,6 +1551,15 @@ def test_the_readme_says_what_is_simulated():
             (
                 alone(
                     StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=2)
+                ),
+                "sf",
+                "numerical",
+            ),
+            (
+                alone(
+                    StandbyModel(
+                        [unit] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
+                    )
                 ),
                 "sf",
                 "numerical",
@@ -1918,6 +1924,23 @@ def test_the_readme_says_what_is_simulated():
             (repairable[name], analysis, route)
             for name in (
                 "maintenance restores partly, by age",
+                "maintenance restores partly, by age, each third replaces",
+            )
+            for analysis, route in (
+                ("mean_availability", "numerical"),
+                ("point_availability", "numerical"),
+                ("expected_cost", "numerical"),
+                ("birnbaum_importance", "numerical"),
+                ("optimal_replacement_intervals", "numerical"),
+                ("first_failure_sf", "refused"),
+                ("availability", "simulated"),
+                ("simulate_timelines", "simulated"),
+            )
+        ]
+        + [
+            (repairable[name], analysis, route)
+            for name in (
+                "imperfect repair, maintenance restores partly",
                 "maintenance restores partly, every third replaces",
                 "maintenance restores partly, on condition",
             )
@@ -2048,6 +2071,37 @@ def test_the_readme_says_what_is_simulated():
                 ("availability", "simulated"),
             )
         ],
+        "A load that changes with the clock (a covariate schedule or path), "
+        "or a duty plan that changes and repairs that take time": [
+            (repairable[name], analysis, route)
+            for name in (
+                "covariate schedule, accelerated failure time",
+                "covariate path, proportional hazards",
+                "on a duty plan that changes, repaired over a time",
+            )
+            for analysis, route in (
+                ("point_availability", "numerical"),
+                ("mission_availability", "numerical"),
+                ("expected_events", "numerical"),
+                ("failure_frequency", "numerical"),
+                ("availability", "simulated"),
+                ("mean_availability", "refused"),
+            )
+        ]
+        + [
+            (
+                repairable["covariate path, proportional hazards"],
+                "expected_cost",
+                "numerical",
+            )
+        ]
+        + [
+            (repairable[name], "expected_events", "refused")
+            for name in (
+                "covariate schedule, proportional hazards, maintained",
+                "on a duty plan that changes, maintained by running hours",
+            )
+        ],
         'A shelf of spares (a component\'s `"spares"`: a stock reordered '
         "one for one, each order arriving a lead time later)": [
             (repairable[name], analysis, route)
@@ -2077,7 +2131,7 @@ def test_the_readme_says_what_is_simulated():
             (repairable["demand times"], "mission_availability", "numerical"),
             (repairable["demand times"], "mean_availability", "refused"),
             (repairable["demand times"], "availability", "simulated"),
-            (repairable["demand plan"], "point_availability", "refused"),
+            (repairable["demand plan"], "point_availability", "numerical"),
             (repairable["demand plan"], "availability", "simulated"),
             (
                 repairable["life with a demand mode"],

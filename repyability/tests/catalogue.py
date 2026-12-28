@@ -1696,6 +1696,19 @@ def repairable_kinds():
                     replace_cost=10.0,
                 )
             ),
+            "maintenance restores partly, by age, each third replaces": system(
+                unit(
+                    preventive={
+                        "interval": 300.0,
+                        "duration": E([0.5]),
+                        "cost": 2.0,
+                        "restoration": {"model": "kijima2", "q": 0.5},
+                        "replace_every": 3,
+                        "replacement_cost": 8.0,
+                    },
+                    repair_cost=1.0,
+                )
+            ),
             "maintenance restores partly, every third replaces": system(
                 unit(
                     preventive={
@@ -1909,6 +1922,15 @@ def repairable_kinds():
                     ),
                 )
             ),
+            "covariate path, proportional hazards": system(
+                unit(
+                    reliability=ph(),
+                    covariates=surv.CovariatePath.from_points(
+                        [0.0, 200.0], [[1.0], [2.0]]
+                    ),
+                    repair_cost=1.0,
+                )
+            ),
             "operated part of the time": system(
                 unit(duty=0.25, preventive={"interval": 300.0})
             ),
@@ -1939,6 +1961,16 @@ def repairable_kinds():
                         "cost": 2.0,
                     },
                     replace_cost=10.0,
+                )
+            ),
+            # Repaired as new in a time that passes on the calendar, and
+            # not maintained (numerical over time).
+            "on a duty plan that changes, repaired over a time": system(
+                unit(
+                    duty=DutySchedule(
+                        "hours", (0.0, 40.0, 100.0), (1.0, 0.0, 0.5)
+                    ),
+                    repair_cost=1.0,
                 )
             ),
             # Repaired and maintained in no time on such a plan: its
@@ -3191,10 +3223,10 @@ def event_tree_kinds():
 
 
 def only_simulated():
-    """Two units running with two warm spares that differ, which only
+    """Three units running with two warm spares that differ, which only
     simulations take."""
-    units = [W([100, 2])] * 3 + [W([80, 1.5])]
-    return StandbyModel(units, k=2, dormancy_factor=0.5)
+    units = [W([100, 2])] * 4 + [W([80, 1.5])]
+    return StandbyModel(units, k=3, dormancy_factor=0.5)
 
 
 def life_kinds():
@@ -3213,6 +3245,9 @@ def life_kinds():
         "standby, two running": StandbyModel([wearing] * 3, k=2),
         "standby, two running, warm": StandbyModel(
             [wearing] * 4, k=2, dormancy_factor=0.5
+        ),
+        "standby, two running, warm, spares that differ": StandbyModel(
+            [wearing] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
         ),
         "standby, only simulated": only_simulated(),
         "standby of units only simulated": StandbyModel(

@@ -102,13 +102,16 @@ two probabilities).
 | `k = 1`, any units, any dormancy | Numerical: when each unit is called on, worked out from when the one before it was. |
 | `k ≥ 2`, spares all alike, cold, warm or hot | Numerical: each operating position runs one life after another, whatever happens at the others, and the arrangement fails when they have needed more spares between them than there are. |
 | Cold, `k = 2`, spares that differ | Numerical: from the last spare back to the first, the chances after it is called on, given how much longer the other operating unit runs. |
-| Everything else: spares that differ, warm with `k ≥ 2`, hot with `k ≥ 2` where they may fail to switch in or start, or cold with `k ≥ 3`, each of units not all Exponential | None: the arrangement draws lifetimes for the system's simulations, and `is_simulated` is `True`. Which spare goes where, and how much each operating unit and spare has aged, branch with the order of the failures; the refusal says so. |
+| Warm, or hot, `k = 2`, spares that differ | Numerical: when each of the two running units is to fail, rounded to a grid of times, from one spare to the next. |
+| Everything else: `k ≥ 3` and spares that differ, of units not all Exponential | None: the arrangement draws lifetimes for the system's simulations, and `is_simulated` is `True`. Which spare goes where, and how much each operating unit and spare has aged, branch with the order of the failures; the refusal says so. |
 
 Spares are alike when they are of one life model and, unless cold, have one
 chance of switching in and one of starting. The units that start operating
 may differ. That the operating positions can then be worked out one at a time,
 with any lives and any `dormancy_factor`, is
-[proven and machine-checked](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean).
+[proven and machine-checked](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean),
+and so is that the right answer lies between those of the times to failure
+rounded down and rounded up, for spares that differ.
 
 A numerical one gives the chance of failing and the chance of working each
 to the [accuracy standard](../accuracy.md), or warns. The first question
