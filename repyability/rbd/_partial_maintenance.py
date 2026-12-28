@@ -190,9 +190,11 @@ def cycle(life, tasks: Tasks) -> Cycle:
                 up += reach * mean / fails[0]
                 done += reach * works[0] / fails[0]
                 break
-            begun = from_age(live, 0.0, ages[0])[1] > 0.0
+            older = tasks.kijima == "kijima1" or tasks.q >= 1.0
+            begun = older and from_age(live, 0.0, ages[0])[1] > 0.0
             if begun and run.risk <= min(0.75 * risen, _LAST):
-                # Ever less likely to fail: with the chance ``reach``, never.
+                # Ever older, and ever less likely to fail: with the chance
+                # ``reach``, never.
                 return for_good
             if last > _LATE and up_by >= _NO_LESS * added:
                 return for_good
@@ -222,7 +224,8 @@ class _Run(NamedTuple):
 def _run(life, tasks: Tasks, first: int, last: int, knots) -> _Run:
     """The phases from the ``first`` up to the ``last`` (not in it)."""
     if first < _ONE_BY_ONE:
-        n, weights = np.arange(first, last, dtype=float), 1.0
+        n = np.arange(first, last, dtype=float)
+        weights = np.ones(len(n))
     else:
         edges = np.linspace(first - 0.5, last - 0.5, _PARTS + 1)
         half = 0.5 * np.diff(edges)[:, None]
@@ -234,15 +237,15 @@ def _run(life, tasks: Tasks, first: int, last: int, knots) -> _Run:
     with np.errstate(divide="ignore"):
         risk = np.where(fails < 0.5, -np.log1p(-fails), -np.log(works))
     if first < _ONE_BY_ONE:
-        before = np.append(0.0, np.cumsum(risk))
-        before, total = before[:-1], float(before[-1])
+        by_then = np.append(0.0, np.cumsum(risk))
+        before, total = by_then[:-1], float(by_then[-1])
     else:
         by_part = (risk * weights).reshape(_PARTS, -1).sum(axis=1)
-        before = np.append(0.0, np.cumsum(by_part))
-        total = float(before[-1])
+        by_then = np.append(0.0, np.cumsum(by_part))
+        total = float(by_then[-1])
         within = half * (risk.reshape(_PARTS, -1) @ _UP_TO.T)
         # (Those before the ``n``-th: up to half a phase before it.)
-        before = (before[:-1, None] + within).ravel() - 0.5 * risk
+        before = (by_then[:-1, None] + within).ravel() - 0.5 * risk
     starts = np.exp(-before) * weights
     up = _mean_times(life, ages, interval, knots)
     return _Run(
@@ -657,17 +660,22 @@ class Served:
 
         begun = int(np.sum(self.starts <= t[-1]))
         followed = min(len(self.own), begun)
-        now, late = phases(0, followed), (whole, whole, whole)
+        now = phases(0, followed)
+        fails, tasks, replacing = whole, whole, whole
         if begun > followed:
-            late = tuple(
+            fails, tasks, replacing = (
                 _added(whole, _convolved(later(followed), each, size))
                 for each in phases(followed, begun)
             )
         later.cache_clear()  # (it refers to itself, and would live on)
         return Lattices(
-            *(_added(theirs, ours) for ours, theirs in zip(now, late)),
+            _added(fails, now[0]),
+            _added(tasks, now[1]),
+            _added(replacing, now[2]),
             _added(whole, now[0]),
-            *late,
+            fails,
+            tasks,
+            replacing,
             self.starts[followed:begun],
         )
 

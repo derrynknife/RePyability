@@ -106,7 +106,8 @@ the long run, of:
   is of a fixed length, unless they are a pair of which one is needed;
 - units replaced on set dates or on condition of which some are dead on
   arrival, where a repair takes time;
-- units that a repair or a service restores only partly;
+- units that a repair restores only partly, or a service on set dates or on
+  condition;
 - tested units that are upgraded and of which some are dead on arrival or
   never fail, and units whose test can take longer than the time between
   tests.
@@ -238,7 +239,7 @@ correction never lets a result be further off.
 <!-- accuracy:start -->
 RePyability 0.22 against version 1 of the standard: 86,969 results of 687 problems, the drawn ones for 20 seeds each.
 
-Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 140 results of one problem. And `Repairable.cost`, `cost_rate`, `find_optimal_overhaul_interval` and `optimal_overhaul_policy` of units under imperfect repair, worked out since: 332 results of one problem, none off by more than 0.00001%.
+Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 140 results of one problem. And `Repairable.cost`, `cost_rate`, `find_optimal_overhaul_interval` and `optimal_overhaul_policy` of units under imperfect repair, worked out since: 332 results of one problem, none off by more than 0.00001%. And units that a service by age restores only partly, worked out since: 546 results of 5 problems, none off by more than 0.02%.
 
 | Result | Checks | Refused | Warned | Worst error |
 | --- | ---: | ---: | ---: | ---: |

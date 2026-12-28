@@ -12,6 +12,20 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- **Maintenance by age that restores a unit only partly, worked out.** A
+  `"preventive"` spec with a `"restoration"` or a `"restore_to"`, under the
+  `"age"` policy, with a `"replace_every"` or without, where a failure is
+  repaired as new: its availability, failures, costs and importances, over time
+  from new and in the long run, its spares (with tasks that take no time or a
+  fixed one) and its best interval were refused, and only simulated. How old the
+  unit is after its tasks does not depend on chance, so its life is one phase
+  after another, which is proven in Lean (`docs/proofs/lean`). A pump overhauled
+  every 4,380 running hours, each overhaul leaving 30% of the wear and every
+  third replacing it, costs 16,763 a year over ten years and 17,314 in the long
+  run, and is best overhauled every 4,223 hours. `availability()` and `cost()`
+  give the worked-out means for it by default, as they do for any other unit
+  that is worked out. On the calendar or on condition, with a `"repair"` of its
+  own, for the first failure or from a state it is simulated as before.
 - **Warm spares with several units operating.** A `StandbyModel` with `k` of
   two or more, a `dormancy_factor` above 0 and spares all alike (one life
   model, one chance of switching in and one of starting) has a reliability,

@@ -214,7 +214,7 @@ class Restored:
         """What a unit put in new comes to, on average, until it fails or a
         task replaces it: the time it works (``"up"``), and the first three
         of ``COUNTS``."""
-        flows, _, _ = equations(self.life)
+        flows, _, fails = equations(self.life)
         k, dead = len(flows), self.life.at_once
         lives = expm(flows * self.every)
         # Its integral from 0 to ``every``.
@@ -229,8 +229,9 @@ class Restored:
             same = before is not None and abs(age - before) <= 1e-15 * age
             if same and not self.nth:
                 # Every one after this is the same.
-                up += come * works / (1 - kept)
-                tasks += come * kept / (1 - kept)
+                gone = fails @ lasting @ stages
+                up += come * works / gone
+                tasks += come * kept / gone
                 break
             before = age
             up += come * works

@@ -1,4 +1,5 @@
 import RepyabilityProofs.Examples
+import RepyabilityProofs.PartialMaintenance
 import RepyabilityProofs.WarmSparesProof
 
 /-!
@@ -107,3 +108,35 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Spares.lasts_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Spares.lasts_one
+
+/-- info: 'Repyability.Partial.kijima1_ages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.kijima1_ages
+
+/-- info: 'Repyability.Partial.kijima2_ages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.kijima2_ages
+
+/-- info: 'Repyability.Partial.restoredTo_ages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.restoredTo_ages
+
+/-- info: 'Repyability.Partial.virtualAge_mod' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.virtualAge_mod
+
+/-- info: 'Repyability.Partial.works_chance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.works_chance
+
+/-- info: 'Repyability.Partial.comes_chance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.comes_chance
+
+/-- info: 'Repyability.Partial.mean_hours' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.mean_hours
+
+/-- info: 'Repyability.Partial.first_failure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.first_failure

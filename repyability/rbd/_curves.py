@@ -2869,11 +2869,10 @@ def _followed_curve(
     changed = 0.0 if switch is None else switch[0]
     if long_run is not None and settles and np.isfinite(cycle) and cycle > 0.0:
         first_end = max(8.0 * cycle, 16.0 * step)
-        if served is not None:
-            faded = np.argmax(
-                np.append(reaches, 0.0) < settled_within(long_run)
-            )
-            first_end = max(first_end, float(faded) * age / 0.75 + cycle)
+        if served is not None and age is not None:
+            few = np.append(reaches, 0.0) < settled_within(long_run)
+            faded = float(np.argmax(few))
+            first_end = max(first_end, faded * age / 0.75 + cycle)
         elif age is not None and survive > 0.0:
             # Those on schedule fade by ``survive`` each age, whatever the
             # rest does: to where they have three quarters of the way along,

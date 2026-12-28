@@ -1901,6 +1901,23 @@ def test_the_readme_says_what_is_simulated():
             (repairable[name], analysis, route)
             for name in (
                 "maintenance restores partly, by age",
+                "maintenance restores partly, by age, each third replaces",
+            )
+            for analysis, route in (
+                ("mean_availability", "numerical"),
+                ("point_availability", "numerical"),
+                ("expected_cost", "numerical"),
+                ("birnbaum_importance", "numerical"),
+                ("optimal_replacement_intervals", "numerical"),
+                ("first_failure_sf", "refused"),
+                ("availability", "simulated"),
+                ("simulate_timelines", "simulated"),
+            )
+        ]
+        + [
+            (repairable[name], analysis, route)
+            for name in (
+                "imperfect repair, maintenance restores partly",
                 "maintenance restores partly, every third replaces",
                 "maintenance restores partly, on condition",
             )

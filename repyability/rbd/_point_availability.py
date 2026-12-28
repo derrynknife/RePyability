@@ -2365,11 +2365,13 @@ def _grid_curve(
             abs(k * step - phases.begin[0]) <= 1e-9 * step
         ):
             # Each starts on a point of the grid, where it bends.
-            own, bent = np.zeros((2, size - 1))
-            own[k:], bent[k:] = mass1[k:], slopes1[k:]
-            add(_Term(own, bent, *brief))
+            at_points, bend_there = np.zeros((2, size - 1))
+            at_points[k:], bend_there[k:] = mass1[k:], slopes1[k:]
+            add(_Term(at_points, bend_there, *brief))
             spread_late = convolve(put_in1, phases.late)
-            late_by = np.append(0.0, np.cumsum(own)) + _running(spread_late)
+            late_by = np.append(0.0, np.cumsum(at_points)) + _running(
+                spread_late
+            )
         add(_Term(spread_late, None, *brief))
         later_failures = later_failures + late
     if schedule is not None and long is not None:

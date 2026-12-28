@@ -731,7 +731,8 @@ class OnSchedule(NamedTuple):
     after it for one that is not dead on arrival (``waiting``); and their
     events (``counted``, as close as ``summed`` has them ``within``), worked
     out when they are first asked for. And what they are worked out from: the
-    ``unit`` put in and the ``first``, up at 0 (if one is); and when the units
+    ``unit`` put in and the ``first``, up at 0 (if one is), or neither (see
+    ``_partial_maintenance``); and when the units
     after the one failure there has been are put in (``returns``, as
     ``summed`` takes them), but for those after the last maintenance that is
     followed."""
@@ -740,7 +741,7 @@ class OnSchedule(NamedTuple):
     under_way: Following
     waiting: Following
     counted: Callable[..., Counted]
-    unit: Own
+    unit: Optional[Own]
     first: Optional[Own]
     returns: list
 
