@@ -33,6 +33,7 @@ from repyability import (
 from repyability.rbd import _event_loop
 from repyability.rbd._dependent_lifetimes import InTurnSurvival
 from repyability.rbd._model_utils import (
+    from_age,
     is_exponential,
     lfp_p,
     model_mean,
@@ -718,3 +719,16 @@ def test_no_replacement_pays_when_units_may_never_fail(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert unit.find_optimal_replacement() == np.inf
+
+
+@pytest.mark.parametrize("hour", [1e-6, 1.0, 1e6])
+def test_the_few_that_yet_fail_beside_those_that_never_do(hour):
+    # Half never fail, and the others fail at a constant rate: of those at
+    # work at an age, the share exp(-age) are of the second kind.
+    ages = np.array([0.0, 5.0, 50.0, 500.0])
+    life = surv.Exponential.from_params([0.01 / hour], lfp_p=0.5)
+    works, fails = from_age(life, 100 * hour * ages, 100 * hour * (ages + 0.3))
+    left = np.exp(-ages)
+    right = left * -math.expm1(-0.3) / (1.0 + left)
+    np.testing.assert_allclose(fails, right, rtol=1e-12)
+    np.testing.assert_allclose(works, 1.0 - right, rtol=1e-15)

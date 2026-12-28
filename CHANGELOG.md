@@ -168,6 +168,11 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **Failures still to come from an age of a life that may never end.** Of a
+  life with a share of units that never fail (`lfp_p` below 1), at an age that
+  all but few of the others have failed by, the chance of failing soon after
+  lost its digits, and came to 0 below about 1e-16. Those that do fail are now
+  taken by themselves, so it keeps its digits.
 - **Parts replaced at an age by work whose length has a heavy tail**, as a
   log-logistic of shape under 2 or a lognormal of a spread of 4 (most jobs
   short, a few hundreds of times as long): every value over time after the first

@@ -214,6 +214,28 @@ def test_a_constant_failure_rate_is_not_restored():
     agree(long_run(plain), long_run(kept), 1e-12)
 
 
+def test_failures_all_but_none_have_left():
+    # Half never fail, the others at a constant rate of 1 a mean life. Of
+    # those that come through a first phase of 60 mean lives, taken back to 50
+    # by each task, exp(-50) are yet to fail.
+    unit = RepairableRBD(
+        EDGES,
+        {
+            "a": {
+                "reliability": surv.Exponential.from_params([0.01], lfp_p=0.5),
+                "repairability": FIXED([2.0]),
+                "preventive": {"interval": 6000.0, "restore_to": 5000.0},
+            }
+        },
+    )
+    left = math.exp(-50.0)
+    chance = left * -math.expm1(-60.0) / (1.0 + left)
+    up = 0.5 * 6000.0 / chance
+    assert unit.mean_up_time() == pytest.approx(up, rel=1e-9)
+    assert unit.mean_down_time() == pytest.approx(2.0, rel=1e-9)
+    assert unit.mean_unavailability() == pytest.approx(2.0 / up, rel=1e-9)
+
+
 @pytest.mark.parametrize("hour", [1e-6, 1e6])
 def test_the_unit_of_time_does_not_matter(hour):
     def one(hour):
