@@ -248,6 +248,14 @@ The nodes can change a route:
   exact methods refuse, but for the first failure, and the simulations follow
   the same rules, in Python. One that runs on without what it needs changes
   no route.
+- **A load or a duty that changes with the clock.** A component under a
+  covariate schedule or path, or on a duty plan that changes, has a life that
+  depends on when each unit goes in. Its values over time are numerical from
+  new, where it is repaired as new and has no task, tests, maintenance group or
+  shutdown (on a duty plan, also with tasks in no time counted in operating
+  time, where its repairs take none). The long run, the exact first failure and
+  the spares counts refuse it, and the simulations take it (see [Covariates
+  that change over time](repairable.md#covariates-that-change-over-time)).
 - **Spares.** The spares counts need each component's replacements to be a
   renewal process, or to fall on a calendar: under block replacement they
   are counted block interval by block interval, and with hidden failures on

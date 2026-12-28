@@ -294,8 +294,20 @@ def test_a_constant_plan_is_the_demand_rate():
     assert plan.expected_failures(30.0) == rate.expected_failures(30.0)
 
 
-def test_a_plan_with_repairs_that_take_time_is_simulated():
+def test_a_plan_with_repairs_that_take_time_is_worked_out():
+    """Down with ``u' = p rate(t) (1 - u) - u``, its repairs at a rate of 1,
+    stretch by stretch of the plan; with a task it is simulated."""
     rbd = pump(repairability=E([1.0]))
+    down, want = 0.0, []
+    for rate in PLAN["rates"]:
+        fails = 0.05 * rate
+        settled = fails / (fails + 1.0)
+        down = settled + (down - settled) * np.exp(-10.0 * (fails + 1.0))
+        want.append(down)
+    np.testing.assert_allclose(
+        rbd.point_unavailability([10.0, 20.0, 30.0]), want, rtol=1e-6
+    )
+    rbd = pump(repairability=E([1.0]), preventive={"interval": 7.0})
     with pytest.raises(NotImplementedError, match="demand plan"):
         rbd.point_availability([1.0])
     assert rbd.analysis_routes()["availability"].route == "simulated"

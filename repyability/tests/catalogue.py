@@ -1909,6 +1909,15 @@ def repairable_kinds():
                     ),
                 )
             ),
+            "covariate path, proportional hazards": system(
+                unit(
+                    reliability=ph(),
+                    covariates=surv.CovariatePath.from_points(
+                        [0.0, 200.0], [[1.0], [2.0]]
+                    ),
+                    repair_cost=1.0,
+                )
+            ),
             "operated part of the time": system(
                 unit(duty=0.25, preventive={"interval": 300.0})
             ),
@@ -1939,6 +1948,16 @@ def repairable_kinds():
                         "cost": 2.0,
                     },
                     replace_cost=10.0,
+                )
+            ),
+            # Repaired as new in a time that passes on the calendar, and
+            # not maintained (numerical over time).
+            "on a duty plan that changes, repaired over a time": system(
+                unit(
+                    duty=DutySchedule(
+                        "hours", (0.0, 40.0, 100.0), (1.0, 0.0, 0.5)
+                    ),
+                    repair_cost=1.0,
                 )
             ),
             # Repaired and maintained in no time on such a plan: its

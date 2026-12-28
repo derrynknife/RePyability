@@ -38,6 +38,7 @@ FAMILIES = (
     "nonrepairable",
     "of_one_rate",
     "on_a_lattice",
+    "on_the_clock",
     "other_lives",
     "paths_and_levers",
     "plan_choices",

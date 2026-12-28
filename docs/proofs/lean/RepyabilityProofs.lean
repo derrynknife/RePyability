@@ -18,5 +18,6 @@ import RepyabilityProofs.RoundedEnds
 import RepyabilityProofs.RoundedEndsProof
 import RepyabilityProofs.ImperfectRepair
 import RepyabilityProofs.ImperfectRepairProof
+import RepyabilityProofs.ClockLives
 import RepyabilityProofs.Examples
 import RepyabilityProofs.Axioms

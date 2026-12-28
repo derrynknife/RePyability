@@ -419,10 +419,12 @@ class RepairableRBD(RBD):
           plan's shares are that use's rates per unit of the clock (its
           ``use``, ``UsageForecast.schedule(use="km")``), any number from
           0, and its tasks in operating time are counted in that use.
-          The simulations take such a block; the values over time
-          take it too where its repairs and tasks take no time (a task
-          counted in operating time), as its operating-time process seen
-          through the plan (see ``schedule.CalendarContext``).
+          The simulations take such a block. The values over time take
+          it too where its repairs and tasks take no time (a task counted
+          in operating time), as its operating-time process seen through
+          the plan (see ``schedule.CalendarContext``), and where its
+          repairs take time, from new, if it has no task, test or
+          shutdown.
           ``"upgrade"`` gives the component another life from a time: a
           dict of ``"at"`` (the time, in the diagram's time from 0),
           ``"reliability"`` (the life its units have from then: the unit
@@ -488,7 +490,10 @@ class RepairableRBD(RBD):
           diagram's time, from 0: each unit's life is drawn from when it
           is put into service, at the covariates in force as it ages,
           its age reset by its repairs and tasks as for any block while
-          the schedule runs on. Only the simulations take it
+          the schedule runs on. From new, repaired as new and with no task,
+          test or shutdown, its values over time are worked out
+          (``point_availability``, ``expected_events``,
+          ``expected_cost``, ...); the simulations take it whatever it has
           (``availability``, ``cost``, ``simulate_timelines``, in
           Python); see the guide's "Covariates that change over time".
           ``"standby"`` makes the node a standby group of identical units,

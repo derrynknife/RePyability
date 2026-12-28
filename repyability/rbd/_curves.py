@@ -29,6 +29,7 @@ from repyability.non_repairable import NonRepairable
 from repyability.rbd import (
     _ccf_groups,
     _chain_transient,
+    _clock_renewal,
     _covariate_schedule,
     _crew_chain,
     _crews,
@@ -419,6 +420,11 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
             r.NUMERICAL,
             "its units' Markov chain, followed over time by " "uniformization",
         )
+    if _clock_renewal.on_its_clock(rbd, node):
+        why = _clock_renewal.blocker(rbd, node)
+        if why is not None:
+            return r.REFUSED, str(_clock_renewal.refusal(rbd, node, why))
+        return r.NUMERICAL, _clock_renewal.HOW
     if _duty.planned_life(rbd, node) is not None:
         return _time_changed_over_time(rbd, node, kind)
     demands = _demands.demand_times_life(rbd, node)
@@ -580,16 +586,6 @@ def _time_changed_over_time(rbd, node, kind: str) -> Tuple[str, str]:
     refused."""
     from repyability.rbd import routes as r
 
-    plan = _duty.planned_life(rbd, node)
-    why = _duty.time_change_blocker(rbd, node)
-    if why is not None:
-        return r.REFUSED, str(
-            NotImplementedError(
-                f"{plan._no_reliability()} Its values over time are "
-                "worked out from its operating time only when its repairs "
-                f"and tasks take no time, and {why}."
-            )
-        )
     route, how = _node_over_time(
         _duty.time_changed_unit(rbd, node), node, kind
     )
@@ -901,8 +897,7 @@ def _plain_unit(rbd, node, maintained: bool = False) -> bool:
 
     return not (
         isinstance(rbd.components[node], RepairableRBD)
-        or _duty.planned_life(rbd, node) is not None
-        or _demands.demand_times_life(rbd, node) is not None
+        or scheduled(rbd.components[node]) is not None
         or _demands.planned_demands_life(rbd, node) is not None
         or node in rbd._standby
         or node in rbd._imperfect
@@ -1018,15 +1013,10 @@ def _node_curve(
         )
     # (Every kind of unit's curve below: none takes a shelf of spares.)
     _requirements._require_no_shelf(rbd, node)
+    if _clock_renewal.on_its_clock(rbd, node):
+        return _clock_renewal.clock_curve(rbd, node, horizon, start)
     plan = _duty.planned_life(rbd, node)
     if plan is not None:
-        why = _duty.time_change_blocker(rbd, node)
-        if why is not None:
-            raise NotImplementedError(
-                f"{plan._no_reliability()} Its values over time are "
-                "worked out from its operating time only when its repairs "
-                f"and tasks take no time, and {why}."
-            )
         unit = _duty.time_changed_unit(rbd, node)
         # (As far as the operating time by then, and what is due at it. With
         # its counts whatever is asked, as it is read beside its events: see
@@ -1116,9 +1106,7 @@ def _starting(rbd, node, start, curve):
         or isinstance(curve, (ExponentialCurve, SystemCurve, TimeChangedCurve))
         or isinstance(component, RepairableRBD)
         or node in rbd._standby
-        or _demands.demand_times_life(rbd, node) is not None
-        or _demands.planned_demands_life(rbd, node) is not None
-        or _duty.planned_life(rbd, node) is not None
+        or scheduled(component) is not None
     ):
         return curve
     fresh = start is None or (

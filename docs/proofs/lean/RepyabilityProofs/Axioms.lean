@@ -2,6 +2,7 @@ import RepyabilityProofs.Examples
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.RoundedEndsProof
 import RepyabilityProofs.ImperfectRepairProof
+import RepyabilityProofs.ClockLives
 
 /-!
 # What the main theorems rest on
@@ -113,6 +114,7 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Spares.reliability_between' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Spares.reliability_between
+
 /-- info: 'Repyability.Repairs.ageOne_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Repairs.ageOne_eq
@@ -140,3 +142,23 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Repairs.long_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Repairs.long_run
+
+/-- info: 'Repyability.Clock.next_depends_on_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Clock.next_depends_on_last
+
+/-- info: 'Repyability.Clock.expected_failures' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Clock.expected_failures
+
+/-- info: 'Repyability.Clock.expected_in_repair' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Clock.expected_in_repair
+
+/-- info: 'Repyability.Clock.failures_are_repairs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Clock.failures_are_repairs
+
+/-- info: 'Repyability.Clock.expectedFailures_Iic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Clock.expectedFailures_Iic

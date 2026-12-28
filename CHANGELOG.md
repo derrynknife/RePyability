@@ -140,6 +140,20 @@ release between minors that only adds (0.19.1).
   numerical. Give `mc_samples` for the simulation, whose results for a `seed`
   are as they were; a `seed` alone no longer simulates. The failure limits are
   simulated as before.
+- **The values over time of a unit whose load changes with the calendar are
+  worked out, not simulated.** A component with `"covariates"` (a schedule or a
+  path, that ends or repeats), or on a duty plan or a demand plan that changes
+  and with repairs that take time, now has a `point_availability`,
+  `mission_availability`, `expected_events`, `expected_cost`,
+  `failure_frequency`, `mission_capacity` and the rest, from new, where it is
+  repaired as new and has no task, tests, maintenance group or shutdown. When a
+  unit goes in depends on the past through the one before it alone, which is
+  proven in Lean (`docs/proofs/lean`). `availability()` and `cost()` give those
+  means by default for a system of such units, as for any other that is worked
+  out, and `schedule.events_by_period` counts nothing by simulation; the
+  simulations are as they were, and `control_variate=False` gives their own
+  means. The long run, and anything else such a unit has, are refused as
+  before, and the message says what is worked out.
 - **surpyval 0.36 is the least RePyability runs with** (it was 0.35).
 - The values over time of a unit repaired minimally, in repairs that take time,
   take a third to a quarter of the time where it fails hundreds of times: the

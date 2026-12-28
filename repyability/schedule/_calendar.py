@@ -10,8 +10,9 @@ operating time falls when ``D`` reaches it. A plan that runs one share of
 the time throughout is the block's ``"duty"`` share, worked out exactly; on
 a plan that changes (weekday shifts, a season) a unit whose repairs and
 tasks take no time is its operating-time process seen through ``D``, also
-exact over time, and any other is followed by the simulations. The duty
-plans belong to the analysis, not to the units' plans: the same diagram
+exact over time, one whose repairs take time and that has no task is worked
+out numerically from new, and any other is followed by the simulations. The
+duty plans belong to the analysis, not to the units' plans: the same diagram
 runs on another site's calendar with other plans.
 """
 

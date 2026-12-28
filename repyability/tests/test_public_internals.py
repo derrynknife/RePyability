@@ -877,10 +877,12 @@ def test_a_diagram_is_built_again_from_its_arguments(name):
 
 def written(rbd):
     """The diagram written out: as it is saved, or as its arguments read
-    for one on a calendar policy, which cannot be saved."""
+    for one on a calendar policy, or a covariate path, which cannot be
+    saved."""
     saved = quietly(rbd.to_dict)
     if isinstance(saved, Exception):
-        assert "'calendar' preventive policy" in str(saved)
+        known = ("'calendar' preventive policy", "A covariate path")
+        assert any(what in str(saved) for what in known), saved
         return repr(rbd.spec())
     return saved
 
