@@ -133,8 +133,8 @@ def require_discounted(rbd) -> None:
             refuse(f"component {node!r}, under {schedule.policy} replacement,")
         if node in rbd._restoring:
             refuse(
-                f"component {node!r}, which its maintenance restores only "
-                "partly,"
+                f"component {node!r}, restored only partly by its "
+                "maintenance,"
             )
         _requirements._require_times(rbd, node)
 

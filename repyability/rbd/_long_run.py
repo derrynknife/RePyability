@@ -1801,7 +1801,7 @@ def _maintenance_cycle(
 def _served_cycle(rbd, node):
     """The cycle, in its operating time, of a component that its planned tasks
     restore only partly (``_partial_maintenance.Cycle``)."""
-    from repyability.rbd._partial_maintenance import cycle
+    from repyability.rbd._partial_maintenance import Cycle, cycle
 
     life = rbd.components[node].reliability
     tasks = _requirements._served(rbd, node)
@@ -1810,7 +1810,12 @@ def _served_cycle(rbd, node):
     cache = rbd._cache.kept("age_cycles")
     key = node, id(life), tasks
     if key not in cache:
-        cache[key] = cycle(life, tasks)
+        if math.isfinite(tasks.interval):
+            cache[key] = cycle(life, tasks)
+        else:  # (none is ever done, as an interval chosen may be)
+            part, never = rbd.components[node], tasks.interval
+            mean = float(part.avg_replacement_time(never))
+            cache[key] = Cycle(mean, _failed_by(part, never), 0.0, 0.0)
     return cache[key]
 
 

@@ -152,7 +152,7 @@ def _node_cost_rate(
         else:
             rate += per_action * failures
         replacing = node_costs.get("replacement_cost")
-        if replacing is not None:
+        if replacing is not None and maintained > 0.0:
             # The task that replaces a unit that the others restore only
             # partly has a price of its own.
             served = _long_run._served_cycle(rbd, node)

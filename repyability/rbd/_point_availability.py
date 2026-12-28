@@ -2334,10 +2334,12 @@ def _grid_curve(
             cells = _cells(_ended(brief[0]), t, brief[1])
             followed = convolve(put_in, phases.now)
             followed = convolve(followed, _lattice(*cells))
-            replacing = convolve(others - followed, phases.replacing)
-            replacing += convolve(followed, phases.late_replacing)
-            held = convolve(others - followed, phases.tasks)
+            after = others - followed
+            held = convolve(after, phases.tasks)
             held += convolve(followed, phases.late_tasks)
+            if served.tasks.every is not None:
+                replacing = convolve(after, phases.replacing)
+                replacing += convolve(followed, phases.late_replacing)
     elif preventive > 0.0:
         held = convolve(later, maintains)
 

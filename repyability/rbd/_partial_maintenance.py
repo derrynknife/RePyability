@@ -20,12 +20,18 @@ life made of these pieces (proved in ``docs/proofs/lean``,
 **The long run** is one cycle's (``cycle``), from new to a failure or to the
 task that replaces it.
 
-**Over time** (``served_curve``) the unit is followed as one under age
-replacement is (``_point_availability``, ``_on_schedule``), whose tasks all
-leave it at 0. The phases before its first failure start at times known but
-for how long the tasks take (``ChainDips``), and what follows from each is
-worked out for a unit of its age by itself (``_on_schedule.own``) and summed;
-the units put in after a failure are on a grid, with all the phases of each.
+**Over time** (``Served``) the unit is a plain one, whose life is the time
+from when it is put in to its first failure, the tasks before it among it.
+As under age replacement (``_point_availability``, ``_on_schedule``), what
+starts at a time that is known, but for how long the tasks take, is followed
+by itself: the first unit's phases (``ChainDips``), its failure in each and
+the repair of that, and the tasks of the unit then put in, each phase's worked
+out for a unit of its age (``_on_schedule.own``). The units after those are on
+the grid, and so are the phases that start at times too spread to need more or
+that few units come to.
+
+**Its spares** are those of a unit of that life (``to_first_failure``), used
+at its failures and at the tasks that replace it.
 """
 
 import math
@@ -569,6 +575,7 @@ class Served:
         every, others = self.tasks.every, _running(lattice)
         assert every is not None
         long_run = cycle(self.life, self.tasks)
+        share = long_run.replaced / long_run.tasks if long_run.tasks else 0.0
         ours = range(every - 1, self.phases - 1, every)
         return Replacing(
             every * self.tasks.interval,
@@ -577,7 +584,7 @@ class Served:
             self.step * np.arange(len(lattice)),
             others,
             _bends(others, lattice),
-            long_run.replaced / long_run.tasks,
+            share,
         )
 
     def _tabled(self, sums: _on_schedule.Following) -> _on_schedule.Tables:
@@ -655,6 +662,7 @@ class Served:
                 _added(whole, _convolved(later(followed), each, size))
                 for each in phases(followed, begun)
             )
+        later.cache_clear()  # (it refers to itself, and would live on)
         return Lattices(
             *(_added(theirs, ours) for ours, theirs in zip(now, late)),
             _added(whole, now[0]),

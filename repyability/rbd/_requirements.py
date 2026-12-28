@@ -559,7 +559,7 @@ def _require_served(rbd, node, over_time: bool = False) -> None:
     if _served_blocker(rbd, node, False) is None:
         what = (
             "its values over time are not worked out (its long-run ones are: "
-            "mean_availability(), cost_rate())"
+            "mean_availability(), expected_cost_rate())"
         )
     else:
         what = (

@@ -1330,7 +1330,9 @@ def _twin_simpler(diagram, node, spec: dict) -> Tuple[Any, str]:
             if schedule.policy == "block"
             else "replacement on condition"
         )
-    restored = node in diagram._restoring and "preventive" not in drop
+    restored = "preventive" not in drop and r.refusal(
+        partial(_requirements._require_served, diagram, node, over_time=True)
+    )
     if not drop and not restored:
         return spec, ""
     simpler = {key: value for key, value in spec.items() if key not in drop}
