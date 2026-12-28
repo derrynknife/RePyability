@@ -122,6 +122,22 @@ that never fail (a life past any time that is asked about).
 The integral itself is worked out numerically, and that is not proven: the package's tests compare it with exact chains, with closed
 forms and with a million draws.
 
+**Spares that differ.** Then it matters which goes where, and the places cannot be taken apart. But all that is to come depends on
+when each running unit will end, and on nothing else of the past. Round each of those times to a grid as it is made and there are
+only so many of them, so that the group's reliability is worked out by adding up. The rounding is an error, but one with a side:
+
+| In one sentence | For which spares | Theorem |
+| --- | --- | --- |
+| Round every end down, and the group's reliability is no more than it is. Round every end up, and it is no less. | Independent, of any lives, each its own, ageing at up to the rate of a running unit, with switches and starts that may fail | `reliability_between` |
+
+It is not as plain as it sounds. A warm spare called later may be dead by then, so that the next is called: a group whose units all
+last longer can use up its spares sooner. The proof shows that it still ends no sooner. It is in `RoundedEndsProof.lean`, about the
+group of `RoundedEnds.lean`.
+
+`RoundedEndsSurvival` works out the two rounded groups in this way. What it gives is closer than either: each end shared between the
+two times beside it, on three grids, extrapolated. That it is as close as it is said to be is not proven, but tested. That the
+answer is between the two is a check that needs no other method, and the package's tests make it.
+
 ## How to check it
 
 [Install Lean](https://lean-lang.org/install/) (`elan`). Then, in this folder:
@@ -239,5 +255,7 @@ one moment, one number at a time, and diagrams that are valid.
 - `RepyabilityProofs/FromPaths.lean`, `FromGraph.lean`: the two ways.
 - `RepyabilityProofs/Method.lean`: the whole method. `MethodProof.lean` and `FoldProof.lean`: that it is right.
 - `RepyabilityProofs/WarmSpares.lean`: what spares that wait mean. `WarmSparesProof.lean`: that the places can be taken one at a time.
+- `RepyabilityProofs/RoundedEnds.lean`: spares that differ, their ends rounded. `RoundedEndsProof.lean`: that the answer is between
+  the two ways to round.
 - `RepyabilityProofs/Examples.lean`: small diagrams, worked through.
 - `RepyabilityProofs/Axioms.lean`: what the theorems rest on.

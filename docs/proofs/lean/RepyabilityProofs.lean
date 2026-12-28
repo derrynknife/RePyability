@@ -14,5 +14,7 @@ import RepyabilityProofs.MethodProof
 import RepyabilityProofs.FoldProof
 import RepyabilityProofs.WarmSpares
 import RepyabilityProofs.WarmSparesProof
+import RepyabilityProofs.RoundedEnds
+import RepyabilityProofs.RoundedEndsProof
 import RepyabilityProofs.Examples
 import RepyabilityProofs.Axioms

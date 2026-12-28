@@ -1,5 +1,6 @@
 import RepyabilityProofs.Examples
 import RepyabilityProofs.WarmSparesProof
+import RepyabilityProofs.RoundedEndsProof
 
 /-!
 # What the main theorems rest on
@@ -107,3 +108,7 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Spares.lasts_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Spares.lasts_one
+
+/-- info: 'Repyability.Spares.reliability_between' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Spares.reliability_between
