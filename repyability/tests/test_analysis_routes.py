@@ -2131,7 +2131,7 @@ def test_the_readme_says_what_is_simulated():
             (repairable["demand times"], "mission_availability", "numerical"),
             (repairable["demand times"], "mean_availability", "refused"),
             (repairable["demand times"], "availability", "simulated"),
-            (repairable["demand plan"], "point_availability", "refused"),
+            (repairable["demand plan"], "point_availability", "numerical"),
             (repairable["demand plan"], "availability", "simulated"),
             (
                 repairable["life with a demand mode"],
