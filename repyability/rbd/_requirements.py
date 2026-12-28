@@ -523,7 +523,7 @@ def _served_blocker(rbd, node, over_time: bool) -> Optional[str]:
     failures renew it."""
     from repyability.rbd import _duty
     from repyability.rbd._common import _cdf_values
-    from repyability.rbd._model_utils import dead_apart
+    from repyability.rbd._from_zero import some_dead
     from repyability.rbd._point_availability import _atoms, knots
 
     schedule = rbd._preventive[node]
@@ -544,7 +544,9 @@ def _served_blocker(rbd, node, over_time: bool) -> Optional[str]:
     life = rbd.components[node].reliability
     if _atoms(partial(_cdf_values, life), knots(life), np.inf):
         return "its life may end at an exact time"
-    if rbd._restoring[node].replace_every and dead_apart(life)[1] > 0.0:
+    if rbd._restoring[node].replace_every and some_dead(
+        life, schedule.interval
+    ):
         return "a task that replaces it may put in a unit dead on arrival"
     return None
 
