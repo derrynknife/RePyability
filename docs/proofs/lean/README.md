@@ -367,6 +367,7 @@ one moment, one number at a time, and diagrams that are valid.
   the two ways to round.
 - `RepyabilityProofs/ImperfectRepair.lean`: what repairs that undo part of the wear mean. `ImperfectRepairProof.lean`: how such a unit
   can be followed, and its mean times.
+- `RepyabilityProofs/ClockLives.lean`: units run one after another under a load that changes, and the equations for them.
 - `RepyabilityProofs/PartialMaintenance.lean`: a unit that its maintenance restores only partly, and its chances phase by phase.
 - `RepyabilityProofs/Examples.lean`: small diagrams, worked through.
 - `RepyabilityProofs/Axioms.lean`: what the theorems rest on.
