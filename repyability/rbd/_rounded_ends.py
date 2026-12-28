@@ -41,8 +41,9 @@ from ._two_way_tables import (
 #: The chances of having failed, and of still working, that the lines are
 #: placed from and to.
 _START, _STOP = 1e-16, 1e-17
-#: The most ends that are followed at once.
-_MOST = 3
+#: The most ends that are followed at once: of three, a grid that is close
+#: enough takes gigabytes.
+_MOST = 2
 
 
 class RoundedEndsSurvival(TwoWaySurvival):
@@ -66,6 +67,7 @@ class RoundedEndsSurvival(TwoWaySurvival):
     #: As the error falls with the fourth power of the step, this is some
     #: fifteen times as far off as the finer of two answers.
     _within = 1.5e-3
+    _steps = (0.7, 0.35, 0.175, 0.0875)
 
     def __init__(
         self,
@@ -84,12 +86,6 @@ class RoundedEndsSurvival(TwoWaySurvival):
         """Whether few enough ends are to be followed at once: only the first
         ``spares + 1`` of them can come to matter."""
         return min(k, spares + 1) <= _MOST
-
-    @property
-    def _steps(self) -> Tuple[float, ...]:  # type: ignore[override]
-        if min(self._k, len(self._works) + 1) < _MOST:
-            return (0.7, 0.35, 0.175, 0.0875)
-        return (1.6, 1.1, 0.8, 0.6)
 
     @functools.cached_property
     def _lives(self) -> List[Tabulated]:
