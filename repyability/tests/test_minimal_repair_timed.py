@@ -469,9 +469,9 @@ def test_the_other_blockers_still_refuse():
             minimal(
                 W([100.0, 2.0]),
                 E([0.5]),
-                repair={"model": "kijima1", "q": 0.9},
+                repair={"model": "kijima2", "q": 0.9},
             ),
-            "q below 1",
+            "does not follow from the time it has run",
         ),
         (
             minimal(W([100.0, 2.0]), E([0.5]), replace_after=3),

@@ -68,6 +68,9 @@ _DRIFT = 5e-4
 _SKIPS = (1, 2, 4)
 #: The failures a unit is followed to, where it is not followed to a time.
 _OFTEN = 400.0
+#: How many of its failures after the first have their first times followed
+#: closely, for a life that cannot end before a time.
+_BEGINS = 8
 #: How often it is followed further for the time to a failure to end.
 _MOST_TRIES = 6
 #: The most lines of a chain, and the most chances of one failure following
@@ -220,8 +223,6 @@ class FailureTimes:
     def _further(self, to: float, why: str) -> None:
         """Follow it ``to`` a time, or say ``why`` that is too far."""
         try:
-            if not math.isfinite(to):
-                raise _too_many(why)
             self._follow(to)
         except NotImplementedError:
             raise _too_many(why) from None
@@ -268,7 +269,15 @@ class FailureTimes:
         # Its first failures are followed twice as closely as the rest, and
         # the time as long as it may no longer fail.
         first = -10.0 * np.expm1(-often / 10.0) + np.log(u - self.begin)
-        return u, 2.0 * (np.log(whole) + renewed) + often + first
+        # A life that cannot end before ``begin`` has each failure begin at
+        # a time of its own, about which its chance is followed closely.
+        begins = 0.0
+        soonest, close = self.begin, 1e-4 * self.begin
+        for _ in range(_BEGINS if self.begin > 0.0 else 0):
+            soonest = self.begin + (1.0 - self.q) * soonest
+            since = np.maximum(u - soonest, 0.0)
+            begins = begins + np.log1p(since / close)
+        return u, 2.0 * (np.log(whole) + renewed) + often + first + begins
 
     def _lay(self, step: float) -> None:
         u, scale = self._table
@@ -380,9 +389,11 @@ class FailureTimes:
         self._reaches(x)
         within = np.clip(x, self.lines[0], self.until)
         u, scale = self._table
-        past = u - self.begin
-        slope = np.gradient(scale, np.log(past)) / past
-        slope = np.interp(within, u, slope)
+        logs = np.linspace(*np.log(u[[0, -1]] - self.begin), 100_001)
+        past = np.exp(logs)
+        slope = np.interp(self.begin + past, u, scale)
+        slope = np.gradient(slope, logs, edge_order=2) / past
+        slope = np.interp(within - self.begin, past, slope)
         slope *= (len(self.lines) - 1) / (scale[-1] - scale[0])
         out = (
             self.expected(within) * slope * self._logs(self._place(within), 1)
@@ -418,18 +429,19 @@ class FailureTimes:
         if self._never > 0.0 and not math.isfinite(age):
             raise Unsettled(f"it may never reach its failure {n}")
         to, tries = self._to_failure(n), 0
-        if not math.isfinite(age):
-            while to.left[-1] * self.until > _TAIL * self._run(to, self.until):
-                tries += 1
-                self._further(
-                    4.0 * self.until if tries <= _MOST_TRIES else math.inf,
-                    f"it may take long to fail {n} times",
-                )
-                to = self._to_failure(n)
-            return self._run(to, self.until), float(n), 1.0, 0.0
-        if age > self.until:
-            self._further(age, f"it may take long to fail {n} times")
+        while age > self.until and to.left[
+            -1
+        ] * self.until > _TAIL * self._run(to, self.until):
+            tries += 1
+            if tries > _MOST_TRIES:
+                raise _too_many(f"it may take long to fail {n} times")
+            self._further(
+                age if math.isfinite(age) else 4.0 * self.until,
+                f"it may take long to fail {n} times",
+            )
             to = self._to_failure(n)
+        if age > self.until:
+            return self._run(to, self.until), float(n), 1.0, 0.0
         if age <= self.lines[0]:
             # It has not failed, but for next to nothing.
             return age, 0.0, 0.0, 1.0
@@ -441,7 +453,7 @@ class FailureTimes:
 
     def _run(self, to: _ToFailure, x: float) -> float:
         """The mean time it has run by ``x``, a line or later."""
-        return self.lines[0] + float(to.runs(math.log(x - self.begin)))
+        return float(self.lines[0] + to.runs(math.log(x - self.begin)))
 
     def _reading(self, x: np.ndarray) -> sparse.csr_matrix:
         """What reads chances on the lines at each ``x``, by the cubic
