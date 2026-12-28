@@ -940,6 +940,28 @@ def sobol(
     return first, total, variance
 
 
+#: Why a range over time is refused of a group followed in stages.
+_AFRESH = (
+    "its units would be followed in stages afresh for each draw of its life "
+    "or repair, which may take up to a minute each time. Draw other "
+    "components' models alone, or ask for the long run "
+    "(mean_availability_uncertainty)."
+)
+
+
+def _require_quick(rbd, uncertainty) -> None:
+    """Raise if a draw changes a component whose values over time take long
+    to follow (``_curves.followed_in_stages``)."""
+    from . import _curves
+
+    if not _curves.slow_over_time(rbd):
+        return
+    for item in sources(rbd, uncertainty)[0]:
+        for node in item.members:
+            if _curves.followed_in_stages(rbd, node):
+                raise NotImplementedError(f"Component {node!r}: {_AFRESH}")
+
+
 def _uncertainty(
     rbd, of: str, x, uncertainty, n_draws, seed, sampling, state
 ) -> UncertaintyResult:
@@ -948,6 +970,8 @@ def _uncertainty(
     from repyability.rbd import _repairable_uncertainty as drawn
 
     drawn.check(rbd, of, x, state)
+    if x is not None:
+        _require_quick(rbd, uncertainty)
     # Over time, every draw's diagram shares the curves of the
     # components no input draws.
     with rbd._keeping_curves():
@@ -1081,6 +1105,8 @@ def uncertainty_importance(
     # parameter_sensitivity's name for the cost rate is taken too (#232).
     of = drawn.QUANTITY_NAMES.get(of, of) if isinstance(of, str) else of
     drawn.check(rbd, of, x, state)
+    if method == "sobol" and x is not None:
+        _require_quick(rbd, uncertainty)
     return importance(
         rbd,
         x,
@@ -1311,6 +1337,7 @@ def _npv_uncertainty(
             "shares must be True or False (whether to split the NPV's "
             f"variance among the inputs); got {shares!r}."
         )
+    _require_quick(rbd, uncertainty)
     # The diagram's own value first: what it refuses, every draw would.
     nominal = rbd.expected_npv(horizon, **valued)
     inputs, groups = sources(rbd, uncertainty)

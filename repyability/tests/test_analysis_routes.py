@@ -1408,8 +1408,7 @@ def test_the_readme_says_what_is_simulated():
         ],
         "The reliability and mean time to the first failure of a "
         "repairable system with maintenance on condition, in groups or at "
-        "shutdowns, with common-cause or standby groups of units that are "
-        "not exponential, or with too many lives and repairs that are not "
+        "shutdowns, or with too many lives and repairs that are not "
         "exponential in one redundant part": [
             (rbd, analysis, route)
             for rbd in (
@@ -1767,8 +1766,20 @@ def test_the_readme_says_what_is_simulated():
             (
                 repairable["warm standby pair, Weibull, failing switch"],
                 "point_availability",
-                "refused",
+                "numerical",
             ),
+        ]
+        + [
+            (
+                repairable["standby group of three, two needed, gamma"],
+                name,
+                "numerical",
+            )
+            for name in (
+                "mean_availability",
+                "point_availability",
+                "first_failure_sf",
+            )
         ],
         "Markov components (states and the rates between them)": [
             (repairable["Markov component"], name, route)

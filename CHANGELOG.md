@@ -65,6 +65,25 @@ release between minors that only adds (0.19.1).
   failure of it. A redundant part of more than two or three such units is
   mostly refused, as is a value that does not settle to `rtol`.
   `analysis_routes()` calls the way `"dates"`.
+- **Standby groups of three units or more, and with more than one needed, of
+  any lives and repairs, worked out**, in the long run and over time, and load
+  sharing likewise. They were simulated until now, as was a warm pair whose
+  switch can fail over time. Of three pumps of which two must run (Weibull
+  lives of 8,000 hours and shape 2.5, lognormal repairs of 120 hours) with the
+  third cold, fewer than two run 0.0469% of the time, and it happens 0.054
+  times a year. Each life and repair is followed in a few stages, closer and
+  closer until two answers in a row agree to 0.1%; a warning says how far
+  apart they were where they do not. More units than some three or four, units
+  dead on arrival and lives of a fixed length are refused as before. What
+  could be worked out before is worked out as it was, to the last bit, and
+  `availability()`, `cost()`, `compare()` and the others that simulate by
+  default simulate these groups as they did, as following one over time may
+  take a minute: ask for the worked-out value (`mission_availability`,
+  `expected_events`, `expected_cost`, ...).
+- **The first failure of a system with a standby or a load-sharing group of
+  units that wear** is worked out too (`first_failure_sf`,
+  `mean_time_to_first_failure`), from new: 18.7 years on average for the three
+  pumps above. So is one with a `Shocks` group whose members wear.
 - **The method for a diagram's reliability is proven, by machine.**
   [docs/proofs/lean](https://github.com/derrynknife/RePyability/blob/main/docs/proofs/lean/README.md)
   proves in Lean that how RePyability reduces and works out a diagram gives,

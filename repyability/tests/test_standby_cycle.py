@@ -118,12 +118,14 @@ def test_a_unit_whose_life_is_made_of_others():
         pair(StandbyModel([fixed, fixed]), repair).mean_availability()
 
 
+# (Some dead on arrival: others are followed in stages, see
+# test_standby_stages.py.)
 @pytest.mark.parametrize(
     "words, rbd",
     [
         (
             "3 units",
-            pair(W([1000.0, 2.5]), E([0.01]), units=3),
+            pair(W([1000.0, 2.5], f0=0.1), E([0.01]), units=3),
         ),
     ],
 )

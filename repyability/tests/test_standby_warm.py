@@ -220,13 +220,15 @@ def test_a_grid_that_does_not_settle_warns(monkeypatch):
     assert rough.unavailability == pytest.approx(fine.unavailability, rel=1e-4)
 
 
+# (Some dead on arrival: others are followed in stages, see
+# test_standby_stages.py.)
 @pytest.mark.parametrize(
     "words, rbd",
     [
         (
             "2 needed",
             pair(
-                W([1000.0, 2.5]),
+                W([1000.0, 2.5], f0=0.1),
                 E([0.01]),
                 units=3,
                 k=2,
@@ -235,7 +237,12 @@ def test_a_grid_that_does_not_settle_warns(monkeypatch):
         ),
         (
             "3 units",
-            pair(W([1000.0, 2.5]), E([0.01]), units=3, dormancy_factor=0.5),
+            pair(
+                W([1000.0, 2.5], f0=0.1),
+                E([0.01]),
+                units=3,
+                dormancy_factor=0.5,
+            ),
         ),
     ],
 )
@@ -247,9 +254,9 @@ def test_what_is_not_taken_is_refused(words, rbd):
     assert "simulate it with availability()" in route.reason
 
 
-def test_over_time_a_warm_pair_whose_switch_can_fail_is_refused():
+def test_over_time_such_a_pair_with_some_dead_on_arrival_is_refused():
     rbd = pair(
-        W([1000.0, 2.5]),
+        W([1000.0, 2.5], f0=0.1),
         W([300.0, 1.5]),
         dormancy_factor=0.5,
         switching_probability=0.9,

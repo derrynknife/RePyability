@@ -816,6 +816,30 @@ def test_a_tiny_chance_of_lasting_keeps_its_digits():
     np.testing.assert_allclose(rbd.first_failure_sf(x), right, rtol=1e-12)
 
 
+def test_the_mean_of_a_wearing_part_beside_a_group_is_quick():
+    # Its chance of lasting went in steps far out, which an integral halved
+    # its pieces for, for minutes.
+    rbd = RepairableRBD(
+        [("s", "g"), ("g", "v"), ("v", "t")],
+        {
+            "g": spec(W([8000.0, 2.5]), LN([math.log(120.0), 0.7]))
+            | {
+                "standby": {
+                    "units": 2,
+                    "dormancy_factor": 0.2,
+                    "switching_probability": 0.95,
+                }
+            },
+            "v": spec(W([4000.0, 1.7]), E([0.02])),
+        },
+    )
+    mean = rbd.mean_time_to_first_failure()
+    x = np.linspace(0.0, 4.0e4, 1201)
+    lasts = rbd.first_failure_sf(x)
+    assert mean == pytest.approx(np.trapezoid(lasts, x), rel=1e-3)
+    assert lasts[-1] < 1e-12
+
+
 @pytest.mark.parametrize("other", ["tested", "on dates", "nothing"])
 def test_a_unit_in_its_guaranteed_life_keeps_a_system_up(other):
     """It cannot have failed yet, whatever the unit beside it does: asked

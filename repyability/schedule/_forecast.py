@@ -1750,12 +1750,15 @@ def events_by_period(
     found, seconds = _period_edges(usage, period, year_start)
     ends = seconds / 3600.0 / UNITS[unit]
     from repyability.rbd._covariate_schedule import on_clock
+    from repyability.rbd._curves import slow_over_time
     from repyability.rbd._streams import shared_seed
 
-    try:
-        events = rbd.expected_events_by_window(ends, state=state)
-    except NotImplementedError:
-        events = None
+    events = None
+    if not slow_over_time(rbd):  # (else it is simulated: see there)
+        try:
+            events = rbd.expected_events_by_window(ends, state=state)
+        except NotImplementedError:
+            pass
     simulated = events is None
     if simulated or cost:
         # The histories, the costs and the present values are cut from
