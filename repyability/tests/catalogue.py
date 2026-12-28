@@ -416,7 +416,7 @@ def nonrepairable_kinds():
             {
                 "a": NonRepairableRBD(
                     [("s", "x"), ("x", "t")],
-                    {"x": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)},
+                    {"x": only_simulated()},
                 ),
                 **rest,
             },
