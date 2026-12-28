@@ -268,6 +268,9 @@ GROUPS = {
     "some repairs take no time": lambda: group(
         LIFE, LN([4.0, 0.7], f0=0.3), units=3, k=2
     ),
+    "one crew, some repairs take no time": lambda: group(
+        LIFE, LN([5.5, 0.7], f0=0.3), 1, units=3, k=1
+    ),
 }
 
 
@@ -291,6 +294,42 @@ def test_against_the_simulation(case):
     seen = np.array([np.mean(drawn.first_failure > t) for t in times[:-1]])
     spread = np.sqrt(lasts * (1 - lasts) / count)[:-1]
     assert np.all(np.abs(seen - lasts[:-1]) <= 5.0 * spread + 3.0 / count)
+
+
+def test_a_crew_goes_on_past_repairs_that_take_no_time():
+    # Three units, one needed, the spares cold, and one crew. A unit fails at
+    # the rate ``fails`` while one is up; a repair takes no time with the
+    # chance ``f``, or an exponential time. With ``m`` down one is in repair
+    # and ``m - 1`` wait: as it ends the crew takes one after another until
+    # one of them takes time, so that ``j`` of them are back with it with the
+    # chance ``f**j (1 - f)``, or all.
+    fails, mends, f = 0.002, 0.01, 0.3
+    rates = np.zeros((4, 4))
+    rates[0, 1] = fails * (1 - f)
+    rates[1, 2] = rates[2, 3] = fails
+    for m in (1, 2, 3):
+        for j in range(m - 1):
+            rates[m, m - 1 - j] = mends * f**j * (1 - f)
+        rates[m, 0] = mends * f ** (m - 1)
+    balance = (rates - np.diag(rates.sum(axis=1))).T
+    balance[0] = 1.0
+    steady = np.linalg.solve(balance, [1.0, 0.0, 0.0, 0.0])
+    # (By stages, as its repairs are not exponential.)
+    rbd = group(E([fails]), W([1 / mends, 1.0], f0=f), 1, units=3, k=1)
+    np.testing.assert_allclose(rbd.mean_unavailability(), steady[3], rtol=1e-3)
+    np.testing.assert_allclose(
+        rbd.system_failure_frequency(), steady[2] * fails, rtol=1e-3
+    )
+
+
+@pytest.mark.parametrize("units, crews", [(3, 1), (4, 1), (4, 2)])
+def test_no_crew_waits_beside_a_unit_that_does(units, crews):
+    life, repair = LIFE, LN([5.5, 0.7], f0=0.3)
+    of = _standby_stages.Group(units, 1, 0.0, 0.9, crews, None, life, repair)
+    chain = _standby_stages.Staged(of, _standby_stages.LEVELS[0], sized=True)
+    for place in chain.places:
+        if _standby_stages.WAITS in place:
+            assert place.count(_standby_stages.REPAIRED) == crews
 
 
 def test_units_that_share_a_load():
@@ -390,6 +429,11 @@ def test_a_value_that_does_not_settle_warns(monkeypatch):
     monkeypatch.setattr(_standby_stages, "LEVELS", _standby_stages.LEVELS[:2])
     _standby_stages._long_run.cache_clear()
     with pytest.warns(RuntimeWarning, match="two levels in a row"):
+        group(LIFE, MENDED, units=3, k=2).mean_unavailability()
+    _standby_stages._long_run.cache_clear()
+    # One level alone says nothing of how close it is.
+    monkeypatch.setattr(_standby_stages, "LEVELS", _standby_stages.LEVELS[:1])
+    with pytest.warns(RuntimeWarning, match="only one could be taken"):
         group(LIFE, MENDED, units=3, k=2).mean_unavailability()
     _standby_stages._long_run.cache_clear()
 

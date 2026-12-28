@@ -205,12 +205,25 @@ class _Units:
         return out
 
     def mended(self, unit: int) -> List["_Units"]:
-        """A repair ends: its crew goes on to a unit that waits."""
+        """A repair ends: its crew goes on to the units that wait."""
         self.of[REPAIRED].remove(unit)
+        return [out for one in self.taken() for out in one.new()]
+
+    def taken(self) -> List["_Units"]:
+        """A free crew takes a unit that waits, and the next where that
+        takes no time."""
         if not self.of[WAITS]:
-            return self.new()
+            return [self]
         self.of[WAITS].pop()
-        return [out for one in self.sent() for out in one.new()]
+        out = []
+        if self.over > 0.0:
+            for one in self.but(self.over).new():
+                out += one.taken()
+        if self.over < 1.0:
+            other = self.but(1.0 - self.over)
+            other.of[REPAIRED].append(None)
+            out.append(other)
+        return out
 
     def switched(self) -> List["_Units"]:
         """An operating unit has failed: the first spare is switched in."""
@@ -565,11 +578,16 @@ def _settled(value: Callable, kept: int = -1) -> _Found:
 def _told(found: _Found) -> Any:
     """What was found, with a warning if it has not settled."""
     if found.apart > RTOL:
+        apart = (
+            f"the last two that could be taken are {found.apart:.1e} of the "
+            "value apart"
+            if found.apart < math.inf
+            else "only one could be taken, so how close it is is not known"
+        )
         warnings.warn(
             "The units of a standby or a load-sharing group whose lives or "
             "repairs are not exponential are followed closer and closer, "
-            f"until two levels in a row agree to {RTOL:g}: the last two that "
-            f"could be taken are {found.apart:.1e} of the value apart. "
+            f"until two levels in a row agree to {RTOL:g}: {apart}. "
             "Estimate it with availability(), or cost(), to be sure.",
             RuntimeWarning,
             stacklevel=outside_level(),
