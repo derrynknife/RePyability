@@ -22,11 +22,11 @@ LIFE, REPAIR = 0.004, 0.25  # y's failure and repair rates
 
 
 def imperfect(**more):
-    """A unit repaired imperfectly (Kijima I, q = 0.5): a module."""
+    """A unit repaired imperfectly (Kijima II, q = 0.5): a module."""
     return {
         "reliability": W([300.0, 2.0]),
         "repairability": E([0.05]),
-        "repair": {"model": "kijima1", "q": 0.5},
+        "repair": {"model": "kijima2", "q": 0.5},
         **more,
     }
 
