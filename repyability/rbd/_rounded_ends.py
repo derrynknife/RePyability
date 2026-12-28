@@ -41,6 +41,9 @@ from ._two_way_tables import (
 #: The chances of having failed, and of still working, that the lines are
 #: placed from and to.
 _START, _STOP = 1e-16, 1e-17
+#: The most that the log of a chance changes by over a cell of the areas'
+#: tables.
+_CHANGE = 0.1
 #: The most ends that are followed at once: of three, a grid that is close
 #: enough takes gigabytes.
 _MOST = 2
@@ -271,7 +274,7 @@ class RoundedEndsSurvival(TwoWaySurvival):
                 mean = np.where(
                     early,
                     np.diff(by_area) / np.diff(edges) - by[:, :-1],
-                    left[:, :-1] - np.diff(left_area) / np.diff(edges),
+                    left[:, :-1] + np.diff(left_area) / np.diff(edges),
                 )
                 later = 1.0 - np.clip(mean / ends, 0.0, 1.0)
             later = np.where(np.isfinite(later), later, 0.5)
@@ -284,21 +287,31 @@ class RoundedEndsSurvival(TwoWaySurvival):
 
 class _Areas:
     """The chances that a life ends after 0 by an age, and later, and the
-    areas under the two up to that age: read from a table close enough that
-    a cubic through their values and slopes gives them."""
+    areas under the first up to that age and under the second from it on (so
+    that each keeps its digits where it is small): read from a table close
+    enough that a cubic through their values and slopes gives them."""
 
     def __init__(self, life: Tabulated):
         self._life = life
         u = _between(np.log(life.times[life.times > 0.0]))
         u = np.concatenate((u[0] - np.arange(80.0, 0.0, -0.25), u))
-        x = np.append(0.0, np.exp(u[np.append(True, np.diff(u) > 1e-9)]))
+        u = u[np.append(True, np.diff(u) > 1e-9)]
+        # Over a cell, neither chance is to change by much of itself.
+        logs = np.log(np.maximum(self._chances(np.exp(u)), _STOP))
+        cells = np.abs(np.diff(logs)).max(axis=0) / _CHANGE
+        many = np.maximum(np.ceil(cells), 1.0)
+        along = np.append(0.0, np.cumsum(many))
+        u = np.interp(np.arange(along[-1] + 1.0), along, u)
+        x = np.append(0.0, np.exp(u))
         points, weights = np.polynomial.legendre.leggauss(6)
         wide = np.diff(x)
         inner = x[:-1, None] + wide[:, None] * (1.0 + points) / 2.0
         parts = self._chances(inner) @ weights * wide / 2.0
         self._x, self._slopes = x, self._chances(x)
+        self._slopes[1] *= -1.0
         self._areas = np.zeros((2, len(x)))
-        self._areas[:, 1:] = np.cumsum(parts, axis=1)
+        self._areas[0, 1:] = np.cumsum(parts[0])
+        self._areas[1, :-1] = np.cumsum(parts[1, ::-1])[::-1]
 
     def _chances(self, age) -> np.ndarray:
         return self._life.ever * self._life.at(age)
