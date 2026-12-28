@@ -143,7 +143,9 @@ class RoundedEndsSurvival(TwoWaySurvival):
         chances = [life.at(t) for life in lives]
         placing = _placed(t, chances, soon)
         for _ in range(2):
-            found = self._across(*self._followed(self._spaced(2.0, placing))[2:])
+            found = self._across(
+                *self._followed(self._spaced(2.0, placing))[2:]
+            )
             own = found(t)
             soon = _reached(t, own)
             placing = _placed(t, [*chances, own], soon)
@@ -217,7 +219,7 @@ class RoundedEndsSurvival(TwoWaySurvival):
             ends[:-1] = self._ending(i, at[:1], edges, later)[0]
             ends[0] += self._lives[i].now
             ends[-1] = self._never[i]
-            state = _in_order(np.multiply.outer(state, ends), spares + 1)
+            state = _joined(state, ends, spares + 1)
         for m, (s, p) in enumerate(zip(self._works, self._starts), 1):
             i = self._k + m - 1
             life, never = self._lives[i], self._never[i]
@@ -354,12 +356,28 @@ def _first_of(state) -> np.ndarray:
     return state.sum(axis=tuple(range(1, state.ndim)))
 
 
-def _in_order(state, most: int) -> np.ndarray:
+def _joined(state, ends, most: int) -> np.ndarray:
     """The chances of the first ``most`` of several ends in order, given
-    those of all but one in order and that one (the last axis)."""
+    those of all but one, as many at most, and of that one on its own."""
+    if state.ndim < most:
+        return _in_order(np.multiply.outer(state, ends), most)
+    # As many as are followed already: the new one comes after them all, and
+    # is left out, or the last of them is, that it comes with or before.
+    beyond = np.append(np.cumsum(ends[:0:-1])[::-1], 0.0)
+    after = np.cumsum(state[..., ::-1], axis=-1)[..., ::-1]
+    others = np.multiply.outer(state.sum(axis=-1), ends)
+    return state * beyond + _in_order(others, most, after * ends)
+
+
+def _in_order(state, most: int, last=None) -> np.ndarray:
+    """The chances of the first ``most`` of several ends in order, given
+    those of all but one in order and that one (the last axis): ``last``,
+    where it is the last of them, if given."""
     axes, at = state.ndim, np.arange(state.shape[-1])
     out = np.zeros_like(state)
     for i in range(axes):
+        if i == axes - 1 and last is not None:
+            state = last
         # It comes after any before it, and with or before any after.
         ends = np.ix_(*[at] * axes)
         placed = np.ones((1,) * axes, dtype=bool)
