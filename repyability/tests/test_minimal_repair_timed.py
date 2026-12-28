@@ -19,6 +19,7 @@ from repyability import RepairableRBD
 from repyability.rbd import _curves
 from repyability.rbd import routes as r
 from repyability.rbd._minimal_repair import (
+    PoissonFailures,
     _on_grid,
     cumulative_hazard,
     minimal_curve,
@@ -66,7 +67,7 @@ def closed_forms(rate: float, mu: float, t: np.ndarray):
 def one_grid(life, repair, step: float, n: int):
     """Its curve on one grid, with no finer one near 0."""
     return _on_grid(
-        life,
+        PoissonFailures(life),
         0.0,
         point_knots(life),
         lambda x: -np.expm1(-cumulative_hazard(life, x)),
@@ -115,7 +116,7 @@ def test_repairs_in_no_time_on_the_grid_give_the_closed_form():
 def test_the_curve_keeps_the_interface():
     life, repair = W([100.0, 2.0]), L([2.0, 0.5])
     curve = minimal_curve(
-        life,
+        PoissonFailures(life),
         point_knots(life),
         lambda s: np.asarray(repair.sf(s), float),
         point_knots(repair),

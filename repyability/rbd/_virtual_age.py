@@ -31,7 +31,16 @@ r ** j)``.
 
 import math
 import weakref
-from typing import Any, Callable, Dict, Iterator, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 import numpy as np
 from scipy import sparse
@@ -59,6 +68,8 @@ _DRIFT = 5e-4
 _SKIPS = (1, 2, 4)
 #: The failures a unit is followed to, where it is not followed to a time.
 _OFTEN = 400.0
+#: How often it is followed further for the time to a failure to end.
+_MOST_TRIES = 6
 #: The most lines of a chain, and the most chances of one failure following
 #: another it holds.
 _MOST_LINES = 40_000
@@ -105,8 +116,6 @@ class _Chain(NamedTuple):
     line ``sure[j]``."""
 
     chances: sparse.csr_matrix
-    #: What they lack of 1, to its own digits (0 where a failure is sure).
-    stays: sparse.csr_matrix
     sure: np.ndarray
 
     def next(self, by: np.ndarray) -> np.ndarray:
@@ -130,6 +139,19 @@ class _Chain(NamedTuple):
         return out[1:]
 
 
+class _ToFailure(NamedTuple):
+    """How a unit goes to its ``n``-th failure, by each line."""
+
+    #: The mean time it has run since the first line, by the log of the time
+    #: past its ``begin``.
+    runs: Callable
+    #: Its mean failures.
+    failures: np.ndarray
+    #: The chance that the ``n``-th has come, and that it has not.
+    nth: np.ndarray
+    left: np.ndarray
+
+
 class FailureTimes:
     """When a unit repaired by Kijima I fails, in the time it runs.
 
@@ -151,7 +173,7 @@ class FailureTimes:
     ``E[N(u)] = H(q u) / q + (1 - q) / q log h(q u) + constant``
 
     but for what falls as one over the failures (``_far``), which is
-    checked on the lines' second half.
+    checked on the lines' second half; until it holds, they go further.
 
     ``begin`` is the time before which its ``life`` cannot fail and ``never``
     the chance that it never does.
@@ -167,13 +189,20 @@ class FailureTimes:
     ):
         self.life, self.q, self.begin = life, float(q), float(begin)
         self._never = float(never)
-        self.until = self._often() if until is None else float(until)
+        self._follow(self._often() if until is None else float(until))
+        #: Whether it goes on failing past the lines.
+        ever = np.array([math.exp(700.0)])
+        self._goes_on = float(self.hazard(ever)[0]) > self.q * _OFTEN
+
+    def _follow(self, until: float) -> None:
+        """Follow it to ``until``."""
+        self.until = until
         while not self.hazard(np.array([self.until]))[0] > 0.0:
             self.until *= 2.0
         self._table = self._laid()
         for step in _STEPS:
             self._lay(step)
-            first = -np.expm1(-self.hazard(self.lines))
+            first = _failure(self.hazard(self.lines))
             total, rough = _extrapolated(
                 *(c.total(first[::k]) for c, k in zip(self._chains, _SKIPS))
             )
@@ -186,63 +215,77 @@ class FailureTimes:
             )
         self._total = np.maximum.accumulate(total)
         self._logs = CubicSpline(np.arange(len(total)), np.log(self._total))
-        #: Whether it goes on failing past the lines.
-        ever = np.array([math.exp(700.0)])
-        self._goes_on = float(self.hazard(ever)[0]) > self.q * _OFTEN
-        #: By ``n``, the chance of its ``n``-th failure by each line, and its
-        #: mean failures up to it.
-        self._nth: dict = {}
+        self._nth: Dict[int, _ToFailure] = {}
+
+    def _further(self, to: float, why: str) -> None:
+        """Follow it ``to`` a time, or say ``why`` that is too far."""
+        try:
+            if not math.isfinite(to):
+                raise _too_many(why)
+            self._follow(to)
+        except NotImplementedError:
+            raise _too_many(why) from None
 
     def hazard(self, x: np.ndarray) -> np.ndarray:
         """Its life's cumulative hazard at each age ``x``."""
         return cumulative_hazard(self.life, x)
 
     def _often(self) -> float:
-        """The time by which it has failed about ``_OFTEN`` times, or by
-        which it has as often as it ever will."""
-        logs = np.linspace(-700.0, 700.0, 14_001)
+        """The time by which it has failed about ``_OFTEN`` times since its
+        repairs left it old, or a few times that while they left it nearly
+        new, or by which it has as often as it ever will."""
+        u = np.exp(np.linspace(-700.0, 700.0, 14_001))
+        renewed, often = self._counts(u)
+        most = min(_OFTEN, float(often[-1]) * (1.0 - 1e-12))
+        enough = (often >= most) | (renewed >= 4.0 * _OFTEN)
+        first = int(np.argmax(enough))
+        # (Of a life that ends for sure, no further than it is sure to.)
+        return float(u[first if np.isfinite(often[first]) else first - 1])
+
+    def _counts(self, u: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """About how often it has failed by each of many times ``u``: while
+        its repairs leave it nearly new, its lives as short as new ones, and
+        of the age they leave it."""
         with np.errstate(over="ignore"):
-            by = self.hazard(self.q * np.exp(logs)) / self.q
-        by = np.where(np.isfinite(by), by, np.inf)
-        most = min(_OFTEN, float(by[-1]) * (1.0 - 1e-12))
-        return math.exp(logs[int(np.argmax(by >= most))])
+            whole, often = self.hazard(u), self.hazard(self.q * u)
+            often = np.where(np.isfinite(often), often, np.inf)
+            gone, apart = -np.diff(np.exp(-whole)), np.diff(u)
+            aged = (whole[1:] > 0.1) & (apart > 0.0)
+            fails = max(1.0 - self._never, 1e-300)
+            thickest = np.max(gone[aged] / apart[aged], initial=0.0) / fails
+            new = np.maximum((np.exp(-often) - self._never) / fails, 0.0)
+            renewed = np.cumsum(0.5 * (new[1:] + new[:-1]) * apart)
+            renewed = thickest * np.concatenate(([0.0], renewed))
+            return renewed, often / self.q
 
     def _laid(self) -> Tuple[np.ndarray, np.ndarray]:
         """The lines' own scale (see the class) as a table over the times."""
         u = _times(self.hazard, self.begin, self.until)
-        whole, kept = self.hazard(u), self.hazard(self.q * u)
-        if not np.all(np.isfinite(whole)):
+        renewed, often = self._counts(u)
+        if not np.all(np.isfinite(often)):
             raise _too_many("its life ends for sure within the window")
-        # Where a unit repaired is still nearly new, its lives are as short
-        # as new ones, however long it has run.
-        gone, apart = -np.diff(np.exp(-whole)), np.diff(u)
-        aged = (whole[1:] > 0.1) & (apart > 0.0)
-        fails = max(1.0 - self._never, 1e-300)
-        thickest = np.max(gone[aged] / apart[aged], initial=0.0) / fails
-        new = np.maximum((np.exp(-kept) - self._never) / fails, 0.0)
-        renewed = np.cumsum(0.5 * (new[1:] + new[:-1]) * apart)
-        renewed = np.concatenate(([0.0], renewed))
-        # Its first failures are followed twice as closely as the rest.
-        often = kept / self.q
-        first = -10.0 * np.expm1(-often / 10.0)
-        return u, 2.0 * (np.log(whole) + thickest * renewed) + often + first
+        whole = np.minimum(self.hazard(u), _SURE)
+        # Its first failures are followed twice as closely as the rest, and
+        # the time as long as it may no longer fail.
+        first = -10.0 * np.expm1(-often / 10.0) + np.log(u - self.begin)
+        return u, 2.0 * (np.log(whole) + renewed) + often + first
 
     def _lay(self, step: float) -> None:
         u, scale = self._table
         n = 4 * math.ceil((scale[-1] - scale[0]) / (4.0 * step))
         if n > _MOST_LINES:
             raise _too_many("it may fail too often in the window")
-        even = np.linspace(scale[0], scale[-1], n + 1)
-        self.lines = np.interp(even, scale, u)
-        self.lines[0], self.lines[-1] = u[0], u[-1]
+        self.lines = _spread(u, scale, n)
         self._chains = [self._chain(self.lines[::skip]) for skip in _SKIPS]
 
-    def _chain(self, u: np.ndarray) -> _Chain:
+    def _chain(self, u: np.ndarray, lasting: bool = False) -> _Chain:
+        """The chain on lines ``u``; ``lasting``, the chances that the next
+        failure has not come instead, to their own digits."""
+        by_hazard = _no_failure if lasting else _failure
         q, since = self.q, self.hazard(self.q * u)
-        new, old = _both(self.hazard(u))
-        sure, columns = np.zeros(len(u), int), []
-        chances, stays = [], []
-        held = 0
+        new = by_hazard(self.hazard(u))
+        sure, columns, chances = np.zeros(len(u), int), [], []
+        held, at_once = 0, 0.0 if lasting else 1.0
         for j, now in enumerate(u):
             first = sure[j - 1] if j else 0
             to_go = self.hazard(now - (1.0 - q) * u[first : j + 1])
@@ -250,64 +293,79 @@ class FailureTimes:
             to_go[-1] = 0.0
             past = int(np.argmax(to_go < _SURE))
             sure[j] = first + past
-            by = -np.expm1(-to_go[past:])
-            before = 1.0 if sure[j] else new[j]
+            by = by_hazard(to_go[past:])
+            before = at_once if sure[j] else new[j]
             chances.append(0.5 * (by + np.concatenate(([before], by[:-1]))))
-            lasts = np.exp(-to_go[past:])
-            before = 0.0 if sure[j] else old[j]
-            stays.append(
-                0.5 * (lasts + np.concatenate(([before], lasts[:-1])))
-            )
             columns.append(np.arange(sure[j], j + 1))
             held += len(by)
             if held > _MOST_CHANCES:
                 raise _too_many("it may fail too often in the window")
         ends = np.concatenate(([0], np.cumsum([len(c) for c in columns])))
-        within = np.concatenate(columns), ends
-        failed, lasting = (
-            sparse.csr_matrix((np.concatenate(x), *within), (len(u), len(u)))
-            for x in (chances, stays)
-        )
-        return _Chain(failed, lasting, sure)
+        held_by = np.concatenate(chances), np.concatenate(columns), ends
+        return _Chain(sparse.csr_matrix(held_by, (len(u), len(u))), sure)
 
-    def _followed(self) -> Iterator[Tuple[np.ndarray, Callable]]:
-        """The chance of its ``k``-th failure by each line for ``k`` = 1, 2,
-        ..., until it is negligible, and what gives the chance that the next
-        has not come by then where that one has."""
-        first = -np.expm1(-self.hazard(self.lines))
+    def _followed(self) -> Iterator[List[np.ndarray]]:
+        """The chance of its ``k``-th failure by each line of each grid for
+        ``k`` = 1, 2, ..., until it is negligible."""
+        first = _failure(self.hazard(self.lines))
         by = [first[::skip] for skip in _SKIPS]
         while by[0][-1] > _NEGLIGIBLE:
-
-            def since(by=by) -> np.ndarray:
-                last = [
-                    chain.stays @ np.diff(b, prepend=0.0)
-                    for chain, b in zip(self._chains, by)
-                ]
-                return np.maximum(_extrapolated(*last)[0], 0.0)
-
-            yield np.clip(_extrapolated(*by)[0], 0.0, 1.0), since
+            yield by
             by = [chain.next(b) for chain, b in zip(self._chains, by)]
+
+    def _to_failure(self, n: int) -> "_ToFailure":
+        """How it goes to its ``n``-th failure (see ``cycle``), kept."""
+        if n not in self._nth:
+            chains = [self._chain(self.lines[::k], True) for k in _SKIPS]
+            failures = np.zeros(len(self.lines))
+            left = _no_failure(self.hazard(self.lines))
+            for k, by in enumerate(self._followed(), 1):
+                nth = np.clip(_extrapolated(*by)[0], 0.0, 1.0)
+                failures += nth
+                if k == n:
+                    break
+                still = [
+                    chain.chances @ np.diff(b, prepend=0.0)
+                    for chain, b in zip(chains, by)
+                ]
+                left += np.maximum(_extrapolated(*still)[0], 0.0)
+            else:
+                nth = np.zeros(len(self.lines))
+            # (Even in the log of the time, however long the tail.)
+            past = self.lines - self.begin
+            runs = CubicSpline(np.log(past), left * past).antiderivative()
+            self._nth[n] = _ToFailure(runs, failures, nth, left)
+        return self._nth[n]
 
     def _far(self, x: np.ndarray) -> np.ndarray:
         """Its failures by ``x``, but for a constant, once it fails often."""
         aged = self.q * x
-        rate = np.log(hazard_rate(self.life, aged))
-        return (self.hazard(aged) + (1.0 - self.q) * rate) / self.q
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rate = np.log(hazard_rate(self.life, aged))
+            return (self.hazard(aged) + (1.0 - self.q) * rate) / self.q
 
     def _reaches(self, x: np.ndarray) -> None:
-        """Raise unless its failures by ``x`` go on as ``_far`` has them."""
-        if not self._goes_on or not np.any(x > self.until * (1.0 + 1e-12)):
-            return
-        half = np.searchsorted(self._total, 0.5 * self._total[-1])
-        ends = self._total[[half, -1]] - self._far(self.lines[[half, -1]])
-        if not abs(ends[1] - ends[0]) <= _DRIFT * self._total[-1]:
-            raise _too_many("it may fail too often in the window")
+        """Follow it until its failures by ``x`` go on as ``_far`` has
+        them."""
+        most = float(np.max(x, initial=0.0))
+        while self._goes_on and most > self.until * (1.0 + 1e-12):
+            half = np.searchsorted(self._total, 0.5 * self._total[-1])
+            ends = self._total[[half, -1]] - self._far(self.lines[[half, -1]])
+            if (
+                abs(ends[1] - ends[0]) <= _DRIFT * self._total[-1]
+                and np.isfinite(self._far(np.array([most]))).all()
+            ):
+                return
+            self._further(
+                min(4.0 * self.until, most),
+                "it may fail too often in the window",
+            )
 
     def expected(self, x: np.ndarray) -> np.ndarray:
         """Its expected failures by the time it has run each ``x``."""
         x = np.asarray(x, dtype=float)
         self._reaches(x)
-        out = np.array(-np.expm1(-self.hazard(x)), dtype=float)
+        out = np.array(_failure(self.hazard(x)), dtype=float)
         later = x > self.lines[0]
         out[later] = np.exp(self._logs(self._place(x[later])))
         far = x > self.until
@@ -322,10 +380,9 @@ class FailureTimes:
         self._reaches(x)
         within = np.clip(x, self.lines[0], self.until)
         u, scale = self._table
-        # (The table is even in the log of the time past ``begin``.)
-        logs = np.log(u[[0, -1]] - self.begin)
-        slope = np.gradient(scale, (logs[1] - logs[0]) / (len(u) - 1))
-        slope = np.interp(within, u, slope) / (within - self.begin)
+        past = u - self.begin
+        slope = np.gradient(scale, np.log(past)) / past
+        slope = np.interp(within, u, slope)
         slope *= (len(self.lines) - 1) / (scale[-1] - scale[0])
         out = (
             self.expected(within) * slope * self._logs(self._place(within), 1)
@@ -346,9 +403,9 @@ class FailureTimes:
         ``x`` (to ``until``), of its third, and so on, until it is
         negligible."""
         reads = self._reading(x)
-        for k, (by, _) in enumerate(self._followed()):
+        for k, by in enumerate(self._followed()):
             if k:
-                yield np.clip(reads @ by, 0.0, 1.0)
+                yield np.clip(reads @ _extrapolated(*by)[0], 0.0, 1.0)
 
     def cycle(
         self, n: Optional[int], age: float
@@ -358,32 +415,33 @@ class FailureTimes:
         chances that the failure is first and that the age is."""
         if n is None:
             return age, float(self.expected(np.array([age]))[0]), 0.0, 1.0
-        if n not in self._nth:
-            total = np.zeros(len(self.lines))
-            left = np.exp(-self.hazard(self.lines))
-            for k, (by, since) in enumerate(self._followed(), 1):
-                total += by
-                if k == n:
-                    break
-                left += since()
-            else:
-                by = np.zeros(len(self.lines))
-            spent = CubicSpline(self.lines, left).antiderivative()
-            self._nth[n] = by, total, left, spent
-        by, total, left, spent = self._nth[n]
+        if self._never > 0.0 and not math.isfinite(age):
+            raise Unsettled(f"it may never reach its failure {n}")
+        to, tries = self._to_failure(n), 0
+        if not math.isfinite(age):
+            while to.left[-1] * self.until > _TAIL * self._run(to, self.until):
+                tries += 1
+                self._further(
+                    4.0 * self.until if tries <= _MOST_TRIES else math.inf,
+                    f"it may take long to fail {n} times",
+                )
+                to = self._to_failure(n)
+            return self._run(to, self.until), float(n), 1.0, 0.0
         if age > self.until:
-            rest = left[-1] * self.until
-            if not rest <= _TAIL * float(spent(self.until)):
-                raise _too_many(f"it may take long to fail {n} times")
-            return self.lines[0] + float(spent(self.until)), float(n), 1.0, 0.0
+            self._further(age, f"it may take long to fail {n} times")
+            to = self._to_failure(n)
+        if age <= self.lines[0]:
+            # It has not failed, but for next to nothing.
+            return age, 0.0, 0.0, 1.0
         reads = self._reading(np.array([age]))
-        early = age <= self.lines[0]
-        return (
-            age if early else self.lines[0] + float(spent(age)),
-            float((reads @ total)[0]),
-            float((reads @ by)[0]),
-            1.0 if early else float((reads @ left)[0]),
+        failures, nth, left = (
+            float((reads @ by)[0]) for by in (to.failures, to.nth, to.left)
         )
+        return self._run(to, age), failures, nth, left
+
+    def _run(self, to: _ToFailure, x: float) -> float:
+        """The mean time it has run by ``x``, a line or later."""
+        return self.lines[0] + float(to.runs(math.log(x - self.begin)))
 
     def _reading(self, x: np.ndarray) -> sparse.csr_matrix:
         """What reads chances on the lines at each ``x``, by the cubic
@@ -400,14 +458,20 @@ class FailureTimes:
         return into * (len(self.lines) - 1) / (scale[-1] - scale[0])
 
 
-def _both(hazard: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """The chances that a cumulative hazard makes, of a failure and of none."""
-    return -np.expm1(-hazard), np.exp(-hazard)
+def _failure(hazard: np.ndarray) -> np.ndarray:
+    """The chance of a failure within a cumulative hazard."""
+    return -np.expm1(-hazard)
+
+
+def _no_failure(hazard: np.ndarray) -> np.ndarray:
+    """The chance of none."""
+    return np.exp(-hazard)
 
 
 def _times(hazard: Callable, begin: float, until: float) -> np.ndarray:
-    """Times to ``until``, evenly spaced in the log of what they are past
-    ``begin``, from where a cumulative hazard is next to nothing."""
+    """Times to ``until``, close in the log of what they are past ``begin``,
+    from where a cumulative hazard is next to nothing, and of what they are
+    before ``until``, where that may be a life's end."""
     # (No nearer to the time it can first fail than its digits tell.)
     low = math.log(1e-12 * begin) if begin > 0.0 else -740.0
     high = last = math.log(until - begin)
@@ -416,7 +480,20 @@ def _times(hazard: Callable, begin: float, until: float) -> np.ndarray:
         middle = 0.5 * (low + high)
         least = hazard(np.array([begin + math.exp(middle)]))[0]
         low, high = (middle, high) if least < start else (low, middle)
-    return begin + np.exp(np.linspace(high, last, 200_001))
+    rises = begin + np.exp(np.linspace(high, last, 200_001))
+    ends = until - (until - begin) * np.exp(np.linspace(-_SURE, -1.0, 20_001))
+    u = np.unique(np.concatenate((rises, ends)))
+    return u[np.concatenate(([True], np.diff(np.log(u - begin)) > 0.0))]
+
+
+def _spread(u: np.ndarray, scale: np.ndarray, n: int) -> np.ndarray:
+    """``n + 1`` lines from the first of the times ``u`` to the last, evenly
+    on a ``scale`` of them."""
+    lines = np.interp(np.linspace(scale[0], scale[-1], n + 1), scale, u)
+    lines[0], lines[-1] = u[0], u[-1]
+    if not np.all(np.diff(lines) > 0.0):
+        raise _too_many("its failures crowd up to its life's end")
+    return lines
 
 
 class AgesAtFailure:
@@ -486,9 +563,7 @@ class AgesAtFailure:
             n = math.ceil((scale[-1] - scale[0]) / step)
             if n > _MOST_AGES:
                 raise _too_many("its repairs undo next to none of its wear")
-            lines = np.interp(
-                np.linspace(scale[0], scale[-1], n + 1), scale, u
-            )
+            lines = _spread(u, scale, n)
             new = np.exp(-self.hazard(lines))
             left = chances(*self._step(u, whole, scale, lines), new)
             spent = CubicSpline(lines, left, axis=1).antiderivative()
@@ -509,7 +584,7 @@ class AgesAtFailure:
                 "its hazard falls so that it may never fail again, or its "
                 "age at a failure has no finite mean"
             )
-        return self.begin + math.exp(high)
+        return self.begin + math.exp(low)
 
     def _step(self, u, whole, scale, lines) -> Tuple[np.ndarray, np.ndarray]:
         """What takes a failure's chances on ``lines`` to the next one's: a
