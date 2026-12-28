@@ -428,12 +428,14 @@ def _rate_blocker(rbd, node) -> Optional[str]:
     (they are counted on a grid too coarse to be differentiated to 0.1%, or
     come at set times), in words after its name; None where they have one.
     A nested RBD's is its first component's."""
-    from repyability.rbd import _demands, _duty
+    from repyability.rbd import _clock_renewal, _demands, _duty
 
     component = rbd.components[node]
     if hasattr(component, "components"):  # a nested RBD
         blockers = _rate_blockers(component)
         return next(iter(blockers.values()), None)
+    if _clock_renewal.on_its_clock(rbd, node):
+        return None
     if _duty.planned_life(rbd, node) is not None:
         return _rate_blocker(_duty.time_changed_unit(rbd, node), node)
     schedule = rbd._preventive.get(node)

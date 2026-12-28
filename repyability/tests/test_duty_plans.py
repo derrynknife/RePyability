@@ -287,7 +287,9 @@ def test_a_task_on_a_rule_is_replaced_at_its_dates():
     np.testing.assert_allclose(rbd._preventive["a"].times, days)
 
 
-def test_events_by_period_on_a_plan_that_changes():
+@pytest.mark.parametrize("age", [None, 40.0])
+def test_events_by_period_on_a_plan_that_changes(age):
+    # Repairs that take time: worked out from new, simulated from an age.
     frame = UsageForecast.calendar("2027-01-01", "2027-04-01")
     shifts = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00")).forecast(
         "2027-01-01", "2027-04-01"
@@ -301,14 +303,27 @@ def test_events_by_period_on_a_plan_that_changes():
     months = events_by_period(
         rbd,
         CalendarContext(frame, {"a": shifts}),
+        state=None if age is None else {"a": NodeState(age=age)},
         cost=True,
         discount=0.07,
         mc_samples=300,
         seed=2,
     )
-    assert "simulations' histories" in months.notes[0]
     failures = months.events.node_failures["a"]
-    np.testing.assert_allclose(months.cost.simulated_mean, failures * 100.0)
+    if age is None:
+        assert "mean cost is exact" in months.notes[0]
+        np.testing.assert_allclose(months.cost.mean, failures * 100.0)
+        # (A month's failures vary by less than a Poisson count would.)
+        np.testing.assert_allclose(
+            months.cost.simulated_mean,
+            failures * 100.0,
+            atol=5 * 100.0 * math.sqrt(failures.max() / 300),
+        )
+    else:
+        assert "simulations' histories" in months.notes[0]
+        np.testing.assert_allclose(
+            months.cost.simulated_mean, failures * 100.0
+        )
     assert np.all(months.expected_npv < months.cost.mean)
 
 
@@ -396,7 +411,10 @@ def test_what_a_plan_that_changes_refuses(more, words):
     "more, words",
     [
         (
-            {"repairability": surv.Exponential.from_params([0.1])},
+            {
+                "repairability": surv.Exponential.from_params([0.1]),
+                "preventive": {"interval": 300.0, "basis": "operating"},
+            },
             "its repairs take time",
         ),
         (

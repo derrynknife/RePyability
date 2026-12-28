@@ -319,9 +319,8 @@ demand plan:
   exponential at rate `p` counted in demands, put on the diagram's clock
   by the expected demands `Λ(t)`, as a [duty plan that changes over
   time](#operating-part-of-the-time) is: new at 0 it survives to `t` with
-  `exp(-p Λ(t))`. Its values over a window are worked out where its
-  repairs take no time, and simulated otherwise. A plan of one rate is
-  that `"demand_rate"`.
+  `exp(-p Λ(t))`. Its values over a window from new are worked out. A
+  plan of one rate is that `"demand_rate"`.
 
 ```python
 generator = {
@@ -458,21 +457,33 @@ pump = {"reliability": model,
         "repairability": surv.Exponential.from_params([1 / 24]),
         "covariates": duty}
 rbd = RepairableRBD([("s", "p"), ("p", "t")], {"p": pump})
-run = rbd.availability(8760.0, mc_samples=1000, seed=1)
-run.mean_availability                        # -> 0.9837
-run.system_failures / run.n_simulations     # -> 5.92   failures in the year
-# At 60% all year: 0.9924 and 2.71 failures.
+rbd.mission_availability(8760.0)             # -> 0.9838
+rbd.expected_failures(8760.0)                # -> 5.94   in the year
+# At 60% all year: 0.9926 and 2.71 failures.
 ```
 
 **Which methods take it.** A unit's life depends on when it starts, so
-the block is no renewal process, and only the simulations take it:
-`availability`, `cost` and `simulate_timelines` (in Python; the compiled
-engine leaves it to the event loop), with maintenance, tests, repair
-crews and Kijima repair as for any block, and a start from a state
-(a proportional or additive hazards unit at an age draws what is left of
-its life at the covariates in force from 0). The exact and numerical
-methods (`mean_availability`, `point_availability`, the first failure,
-the frequencies, the allocations, ...) refuse it, saying so, as
+the block is no renewal process, and has no reliability, mean life or long
+run of its own. Its values over a window from new are worked out
+(`point_availability`, `mission_availability`, `expected_events`,
+`expected_cost`, `failure_frequency`, the capacity over time, ...). What a
+unit put in at `s` does depends on `s`, and on nothing that happened before,
+so the expected failures `N` and the units put in later `V` follow from the
+chance `F(s, t)` that a unit put in at `s` has failed by `t`, `N(t) =
+F(0, t) + ∫ F(s, t) dV(s)`, solved forward on the clock
+([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean#a-load-that-changes);
+the solution is numerical). That takes a block repaired as new, in any time
+or none, with no task, tests, maintenance group or shutdown. A window with
+several thousand changes that never repeat (a load recorded by the hour for a
+year) is refused, as following it takes too long.
+
+The simulations take the rest: `availability`, `cost` and
+`simulate_timelines` (in Python; the compiled engine leaves it to the event
+loop), with maintenance, tests, repair crews and Kijima repair as for any
+block, and a start from a state (a proportional or additive hazards unit at
+an age draws what is left of its life at the covariates in force from 0).
+The long-run methods (`mean_availability`, `system_failure_frequency`, the
+allocations, ...) and the exact first failure refuse it, saying so, as
 `analysis_routes()` reports. Not taken with a schedule: a `"duty"` (give
 the covariates the block runs at on the calendar instead), a standby or
 common-cause group, replacement on condition by a threshold, and a

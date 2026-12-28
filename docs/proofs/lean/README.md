@@ -3,7 +3,7 @@
 [Lean](https://lean-lang.org) checks every step of the proofs in this folder. What is left to a reader is whether a
 theorem says what it should: its statement and the definitions in it.
 
-There are three things here:
+There are four things here:
 
 1. **A proof of the method.** The reliability that RePyability works out for a diagram is always what adding up every
    combination of working and failed parts gives.
@@ -13,6 +13,8 @@ There are three things here:
    Both are for independent parts at one moment: series, parallel, votes, any mesh of these, and parts drawn in more than one place.
 3. **A proof about spares over time.** Several units run and alike spares wait, cold or warm. Its reliability can be worked out one
    running place at a time. See [Spares that wait](#spares-that-wait).
+4. **A proof about a load that changes with the clock.** Units run one after another, and how long each lasts depends on when it goes
+   in. The failures and the repairs over time follow from three equations. See [A load that changes](#a-load-that-changes).
 
 ## What a diagram means
 
@@ -121,6 +123,34 @@ that never fail (a life past any time that is asked about).
 
 The integral itself is worked out numerically, and that is not proven: the package's tests compare it with exact chains, with closed
 forms and with a million draws.
+
+## A load that changes
+
+One unit runs at a time. When it fails it is repaired, and then a new one goes in. The load changes with the clock (a season, a shift, a
+date from which the plant runs harder), so how long a unit lasts depends on when it goes in.
+`RepyabilityProofs/ClockLives.lean` says this first, and then proves what follows.
+
+The plain equations for renewals do not hold here, as they need every unit to last as long as any other. But a unit put in at `s` does
+not care how the units before it did: what happens from `s` on depends on `s` alone. So the units need not be followed one by one:
+
+| In one sentence | Theorem |
+| --- | --- |
+| Whatever is known of the units before, when the next goes in depends on when this one did, and on nothing else. | `next_depends_on_last` |
+| The expected failures by `t` are the chance that the first unit has failed, plus, for each unit put in later, at `s`, the chance that one put in at `s` has failed: `N(t) = F(0, t) + ∫ F(s, t) dV(s)`. | `expected_failures` |
+| The chance of being in repair at `t` is, for each failure by then, at `v`, the chance that a repair takes longer than `t - v`: `D(t) = ∫ P(R > t - v) dN(v)`. | `expected_in_repair` |
+| Each failure is still being repaired, or the next unit is in: `N(t) = V(t) + D(t)`. | `failures_are_repairs` |
+
+All they ask is that the units' lives and repairs are independent, that one put in at the same time has the same chances, and that no
+repair takes less than no time. Lives and repairs are any probability distributions, and the load may change in any way.
+
+| Python (`repyability/rbd/_clock_renewal.py`) | Lean |
+| --- | --- |
+| `ClockLife.failed(s, t)`: `F` | `failedBy` |
+| `ClockCurve.events`: the expected failures, `N` | `failuresBy`, on average (`expectedFailures`, `expectedFailures_Iic`) |
+| `ClockCurve.down_at`: the chance of being in repair, `D` | `inRepair`, on average |
+
+The equations are solved numerically, a step of the clock at a time, and that is not proven: the package's tests compare the answers
+with exact chains and with closed forms.
 
 ## How to check it
 

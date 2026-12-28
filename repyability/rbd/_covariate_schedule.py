@@ -30,9 +30,10 @@ How a unit's life is drawn depends on the kind of regression:
 A unit's life is drawn by inverting its cumulative hazard along the steps
 from the time it is put into service: from one uniform ``u``, the time at
 which the cumulative hazard reaches ``-log(1 - u)``, found within its
-step to the last bits. Only the simulations take such a block (its life
-depends on when it starts, so it is no renewal process); the exact and
-numerical methods refuse it, saying so.
+step to the last bits. Such a block is no renewal process, as its life
+depends on when it starts: its values over time are worked out by
+``_clock_renewal``, on ``ClockLife``'s methods, and what it leaves the exact
+and numerical methods refuse, naming the simulation.
 """
 
 import math
@@ -50,6 +51,17 @@ PATH_RTOL = 1e-10
 #: The ages a search for lives along a path first asks for, and how far past
 #: a typical life it looks before a unit is one that never fails.
 _AGES, _NEVER = 1024, 2.0**200
+#: A path is followed in stretches (``PathLife._stretches``) of at most this
+#: share of the time asked for, and at most so many of them, over each of
+#: which its pace is a quartic to this relative accuracy.
+_PARTS, _MOST_PARTS, _SMOOTH = 64, 6000, 1e-5
+#: Where in a stretch that is looked at (Chebyshev's points, so not at its
+#: ends, where the path may jump), and what the quartic through every other
+#: one of them is at those between.
+_INSIDE = 0.5 - 0.5 * np.cos(np.pi * (np.arange(9) + 0.5) / 9)
+_QUARTIC = np.vander(_INSIDE[1::2], 5) @ np.linalg.inv(
+    np.vander(_INSIDE[::2], 5)
+)
 
 #: The components' spec keys a covariate schedule cannot go with, and why.
 _REFUSED_KEYS = {
@@ -80,28 +92,17 @@ def scheduled(component) -> Optional["ClockLife"]:
     return life if isinstance(life, ClockLife) else None
 
 
-def on_clock(rbd) -> bool:
-    """Whether a component of ``rbd`` has a life on the diagram's clock
-    (a ``ClockLife``) that only the simulations take: all but a duty
-    plan's that only time-changes its unit (``_duty.time_change_blocker``),
-    whose values over time are its operating time's."""
-    from ._duty import time_change_blocker
-
-    return any(
-        scheduled(component) is not None
-        and time_change_blocker(rbd, node) is not None
-        for node, component in rbd.components.items()
-    )
-
-
 class ClockLife:
     """A unit's life on the diagram's clock: what is left of it depends
     on when the unit is put into service (``life_left``), so it is no
-    renewal process, and only the simulations (the Python engine) take
-    it. A covariate schedule's (``ScheduledLife``) and a duty plan's that
-    changes over time (``_duty.PlannedLife``) are such lives."""
+    renewal process, and has no reliability of its own. A covariate
+    schedule's (``ScheduledLife``) or path's (``PathLife``) and a duty
+    plan's that changes over time (``_duty.PlannedLife``) are such lives.
+    The simulations draw them, and ``_clock_renewal`` works out their
+    values over time."""
 
-    #: Only simulations take it (as a simulated ``StandbyModel``).
+    #: What takes a life by its reliability refuses it, as it refuses one
+    #: that only simulations take (a simulated ``StandbyModel``).
     is_simulated = True
     #: Whether an age has no one meaning on it (the unit's clock changes
     #: speed), so that a virtual age and a start at an age are refused.
@@ -129,23 +130,61 @@ class ClockLife:
         from ``t0``: ``x`` itself (but on a duty plan that changes)."""
         return x
 
+    # -- What its values over time are worked out from (_clock_renewal) -----
+
+    @property
+    def cycle(self) -> Optional[float]:
+        """The period after which what it runs under repeats, if it does."""
+        return None
+
+    def failed(self, since: np.ndarray, to: np.ndarray) -> np.ndarray:
+        """The chance that a unit new at each time ``since`` (a row each)
+        has failed by each time ``to`` (0 for one after it)."""
+        raise NotImplementedError  # pragma: no cover - each has its own
+
+    def changes(self, stop: float) -> np.ndarray:
+        """The times in ``(0, stop)`` at which its hazard may jump, in
+        order."""
+        raise NotImplementedError  # pragma: no cover - each has its own
+
+    def bends(self, stop: float) -> np.ndarray:
+        """The times that part ``(0, stop)`` into stretches over which what
+        it runs under changes little, if it does between ``changes``."""
+        return np.empty(0)
+
+    def laws(self, at: np.ndarray):
+        """The lives a new unit would have were it to run all along as it
+        does at each time ``at``: the lives (each with its ``qf``), which of
+        them is each time's, and the units of its age that pass in one of
+        the clock's then."""
+        raise NotImplementedError  # pragma: no cover - each has its own
+
+    def unfollowed(self, stop: Optional[float] = None) -> Optional[str]:
+        """Why its values up to ``stop`` (a typical life, if not given) are
+        not worked out from these, in words; None where they are."""
+        return None
+
     def _no_reliability(self, what: str = "reliability") -> Exception:
         """The refusal of the exact and numerical methods (see
         ``is_simulated``), one message whatever ``what`` they need."""
         return NotImplementedError(
             f"Component {self.node!r} {self.lead} on the diagram's clock, "
             "so it has no reliability or mean life of its own: each "
-            "unit's life depends on when it is put into service. Only the "
-            "simulations take it: availability, cost and "
-            "simulate_timelines (the Python engine)."
+            "unit's life depends on when it is put into service. Its values "
+            "over time are worked out from new, for a unit repaired as new "
+            "with no task, test or shutdown (point_availability(), "
+            "mission_availability(), expected_events(), expected_cost()); "
+            "simulate anything else: availability(), cost() or "
+            "simulate_timelines() (the Python engine)."
         )
 
 
 class ScheduledLife(ClockLife):
     """A unit's life under a covariate schedule on the diagram's clock
-    (see the module's notes). It is a life only simulations take: its
-    ``sf``, ``ff``, ``mean`` and ``random`` refuse (a unit's life depends
-    on when it is put into service), and ``life_left`` draws one.
+    (see the module's notes). Its ``sf``, ``ff``, ``mean`` and ``random``
+    refuse, as a unit's life depends on when it is put into service:
+    ``life_left`` draws one, and ``failed`` gives the chance that one has
+    ended.
 
     Parameters
     ----------
@@ -260,6 +299,11 @@ class ScheduledLife(ClockLife):
                 f"{lead}: the model has no proper life at some of them "
                 "(its median or cumulative hazard there is not finite)."
             )
+        #: Its steps as far as they have been written out (``_steps_to``).
+        self._written: Optional[tuple] = None
+        #: For ``TIME_SCALING``, how many times as fast as at the first
+        #: row's covariates its clock runs at each row's.
+        self._speeds = self._scales[0] / np.array(self._scales)
 
     # -- What it refuses ---------------------------------------------------
 
@@ -277,6 +321,90 @@ class ScheduledLife(ClockLife):
 
     def random(self, size):
         raise self._no_reliability("draws without a start time")
+
+    # -- Its life from any time (see ``_clock_renewal``) --------------------
+
+    def _steps_to(self, stop: float):
+        """When each step in force between 0 and ``stop`` starts (the first
+        at 0) and which row of covariates it has."""
+        if self._written is None or self._written[0] < stop:
+            # (Written out twice as far, so that it is seldom again.)
+            far = 2.0 * stop if stop > 0.0 else 1.0
+            starts, _, _ = self.schedule.segments(far)
+            which = np.arange(starts.size) % len(self._rows)
+            last = int(np.searchsorted(starts, 0.0, side="right")) - 1
+            starts = np.append(0.0, starts[last + 1 :])
+            self._written = far, starts, which[last:]
+        _, starts, which = self._written
+        some = max(int(np.searchsorted(starts, stop, side="left")), 1)
+        return starts[:some], which[:some]
+
+    def changes(self, stop: float) -> np.ndarray:
+        """The times in ``(0, stop)`` at which its covariates change."""
+        return self._steps_to(stop)[0][1:]
+
+    def laws(self, at: np.ndarray):
+        """The lives it would have at the covariates in force at each time
+        ``at`` all along (see ``ClockLife.laws``)."""
+        starts, which = self._steps_to(float(np.max(at)) * (1.0 + 1e-9))
+        now = which[np.searchsorted(starts, at, side="right") - 1]
+        rows, now = np.unique(now, return_inverse=True)
+        laws = [_AtRow(self.model, self._rows[k]) for k in rows]
+        return laws, now, np.ones(now.size)
+
+    @property
+    def cycle(self) -> Optional[float]:
+        return self._period
+
+    def unfollowed(self, stop: Optional[float] = None) -> Optional[str]:
+        return _not_followed(self, self._rows)
+
+    def failed(self, since: np.ndarray, to: np.ndarray) -> np.ndarray:
+        return -np.expm1(-self.taken(since, to))
+
+    def taken(self, since: np.ndarray, to: np.ndarray) -> np.ndarray:
+        """The cumulative hazard that a unit new at each time ``since`` (a
+        row each) has taken on by each time ``to``, in order (0 for one
+        before it)."""
+        starts, which = self._steps_to(float(to[-1]))
+        # (From the step that the first of them is put in in.)
+        met = np.searchsorted(starts, np.min(since), side="right") - 1
+        starts, which = starts[met:], which[met:]
+        now = np.maximum(np.searchsorted(starts, to, side="right") - 1, 0)
+        if self.clock:
+            # Its clock runs at each step's own speed.
+            speeds = self._speeds[which]
+            run = np.append(0.0, np.cumsum(speeds[:-1] * np.diff(starts)))
+            by, begun = (
+                run[k] + speeds[k] * (t - starts[k])
+                for k, t in (
+                    (now, to),
+                    (np.searchsorted(starts, since, side="right") - 1, since),
+                )
+            )
+            ages = np.maximum(by - begun[:, None], 0.0)
+            first = np.zeros(to.size, dtype=int)
+            return self._hazard(ages, first) - self._hazard(0.0 * ages, first)
+        # Each step's hazard over the ages that it is met at: at its start,
+        # at its end and at each time in it.
+        n = starts.size
+        ages = np.concatenate([starts, starts[1:], to]) - since[:, None]
+        ages = np.maximum(ages, 0.0)
+        hazard = self._hazard(
+            ages, np.concatenate([which, which[:-1], which[now]])
+        )
+        start, end = hazard[:, :n], hazard[:, n : 2 * n - 1]
+        before = np.zeros_like(start)
+        np.cumsum(end - start[:, :-1], axis=1, out=before[:, 1:])
+        return (before - start)[:, now] + hazard[:, 2 * n - 1 :]
+
+    def _hazard(self, ages: np.ndarray, rows: np.ndarray) -> np.ndarray:
+        """The model's cumulative hazard at each of ``ages``, at the row of
+        covariates that ``rows`` gives for its column."""
+        Z = np.tile(np.concatenate(self._rows)[rows], (ages.shape[0], 1))
+        with np.errstate(all="ignore"):
+            out = self.model.Hf(ages.ravel(), Z)
+        return np.asarray(out, dtype=float).reshape(ages.shape)
 
     # -- Its draws ---------------------------------------------------------
 
@@ -370,6 +498,46 @@ class ScheduledLife(ClockLife):
         )
 
 
+class _AtRow:
+    """The life of a regression ``model`` at one row of covariates, as its
+    quantile function: of the units that work at age 0 (a normal life, say,
+    may end before it)."""
+
+    def __init__(self, model, row: np.ndarray):
+        self.model = model
+        self.row = np.reshape(row, (1, -1))
+        self.before = float(np.ravel(model.ff(np.zeros(1), self.row))[0])
+
+    def qf(self, p) -> np.ndarray:
+        p = self.before + (1.0 - self.before) * np.ravel(p)
+        return np.ravel(self.model.qf(p, self.row))
+
+
+def _not_followed(life, rows) -> Optional[str]:
+    """Why the life of a unit put in at any time is not worked out from its
+    regression model's functions at each of ``rows`` of covariates (see
+    ``ClockLife.unfollowed``), in words; None where it is."""
+    model, p = life.model, np.array([1e-9, 1e-3, 0.1, 0.5, 0.9, 0.999])
+    quantiles = np.array([_AtRow(model, row).qf(p) for row in rows])
+    if life.clock:
+        # Its clock is to run at one speed at each row's covariates.
+        shape = quantiles / quantiles[:, 3:4]
+        if not np.allclose(shape, shape[0], rtol=1e-9, atol=0.0):
+            return (
+                "its covariates move its life other than by a scale (they "
+                "speed up some ages more than others)"
+            )
+        return None
+    ages = np.append(quantiles.ravel() * 1e-3, quantiles.ravel())
+    ages = np.unique(ages[(ages > 0.0) & np.isfinite(ages)])
+    for row in rows:
+        with np.errstate(all="ignore"):
+            hazard = np.ravel(model.hf(ages, np.reshape(row, (1, -1))))
+        if not np.all(hazard >= 0.0):  # (or no number)
+            return "its hazard falls below 0 at some ages under its covariates"
+    return None
+
+
 class SinceService:
     """A covariate that rises with the time since the last service:
     ``fresh + rate * (t - s)``, ``s`` the last service at or before ``t``
@@ -449,8 +617,8 @@ class PathLife(ClockLife):
     (``Hf_tvc``, by its own quadrature, or the cumulative exposure for
     accelerated failure time or life), its panels ending where the path
     jumps or kinks (``on_ages``); its life is where that reaches
-    ``-log(1 - u)``. As a ``ScheduledLife``, only the simulations take
-    it."""
+    ``-log(1 - u)``. As a ``ScheduledLife``, it has no reliability of its
+    own."""
 
     lead = "runs on a covariate path"
 
@@ -512,6 +680,10 @@ class PathLife(ClockLife):
             at = np.unique(at)
             sides = [path(at), path(np.nextafter(at, math.inf))]
             self._points = at, np.stack(sides, axis=1).reshape(-1, path.p)
+        #: Its median life at the covariates at 0 (see ``_pace``), and its
+        #: stretches as far as they have been worked out (``_stretches``).
+        self._median = float(_AtRow(model, self._rows([0.0])).qf(0.5)[0])
+        self._parted: Optional[np.ndarray] = None
 
     def sf(self, x):
         raise self._no_reliability()
@@ -532,6 +704,128 @@ class PathLife(ClockLife):
         """The covariates at the times ``t`` of the diagram's clock, a
         row each."""
         return np.asarray(self.schedule(t), dtype=float)
+
+    # -- Its life from any time (see ``_clock_renewal``) --------------------
+
+    def changes(self, stop: float) -> np.ndarray:
+        """The times in ``(0, stop)`` at which it says its path jumps or
+        kinks."""
+        path, period = self.schedule, self.schedule.period
+        if period is None:
+            found = np.asarray(path.breakpoints(math.inf), dtype=float)
+        else:
+            each = np.append(0.0, path.breakpoints(period))
+            each = np.unique(np.mod(each, period))
+            shifts = np.arange(math.ceil(stop / period)) * period
+            found = (shifts[:, None] + each).ravel()
+        found = np.unique(found)
+        return found[(found > 0.0) & (found < stop)]
+
+    def _pace(self, t: np.ndarray) -> np.ndarray:
+        """What its covariates at each time ``t`` make of its life: how fast
+        its clock runs (as many times as at 0), or its hazard at one age."""
+        t = np.ravel(t)
+        rows = self._rows(t)
+        if self.clock:
+            half = np.full(t.size, 0.5)
+            return self._median / np.ravel(self.model.qf(half, rows))
+        ages = np.full(t.size, self._median)
+        return np.ravel(self.model.hf(ages, rows))
+
+    def bends(self, stop: float) -> np.ndarray:
+        """The ends of the stretches (``_stretches``) up to ``stop``."""
+        ends = self._stretches(stop)
+        return ends[(ends > 0.0) & (ends < stop)]
+
+    def _stretches(self, stop: float) -> np.ndarray:
+        """Times from 0 to ``stop`` or past it, such that between each and
+        the next its pace is a quartic to ``_SMOOTH``: its ``changes``, and
+        what is between them halved until it is."""
+        if self._parted is not None and self._parted[-1] >= stop:
+            return self._parted
+        cuts = np.concatenate([[0.0], self.changes(stop), [stop]])
+        many = np.ceil(np.diff(cuts) / (stop / _PARTS)).astype(int)
+        at = np.repeat(cuts[:-1], many)
+        nth = np.arange(at.size) - np.repeat(np.cumsum(many) - many, many)
+        width = np.repeat(np.diff(cuts) / many, many)
+        at = at + nth * width
+        kept = [cuts]
+        while at.size:
+            kept.append(at)
+            if sum(each.size for each in kept) > _MOST_PARTS:
+                break  # (``unfollowed`` says so)
+            points = at[:, None] + width[:, None] * _INSIDE
+            pace = self._pace(points).reshape(points.shape)
+            off = np.abs(pace[:, 1::2] - pace[:, ::2] @ _QUARTIC.T)
+            rough = np.max(off, axis=1) > _SMOOTH * np.max(pace, axis=1)
+            rough &= width > 1e-9 * stop
+            width = np.repeat(width[rough] / 2, 2)
+            at = np.repeat(at[rough], 2) + width * np.tile([0, 1], rough.sum())
+        self._parted = np.unique(np.concatenate(kept))
+        return self._parted
+
+    def laws(self, at: np.ndarray):
+        """See ``ClockLife.laws``."""
+        rows, now = np.unique(self._rows(at), axis=0, return_inverse=True)
+        laws = [_AtRow(self.model, row) for row in rows]
+        return laws, np.ravel(now), np.ones(at.size)
+
+    @property
+    def cycle(self) -> Optional[float]:
+        return self.schedule.period
+
+    def unfollowed(self, stop: Optional[float] = None) -> Optional[str]:
+        ends = self._stretches(self._median if stop is None else stop)
+        if ends.size > _MOST_PARTS:
+            return "its covariates change too often to be followed"
+        some = np.linspace(0, ends.size - 2, min(ends.size - 1, 16))
+        return _not_followed(self, self._rows(ends[some.astype(int)] + 0.0))
+
+    def failed(self, since: np.ndarray, to: np.ndarray) -> np.ndarray:
+        """See ``ClockLife.failed``: its hazard summed over each of its
+        stretches and between the times ``to``, or its clock's pace."""
+        ends = self._stretches(float(np.max(to)))
+        if self.clock:
+            # Its age, at the pace of its clock at 0.
+            each = _gauss_over(self._pace, ends[:-1], ends[1:])
+            run = np.append(0.0, np.cumsum(each))
+            by, begun = (
+                run[k] + _gauss_over(self._pace, ends[k], t)
+                for k, t in (
+                    (np.searchsorted(ends, t, side="right") - 1, t)
+                    for t in (to, since)
+                )
+            )
+            ages = np.append(0.0, np.maximum(by - begun[:, None], 0.0))
+            with np.errstate(all="ignore"):
+                hazard = self.model.Hf(ages, self._rows(np.zeros(1)))
+            taken = np.reshape(hazard[1:] - hazard[0], (since.size, -1))
+            return -np.expm1(-taken)
+        inside = ends[(ends > np.min(since)) & (ends < np.max(to))]
+        at = np.unique(np.concatenate([inside, to]))
+        # What is taken on between each of these and the one before it. The
+        # hazard of a young unit may go as any power of its age, so what is
+        # summed is by the fifth root of its age.
+        low = np.append(np.min(since), at[:-1]) - since[:, None]
+        high = np.maximum(at - since[:, None], 0.0)
+        low = np.minimum(np.maximum(low, 0.0), high)
+        taken = np.zeros(low.shape)
+        young = low < 2.0 * (high - low)
+        for some, points in ((young, 16), (~young & (high > low), 5)):
+            row, col = np.nonzero(some)
+            start, end = since[row, None], at[col, None]
+
+            def hazard(z: np.ndarray, start=start, end=end) -> np.ndarray:
+                ages = z**5
+                rows = self._rows(np.minimum(start + ages, end).ravel())
+                found = np.ravel(self.model.hf(ages.ravel(), rows))
+                return found.reshape(z.shape) * 5.0 * z**4
+
+            if row.size:
+                a, b = low[row, col] ** 0.2, high[row, col] ** 0.2
+                taken[row, col] = _gauss_over(hazard, a, b, points)
+        total = np.cumsum(taken, axis=1)
+        return -np.expm1(-total[:, np.searchsorted(at, to)])
 
     def on_ages(self, t0: float, age: float):
         """The path a unit put into service at ``t0`` at ``age`` sees on
@@ -633,6 +927,14 @@ class PathLife(ClockLife):
 
     def __repr__(self) -> str:
         return f"PathLife({type(self.model).__name__}, path={self.schedule!r})"
+
+
+def _gauss_over(f, a, b, points: int = 5) -> np.ndarray:
+    """The integral of ``f`` from each of ``a`` to that of ``b``, by the
+    Gauss rule of so many ``points``."""
+    y, w = np.polynomial.legendre.leggauss(points)
+    x = a[:, None] + (b - a)[:, None] * 0.5 * (y + 1.0)
+    return 0.5 * (b - a) * (np.reshape(f(x), x.shape) @ w)
 
 
 def _between(H, h, targets, lo, hi, at_lo, at_hi) -> np.ndarray:

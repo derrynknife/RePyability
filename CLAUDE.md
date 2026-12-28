@@ -187,8 +187,8 @@ and tested against).
   covariate schedule's `ScheduledLife`, and a duty plan that changes
   over time, `_duty.PlannedLife`): what is left of a unit's life depends
   on when it is put into service (`life_left(t0, age, u)`, the loop's
-  `_ScheduledComponent`), so the exact methods refuse it (but a unit
-  that a plan only time-changes). A covariate schedule, and a virtual
+  `_ScheduledComponent`), so it has no long run, and its values over
+  time are `_clock_renewal`'s (below). A covariate schedule, and a virtual
   age on a plan, are the Python loop's alone (`_compiled.unsupported`
   hands them over); a plan's unit that keeps no virtual age draws its
   lives in operating time from its stream (`_duty.lives_streamed`), and
@@ -209,7 +209,17 @@ and tested against).
   in operating time) is its operating-time process seen through `D`, so
   the values over time take it as the curve of its one-node diagram with
   no duty, at `D(t)` (`_duty.time_change_blocker`,
-  `_point_availability.TimeChangedCurve`); `on_clock` leaves it out.
+  `_point_availability.TimeChangedCurve`). Any other such unit repaired as
+  new, with nothing done to it but repairs, is `_clock_renewal.ClockCurve`'s
+  from new: a renewal equation in when each unit goes in, whose kernel
+  (`ClockLife.failed(since, to)`) depends on both times. A kind of life says
+  there when it changes (`changes`, where its hazard may jump, `bends`, where
+  it only turns), what repeats (`cycle`), what it is like at a time (`laws`,
+  which size the cells) and what is not followed (`unfollowed`): a time at
+  which the rate of failing jumps must be in one of them, or a cell spans it.
+  Anything new that such a unit can have goes in `_clock_renewal.blocker`
+  until the equation takes it (`on_clock` says whether one is left to the
+  simulations).
 - **A life along a covariate path** (`PathLife`) hands surpyval each unit's
   path with its points, or the breakpoints it was given, moved to the
   unit's ages (`on_ages`), and its lives are where `Hf_tvc` along it

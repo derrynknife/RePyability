@@ -14,5 +14,6 @@ import RepyabilityProofs.MethodProof
 import RepyabilityProofs.FoldProof
 import RepyabilityProofs.WarmSpares
 import RepyabilityProofs.WarmSparesProof
+import RepyabilityProofs.ClockLives
 import RepyabilityProofs.Examples
 import RepyabilityProofs.Axioms

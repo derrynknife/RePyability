@@ -2031,6 +2031,37 @@ def test_the_readme_says_what_is_simulated():
                 ("availability", "simulated"),
             )
         ],
+        "A load that changes with the clock (a covariate schedule or path), "
+        "or a duty plan that changes and repairs that take time": [
+            (repairable[name], analysis, route)
+            for name in (
+                "covariate schedule, accelerated failure time",
+                "covariate path, proportional hazards",
+                "on a duty plan that changes, repaired over a time",
+            )
+            for analysis, route in (
+                ("point_availability", "numerical"),
+                ("mission_availability", "numerical"),
+                ("expected_events", "numerical"),
+                ("failure_frequency", "numerical"),
+                ("availability", "simulated"),
+                ("mean_availability", "refused"),
+            )
+        ]
+        + [
+            (
+                repairable["covariate path, proportional hazards"],
+                "expected_cost",
+                "numerical",
+            )
+        ]
+        + [
+            (repairable[name], "expected_events", "refused")
+            for name in (
+                "covariate schedule, proportional hazards, maintained",
+                "on a duty plan that changes, maintained by running hours",
+            )
+        ],
         'A shelf of spares (a component\'s `"spares"`: a stock reordered '
         "one for one, each order arriving a lead time later)": [
             (repairable[name], analysis, route)

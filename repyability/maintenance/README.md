@@ -168,6 +168,7 @@ Not yet single:
 | UC-236 | One bin of spares for pumps drawn at several levels, and a sub-system's own tasks, tests and crews with a shelf | **Built**: `spares_stock(method="simulate", parts=)`, a component's `"spares"` at any level |
 | UC-237 | Sizing a shelf by simulation in seconds and not minutes | **Built**: numba's loop takes the shelves of plain components |
 | UC-238 | The most that a budget buys, when it falls between two points of the front | **Built**: `spares_allocation(budget=)` spends what is left |
+| UC-251 | A unit whose load changes with the calendar: how often it fails, and when, without a simulation | **Built**: `"covariates"`, and a duty plan that changes, in the values over time from new |
 
 ## How a use case is added
 
@@ -4236,8 +4237,9 @@ coarsest grid's refusal.
 - **Learned / left:** the long-run analyses are refused (a list of
   times ends, so its long run is that of a unit never called on), as are
   imperfect repair and tasks (the curve has no place for them), which the
-  simulations take. A rate that changes is exact only where its repairs
-  and tasks take no time, as duty plans are; else simulated. A unit with
+  simulations take. A rate that changes is exact where its repairs
+  and tasks take no time, as duty plans are, and worked out from new where its
+  repairs take time and it has no task (UC-251); else simulated. A unit with
   a life and a demand mode in one component is a separate use case.
 
 
@@ -8771,3 +8773,47 @@ coarsest grid's refusal.
     is a knapsack.
   - Where the budget cannot bring every base up, `"log-availability"` has nothing
     to choose by (the product is 0), and brings up the bases that it can.
+
+### UC-251: "From March the pump runs at 85% and not at 60%. How often will it stop, and in which months?"
+
+- **Status.** Built.
+- **Who asks, and why.** A process engineer whose throughput is going up, on a
+  date that is known. The pump's life was fitted against its load, and the
+  repairs and the spares of the year are to be budgeted by month.
+- **What they know, and want back.** The fitted regression, the loads and from
+  when each is in force (once, or every day or season over and over), and how
+  long a repair takes. The failures and the time down in each month, from new:
+  numbers to budget by, not means of runs that move with the seed.
+- **How it is solved.** What a unit does depends on when it goes in, and on
+  nothing that went before, so with `F(s, t)` the chance that one put in at `s`
+  has failed by `t`, the expected failures `N` follow from the units put in, `V`:
+  `N(t) = F(0, t) + integral F(s, t) dV(s)`, and `V(t) = N(t) - D(t)`, `D(t) =
+  integral P(repair > t - v) dN(v)` the chance of being down. That is proven in
+  Lean (`docs/proofs/lean`, `ClockLives.lean`). It is solved forward on the
+  clock, in cells cut where the load changes (`rbd/_clock_renewal.py`). A duty
+  plan or a demand plan that changes, with repairs that take time, is the same
+  equation with another `F`.
+- **Today** (by hand). A life at random of 1,000 h at the first load and 250 h
+  at the second, from 2,000 h on, and repairs at random of 24 h on average: two
+  states. The chance of being down settles at `0.001 / (0.001 + 1/24)` = 0.0234
+  by 2,000 h and at `0.004 / (0.004 + 1/24)` = 0.0876 by the year's end. The
+  failures are the rate times the time up: 0.001 x 1,953.7 + 0.004 x 6,169.3 =
+  1.95 + 24.68 = 26.63 in 8,760 h, and it is up for 0.92728 of them.
+- **Checks.** `test_clock_renewal.py`: lives of 1 to 30 stages under loads and on
+  a duty plan, against every stage followed; a load that rises evenly, against
+  its differential equations; a load that stays the same, against the diagram
+  without it; a system against its simulation; any unit of time. The accuracy
+  problem `under_a_pace_that_changes`: loads and duties drawn, for good or up to
+  300 times over.
+- **Learned / open questions.**
+  - `_demand_renewal` solves an equation of the same shape for demands on a plan
+    beside a life. Its sums over the units put in before are convolutions, as a
+    unit's survival there is a function of its age times one of the clock; under
+    a load that changes it is no such product, so its solver does not take it.
+  - A window with thousands of changes that never repeat (a load recorded every
+    hour for a year) takes too long and is refused; one that repeats is worked
+    out for one period and used again.
+  - There is no long run yet for a load that repeats: the same equation over
+    one period, whose start is what its end leaves, would give it.
+  - Tasks and tests at set times on such a unit are left to the simulation. They
+    are more times at which units go in, and the equation could take them.

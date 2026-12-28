@@ -330,8 +330,8 @@ class NonRepairable:
             self.reliability_function = _survival_of(reliability)
         elif is_scheduled(reliability):
             # A life under a covariate schedule on a RepairableRBD's clock
-            # (a spec's "covariates"): only its simulations take it, and
-            # its survival function refuses, saying so.
+            # (a spec's "covariates"): only its simulations and its values
+            # over time take it, and its survival function refuses, saying so.
             self.model_parameterization = "covariate schedule"
             self.reliability_function = reliability.sf
         elif is_joint(reliability):
