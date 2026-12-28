@@ -1,16 +1,23 @@
-"""A unit minimally repaired (Kijima's models with ``q = 1``).
+"""A unit whose failures follow the time it has run, not its repairs.
 
-Its failures are a non-homogeneous Poisson process in its operating time,
-whose intensity is its life's hazard at its age, the time it has been up,
-which its repairs leave as it is. Repaired in no time it is up throughout and
-fails as its cumulative hazard has it (``MinimalRepairCurve``). With repairs
-that take time its curve is on a grid (``minimal_curve``), a ``GridCurve`` as
-a renewed unit's is, read between its points and followed early on as that is:
-its first failure, which the life's own distribution gives, is the first
-unit's, and its later ones (``later_failures``) the later units'.
+Minimally repaired (Kijima's models with ``q = 1``), its failures are a
+non-homogeneous Poisson process in its operating time, whose intensity is its
+life's hazard at its age, the time it has been up, which its repairs leave as
+it is (``PoissonFailures``). Repaired by Kijima I with ``q`` below 1 they are
+a chain in that time (``_virtual_age.FailureTimes``). Either gives its
+expected failures by the time it has run so long (``expected``), their
+``rate``, and the chances of its second, third, ... failure by then
+(``later``).
+
+Repaired in no time it is up throughout, and fails as that has it
+(``MinimalRepairCurve``). With repairs that take time its curve is on a grid
+(``minimal_curve``), a ``GridCurve`` as a renewed unit's is, read between its
+points and followed early on as that is: its first failure, which the life's
+own distribution gives, is the first unit's, and its later ones
+(``later_failures``) the later units'.
 """
 
-from typing import Callable, Dict
+from typing import Callable, Dict, Iterable, Iterator
 
 import numpy as np
 
@@ -54,6 +61,55 @@ def cumulative_hazard(life, x: np.ndarray) -> np.ndarray:
     return np.maximum(hazard, 0.0)
 
 
+def hazard_rate(life, x: np.ndarray) -> np.ndarray:
+    """``life``'s hazard at each time ``x``."""
+    x = np.asarray(x, dtype=float)
+    with np.errstate(all="ignore"):
+        return np.asarray(life.hf(x), dtype=float).reshape(x.shape)
+
+
+class PoissonFailures:
+    """When a minimally repaired unit fails, in the time it runs: by the time
+    ``a`` a Poisson number of times, of its life's cumulative hazard ``H(a)``
+    on average."""
+
+    def __init__(self, life):
+        self.life = life
+
+    def expected(self, x: np.ndarray) -> np.ndarray:
+        """Its expected failures by the time it has run each ``x``."""
+        return cumulative_hazard(self.life, x)
+
+    def rate(self, x: np.ndarray) -> np.ndarray:
+        """Its failures per unit of the time it runs, at each ``x``."""
+        return hazard_rate(self.life, x)
+
+    def later(self, x: np.ndarray) -> Iterator[np.ndarray]:
+        """The chance of its second failure by the time it has run each
+        ``x``, of its third, and so on, until it is negligible."""
+        from scipy.special import gammaln, pdtrc
+
+        hazard = cumulative_hazard(self.life, x)
+        finite = np.isfinite(hazard)
+        most = float(hazard[finite].max()) if finite.any() else 0.0
+        with np.errstate(divide="ignore"):
+            log_hazard = np.log(hazard)
+        # P(N(a) > k), less each P(N(a) = k) in turn: a life whose hazard is
+        # infinite there has failed more than any k times.
+        more = -np.expm1(-hazard)
+        k = 0
+        while not finite.all() or pdtrc(k, most) >= _NEGLIGIBLE:
+            k += 1
+            with np.errstate(invalid="ignore"):
+                count = np.where(
+                    finite,
+                    np.exp(k * log_hazard - hazard - gammaln(k + 1.0)),
+                    0.0,
+                )
+            more = np.maximum(more - count, 0.0)
+            yield more
+
+
 #: The most powers of its repair time a minimally repaired unit's curve
 #: sums (see ``later_failures``): about as many failures as the unit can
 #: have in the window.
@@ -62,93 +118,80 @@ _MINIMAL_TERMS = 20_000
 _NEGLIGIBLE = 1e-17
 
 
-def later_failures(hazard: np.ndarray, repair: np.ndarray) -> np.ndarray:
-    """A minimally repaired unit's expected failures after its first before
-    each point of a grid ``k h`` from new: ``hazard`` is its life's cumulative
-    hazard ``H`` at the grid's points and ``repair`` its repair time as a
-    measure on them (see ``_lattice``).
+def later_failures(
+    later: Iterable[np.ndarray], most: np.ndarray, repair: np.ndarray
+) -> np.ndarray:
+    """A unit's expected failures after its first before each point of a grid
+    ``k h`` from new: ``later`` gives the chances ``P(N(a) > k)``, for ``k`` =
+    1, 2, ..., that it has failed more than ``k`` times once it has run each
+    of the grid's times ``a``, ``most`` its expected failures after the first
+    by then, and ``repair`` its repair time as a measure on them (see
+    ``_lattice``).
 
-    The unit's operating age ``a`` is the time it has been up, and it
-    fails at its life's hazard at that age: its failures by operating age
-    ``a`` are Poisson with mean ``H(a)``, and each is followed by a repair
-    time ``S``, independent of them all. Reaching operating age ``a``
-    takes calendar time ``a + D(a)``, ``D(a)`` the repairs so far, a
-    compound Poisson sum. The unit has had its ``(k + 1)``-th failure by
-    ``t`` if the ``k + 1``-th point of its failures' Poisson process in
-    operating time, plus the ``k`` repairs before it, comes by ``t``, so
-    that, with ``N(a)`` the failures by operating age ``a`` and ``G`` the
-    repair time's distribution,
+    Each failure is followed by a repair time ``S``, independent of them all
+    and of the times it runs. It has had its ``(k + 1)``-th failure by ``t``
+    if the time it has run at that failure, plus the ``k`` repairs before it,
+    comes by ``t``, so that, with ``G`` the repair time's distribution,
 
     ``E[N(t)] = sum_k integral P(N(t - s) > k) G^{*k}(ds)``,
 
     ``G^{*k}`` the distribution of ``k`` repairs' total. The first term, with
-    no repair before the failure, is ``1 - exp(-H(t))``, and these the rest.
+    no repair before the failure, is its life's own, and these the rest.
 
     Each term is a smooth function of the operating age integrated against
     a measure, which the grid keeps the mass and mean of in each cell
     (``_lattice``, the powers by FFT convolution): the error falls as the
     square of the step, as a renewal unit's. The sum is cut once the
-    failures past ``k`` are negligible (the Poisson tail at the grid's end,
-    for a hazard finite throughout) or ``k`` repairs no longer fit in the
-    window.
+    failures past ``k`` are negligible (``later`` ends) or ``k`` repairs no
+    longer fit in the window.
     """
     from scipy import fft
-    from scipy.special import gammaln, pdtrc
 
-    size = len(hazard)
+    size = len(repair)
     length = fft.next_fast_len(2 * size - 1, real=True)
-    finite = np.isfinite(hazard)
-    most = float(hazard[finite].max()) if finite.any() else 0.0
-    with np.errstate(divide="ignore"):
-        log_hazard = np.log(hazard)
     spectrum = fft.rfft(repair, length)
-    # P(N(a) > k) at each grid age, less each P(N(a) = k) in turn: a life
-    # whose hazard is infinite there has failed more than any k times.
-    more = -np.expm1(-hazard)
-    later = np.zeros(len(spectrum), dtype=complex)
-    k = 0
-    power = repair  # G^{*(k + 1)}
-    while (
-        not finite.all() or pdtrc(k, most) >= _NEGLIGIBLE
-    ) and power.sum() >= _NEGLIGIBLE:
-        k += 1
+    total = np.zeros(len(spectrum), dtype=complex)
+    power = repair  # G^{*k}
+    for k, more in enumerate(later, 1):
+        if power.sum() < _NEGLIGIBLE:
+            break
         if k > _MINIMAL_TERMS:
             raise NotImplementedError(
-                f"minimally repaired, it may fail more than {_MINIMAL_TERMS} "
-                "times in the window, more than its curve follows"
+                f"not renewed by its repairs, it may fail more than "
+                f"{_MINIMAL_TERMS} times in the window, more than its curve "
+                "follows"
             )
-        with np.errstate(invalid="ignore"):
-            count = np.where(
-                finite,
-                np.exp(k * log_hazard - hazard - gammaln(k + 1.0)),
-                0.0,
-            )
-        more = np.maximum(more - count, 0.0)
         transformed = fft.rfft(power, length)
-        later += fft.rfft(more, length) * transformed
+        total += fft.rfft(more, length) * transformed
         power = fft.irfft(spectrum * transformed, length)[:size]
     # They never fall, nor are more than with repairs in no time: beside a
     # late one, an early one is no more than the rounding.
-    most_by = np.maximum(hazard + np.expm1(-hazard), 0.0)
-    failures = np.minimum(fft.irfft(later, length)[:size], most_by)
+    failures = np.minimum(fft.irfft(total, length)[:size], most)
     return np.maximum.accumulate(np.maximum(failures, 0.0))
 
 
 def minimal_curve(
-    life, life_splits, repair_sf: Callable, repair_splits, step: float, n: int
+    failures,
+    life_splits,
+    repair_sf: Callable,
+    repair_splits,
+    step: float,
+    n: int,
 ) -> GridCurve:
-    """The curve over ``[0, n step]`` of a unit of ``life`` (quantiles
-    ``life_splits``) minimally repaired, its repairs taking a time with
-    survival function ``repair_sf`` (quantiles ``repair_splits``): on the grid
-    ``k step`` and, from when it can first fail, on early grids of finer
-    steps, by the rule that a renewed unit's are (see ``unit_curve``)."""
+    """The curve over ``[0, n step]`` of a unit whose failures follow the
+    time it has run (``failures``, of a life of quantiles ``life_splits``;
+    see the module), its repairs taking a time with survival function
+    ``repair_sf`` (quantiles ``repair_splits``): on the grid ``k step`` and,
+    from when it can first fail, on early grids of finer steps, by the rule
+    that a renewed unit's are (see ``unit_curve``)."""
+    life = failures.life
 
     def failed(begin: float) -> Callable:
         """The CDF of its first failure, from ``begin`` on."""
         return lambda x: -np.expm1(-cumulative_hazard(life, begin + x))
 
     repair = repair_sf, repair_splits
-    curve = _on_grid(life, 0.0, life_splits, failed(0.0), repair, step, n)
+    curve = _on_grid(failures, 0.0, life_splits, failed(0.0), repair, step, n)
     begin = _guaranteed(failed(0.0), life_splits, curve.times)
     curve.start_at(begin)
     if begin > 0.0:
@@ -168,13 +211,13 @@ def minimal_curve(
         n = min(_EARLY_RATIO * n, steps)
         if down.fixed is not None:
             step = on_grid(step, down.fixed)
-        last.early = _on_grid(life, begin, splits, first, repair, step, n)
+        last.early = _on_grid(failures, begin, splits, first, repair, step, n)
         last = last.early
     return curve
 
 
 def _on_grid(
-    life,
+    failures,
     begin: float,
     splits,
     failed: Callable,
@@ -188,10 +231,14 @@ def _on_grid(
     # (One step more than asked for: see ``_grid_curve``.)
     n += 1
     t = step * np.arange(n + 1)
+    life = failures.life
     hazard = cumulative_hazard(life, begin + t)
     ended = _ended(repair_sf)
     lattice = _lattice(*_cells(ended, t, repair_splits))
-    later = later_failures(hazard, lattice)
+    most = failures.expected(begin + t) + np.expm1(-hazard)
+    later = later_failures(
+        failures.later(begin + t), np.maximum(most, 0.0), lattice
+    )
 
     # Its first failure, but for one at an exact time (a dip).
     exact = _atoms(failed, splits, t[-1])
@@ -245,9 +292,10 @@ def _on_grid(
 
 
 class MinimalRepairCurve:
-    """A unit minimally repaired in no time: it is up throughout, and fails
-    ``H(x)`` times before ``x`` on average, ``H`` its life's cumulative
-    hazard, exactly.
+    """A unit not renewed by its repairs, which take no time: it is up
+    throughout, and fails as its ``failures`` have it in the time it runs
+    (see the module): minimally repaired, ``H(x)`` times before ``x`` on
+    average, ``H`` its life's cumulative hazard, exactly.
 
     Its counts never settle (with a wearing-out life they grow ever
     faster), so it is followed to the horizon; for the integrals of its
@@ -262,8 +310,9 @@ class MinimalRepairCurve:
 
     period = None
 
-    def __init__(self, life, scale: float, steps: int, counts: bool):
-        self.life = life
+    def __init__(self, failures, scale: float, steps: int, counts: bool):
+        self.failures = failures
+        life = failures.life
         self.offset = max(float(getattr(life, "gamma", 0.0) or 0.0), 0.0)
         self.scale = float(scale)
         self.steps = int(steps)
@@ -298,15 +347,12 @@ class MinimalRepairCurve:
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected failures before each time ``x``, each a
-        repair: its life's cumulative hazard there."""
-        return _events(cumulative_hazard(self.life, np.asarray(x, float)))
+        repair."""
+        return _events(self.failures.expected(np.asarray(x, float)))
 
     def intensity(self, x: np.ndarray) -> np.ndarray:
-        """Its failures per unit of time at each ``x``: its life's hazard
-        there."""
-        with np.errstate(all="ignore"):
-            hazard = self.life.hf(np.asarray(x, dtype=float))
-        return np.asarray(hazard, dtype=float).reshape(np.shape(x))
+        """Its failures per unit of time at each ``x``."""
+        return self.failures.rate(np.asarray(x, dtype=float))
 
     def atoms(self, stop: float) -> Atoms:
         return Atoms.none()

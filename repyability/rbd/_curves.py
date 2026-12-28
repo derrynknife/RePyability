@@ -82,7 +82,11 @@ from repyability.rbd._long_run import (
     _TESTED_CYCLE,
 )
 from repyability.rbd._measures import density, gained, guaranteed
-from repyability.rbd._minimal_repair import MinimalRepairCurve, minimal_curve
+from repyability.rbd._minimal_repair import (
+    MinimalRepairCurve,
+    PoissonFailures,
+    minimal_curve,
+)
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     before_nudge,
@@ -128,6 +132,7 @@ from repyability.rbd._point_availability import (
     unit_curve,
 )
 from repyability.rbd._sampling import stream_sampler
+from repyability.rbd._virtual_age import failure_times
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.routes import AnalysisRoute
 from repyability.utils.checks import structure_method
@@ -443,6 +448,14 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
         if message:
             return r.REFUSED, message
+        if rbd._imperfect[node].q < 1.0:
+            timed = _requirements._repairs_take_time(component)
+            return (
+                r.NUMERICAL,
+                "Kijima I repairs: its failures a chain in the time it has "
+                "run, one step a failure, on a grid"
+                + (", each one's repair convolved in" if timed else ""),
+            )
         if _requirements._repairs_take_time(component):
             return (
                 r.NUMERICAL,
@@ -2491,19 +2504,35 @@ _MINIMAL_POINTS = 2**16
 
 def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
     """A minimally repaired component's point availability and expected
-    failures from new over ``[0, horizon]`` (see ``MinimalRepairCurve``):
-    exact, as its life's cumulative hazard, with repairs in no time; with
+    failures from new over ``[0, horizon]`` (see ``MinimalRepairCurve``), or
+    one's repaired by Kijima I (``_virtual_age.FailureTimes``):
+    exact, as its life's cumulative hazard, with minimal repairs in no time;
+    with
     repairs that take time (``minimal_curve``), on a grid of ``_POINT_STEPS``
     steps over its typical up time (no coarser than 1024 steps over the
     window) to the horizon, as the curve never settles."""
     _requirements._require_minimal_repair(rbd, node)
     component = rbd.components[node]
-    life = component.reliability
+    life, q = component.reliability, rbd._imperfect[node].q
     scale = _up_scale(life, None)
+
+    def failures(until: Optional[float] = None):
+        """When it fails, in the time it runs."""
+        if q >= 1.0:
+            return PoissonFailures(life)
+        try:
+            return failure_times(life, q, until)
+        except NotImplementedError as error:
+            raise NotImplementedError(
+                f"Component {node!r} is repaired by Kijima I (q = {q:g}), "
+                f"but {error}. Estimate its values over time by simulation, "
+                "with availability() or cost()."
+            ) from None
+
     if not _requirements._repairs_take_time(component):
         if not (np.isfinite(scale) and scale > 0.0):
             scale = horizon if horizon > 0.0 else 1.0
-        return MinimalRepairCurve(life, scale, _POINT_STEPS, counts)
+        return MinimalRepairCurve(failures(), scale, _POINT_STEPS, counts)
     repair = component.time_to_replace
     horizon = max(horizon, 0.0)
     if horizon > 0.0 and np.isfinite(scale):
@@ -2530,10 +2559,11 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
                 "with availability()."
             )
         n = _MINIMAL_POINTS
+    fails = failures(step * (n + 2))
     try:
         with np.errstate(divide="ignore", invalid="ignore"):
             return minimal_curve(
-                life,
+                fails,
                 point_knots(life),
                 repair_sf,
                 point_knots(repair),
