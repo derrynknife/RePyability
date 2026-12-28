@@ -487,24 +487,22 @@ class StandbyModel(LifeRoutes):
                 reliabilities, switching, starting
             )
         elif RoundedEndsSurvival.takes(k, len(spares)):
-            # With more of them running, or spares that age, all the running
-            # units' ends are followed together (see RoundedEndsSurvival).
+            # And, if they age as they wait, on how long they have waited:
+            # both running units' ends are followed (see RoundedEndsSurvival).
             self._sf_model = RoundedEndsSurvival(
                 reliabilities, k, switching, starting, self.dormancy_factor
             )
         else:
             kind = {0.0: "cold", 1.0: "hot"}.get(self.dormancy_factor, "warm")
             self._case = (
-                f"{kind} standby with {k} units operating and {len(spares)} "
-                "different spares"
+                f"{kind} standby with {k} units operating and different spares"
             )
             self._why = self._why or (
                 "Which spare goes where, and how old the other units are, "
                 "branch with the order of the failures: it is exact for "
-                "exponential units, and numerical with three units operating "
-                "or fewer, with two spares or fewer, or with spares all "
-                "alike (one model, and, unless they are cold, the same "
-                "chances of switching in and starting)"
+                "exponential units, and numerical with one or two units "
+                "operating, or with spares all alike (one model, and, unless "
+                "they are cold, the same chances of switching in and starting)"
                 + (
                     ", or that always switch in and start (k-out-of-n)."
                     if kind == "hot"

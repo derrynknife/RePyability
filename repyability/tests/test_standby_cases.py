@@ -279,6 +279,19 @@ AGREEING = {
     "hot, three operating, spares alike, may not switch": StandbyModel(
         [PUMP] * 5, k=3, dormancy_factor=1.0, switching_probability=0.8
     ),
+    "warm, different, two operating": StandbyModel(
+        [PUMP, W([80.0, 1.5]), W([90.0, 3.0]), PUMP],
+        k=2,
+        dormancy_factor=0.4,
+        switching_probability=0.9,
+        start_probability=[0.8, 0.6],
+    ),
+    "hot, different, two operating, may not switch": StandbyModel(
+        [PUMP, W([80.0, 1.5]), W([90.0, 3.0]), PUMP, W([150.0, 1.2])],
+        k=2,
+        dormancy_factor=1.0,
+        switching_probability=0.8,
+    ),
     "cold, different, two operating": StandbyModel(
         [PUMP, W([80.0, 1.5]), W([90.0, 3.0]), W([90.0, 3.0])],
         k=2,
@@ -303,29 +316,29 @@ def test_exact_and_numerical_agree_with_simulation(name):
     [
         (
             lambda: StandbyModel(
-                [PUMP] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
+                [PUMP] * 4 + [W([80, 1.5])], k=3, dormancy_factor=0.5
             ),
-            "warm standby with 2 units operating and different spares",
+            "warm standby with 3 units operating and different spares",
             "exact for exponential units",
         ),
         (  # (alike but for how surely each starts)
             lambda: StandbyModel(
-                [PUMP] * 4,
-                k=2,
+                [PUMP] * 5,
+                k=3,
                 dormancy_factor=0.5,
                 start_probability=[0.9, 0.8],
             ),
-            "warm standby with 2 units operating and different spares",
+            "warm standby with 3 units operating and different spares",
             "the same chances of switching in and starting",
         ),
         (
             lambda: StandbyModel(
-                [PUMP] * 3 + [W([80, 1.5])],
-                k=2,
+                [PUMP] * 4 + [W([80, 1.5])],
+                k=3,
                 dormancy_factor=1.0,
                 start_probability=0.9,
             ),
-            "hot standby with 2 units operating and different spares",
+            "hot standby with 3 units operating and different spares",
             "always switch in and start",
         ),
         (
@@ -333,7 +346,7 @@ def test_exact_and_numerical_agree_with_simulation(name):
                 [PUMP, PUMP, PUMP, W([80, 1.5]), W([90, 3])], k=3
             ),
             "cold standby with 3 units operating and different spares",
-            "numerical for spares all alike",
+            "with spares all alike",
         ),
     ],
 )

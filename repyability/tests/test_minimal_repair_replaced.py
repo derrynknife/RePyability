@@ -325,7 +325,7 @@ def test_routes():
         r.EXACT
     )
     assert route(reliability=COX, replace_after=2).route == r.NUMERICAL
-    # Never replaced: no cycle; repaired imperfectly: no Poisson process.
+    # Never replaced: no cycle; repaired imperfectly: a chain on a grid.
     assert route().route == r.REFUSED
     gr = {"model": "kijima1", "q": 0.5}
     assert (
@@ -334,7 +334,7 @@ def test_routes():
             repair=gr,
             replace_after=3,
         ).route
-        == r.REFUSED
+        == r.NUMERICAL
     )
     falling = route(
         reliability=surv.CoxLewis.from_params([-3.0, -0.05]), replace_after=2

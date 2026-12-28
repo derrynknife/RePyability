@@ -175,9 +175,9 @@ def test_a_standalone_non_repairable_keeps_its_fit():
 NO_RELIABILITY = [
     (
         lambda: StandbyModel(
-            [W([100, 2])] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
+            [W([100, 2])] * 4 + [W([80, 1.5])], k=3, dormancy_factor=0.5
         ),
-        "warm standby with 2 units operating and different spares",
+        "warm standby with 3 units operating and different spares",
     ),
     (
         lambda: StandbyModel(
@@ -192,7 +192,7 @@ NO_RELIABILITY = [
         "units that are different",
     ),
 ]
-IDS = ["warm, two operating", "cold, different spares", "load sharing"]
+IDS = ["warm, different spares", "cold, different spares", "load sharing"]
 
 
 @pytest.mark.parametrize("build, case", NO_RELIABILITY, ids=IDS)
@@ -270,6 +270,9 @@ def test_exact_and_numerical_models_are_unchanged():
         lambda: StandbyModel([W([100, 2])] * 4, k=2, dormancy_factor=0.5),
         lambda: StandbyModel([W([100, 2]), W([80, 1.5]), E([0.01])], k=2),
         lambda: StandbyModel([W([100, 2]), W([80, 1.5])] * 2, k=2),
+        lambda: StandbyModel(
+            [W([100, 2]), W([80, 1.5])] * 2, k=2, dormancy_factor=0.5
+        ),
         lambda: StandbyModel([W([100, 2]), W([80, 1.5])] * 2, k=3),
         lambda: LoadSharingModel([aft("exponential")] * 2, load=2.0),
         lambda: LoadSharingModel([aft("weibull")] * 2, load=2.0),

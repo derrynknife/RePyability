@@ -243,7 +243,7 @@ def test_the_report_routes_the_mttf_through_the_nodes():
     )
     simulated = series(
         StandbyModel(
-            [W([100, 2])] * 3 + [W([80, 2])], k=2, dormancy_factor=0.5
+            [W([100, 2])] * 4 + [W([80, 2])], k=3, dormancy_factor=0.5
         )
     )
     report = simulated.analysis_routes()

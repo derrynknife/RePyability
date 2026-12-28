@@ -16,5 +16,7 @@ import RepyabilityProofs.WarmSpares
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.RoundedEnds
 import RepyabilityProofs.RoundedEndsProof
+import RepyabilityProofs.ImperfectRepair
+import RepyabilityProofs.ImperfectRepairProof
 import RepyabilityProofs.Examples
 import RepyabilityProofs.Axioms

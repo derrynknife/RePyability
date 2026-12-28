@@ -1680,7 +1680,7 @@ def _conditional_applies(
     ):
         return []
     try:
-        return diagram._conditional_modules(set(working), set(broken))
+        return diagram._conditional_modules(set(working), set(broken), state)
     except NotImplementedError:
         return []
 

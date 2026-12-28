@@ -1,4 +1,4 @@
-"""Standby with several units running and spares that differ, worked out by
+"""Standby with two units running and spares that differ, worked out by
 rounding when each unit ends.
 
 Nothing that is to come depends on anything but when each of the units now
@@ -15,9 +15,10 @@ arrangements, which are worked out with no error but a float's, have the true
 one between them, and what they need of a unit is the chance that its life
 ends between two times: never a density.
 
-They are as far off as each other to either side, so that what is midway
-between them is off by the square of the grid's step, and what that is off by
-is taken out by a grid of every other time (Richardson's extrapolation).
+The answer is closer than either. Each end is shared between the times either
+side of it so that its mean stays as it was, which is off by the square of the
+grid's step, and what that is off by is taken out by grids of every other time
+and of every fourth (Richardson's extrapolation).
 """
 
 import functools

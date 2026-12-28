@@ -306,8 +306,8 @@ pair = NonRepairable(StandbyModel([bearing, bearing]), planned_cost=1, unplanned
 routes = pair.analysis_routes()
 routes["optimal_replacement_policy"].route   # -> 'numerical'
 routes["cost_distribution"].route            # -> 'numerical'
-spare = surv.Weibull.from_params([800, 1.5])         # two running, two spares that differ
-StandbyModel([bearing] * 3 + [spare], k=2, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
+spare = surv.Weibull.from_params([800, 1.5])         # three running, two spares that differ
+StandbyModel([bearing] * 4 + [spare], k=3, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
 ```
 
 ## Performance

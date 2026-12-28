@@ -3,7 +3,7 @@
 [Lean](https://lean-lang.org) checks every step of the proofs in this folder. What is left to a reader is whether a
 theorem says what it should: its statement and the definitions in it.
 
-There are three things here:
+There are four things here:
 
 1. **A proof of the method.** The reliability that RePyability works out for a diagram is always what adding up every
    combination of working and failed parts gives.
@@ -13,6 +13,8 @@ There are three things here:
    Both are for independent parts at one moment: series, parallel, votes, any mesh of these, and parts drawn in more than one place.
 3. **A proof about spares over time.** Several units run and alike spares wait, cold or warm. Its reliability can be worked out one
    running place at a time. See [Spares that wait](#spares-that-wait).
+4. **A proof about repairs that undo part of the wear.** Such a unit can be followed with one number, and for a Weibull life its
+   mean time between failures has a closed form. See [Repairs that undo part of the wear](#repairs-that-undo-part-of-the-wear).
 
 ## What a diagram means
 
@@ -137,6 +139,45 @@ group of `RoundedEnds.lean`.
 `RoundedEndsSurvival` works out the two rounded groups in this way. What it gives is closer than either: each end shared between the
 two times beside it, on three grids, extrapolated. That it is as close as it is said to be is not proven, but tested. That the
 answer is between the two is a check that needs no other method, and the package's tests make it.
+## Repairs that undo part of the wear
+
+A unit fails and is repaired, again and again, and each repair leaves it as good as a unit of some age, its virtual age. Under Kijima's
+first model a repair takes away a share `1 - q` of the age added since the last repair, and under his second the same share of all of it.
+`RepyabilityProofs/ImperfectRepair.lean` says this, and is the file to compare with the guide.
+
+How long the unit runs next depends on its virtual age, and that on every run before it. So this too looks as if it had to be
+simulated. But one number is enough to go on with. Under the first model it is the time `s` that the unit has run since it was new, as
+its virtual age is `q s`. Under the second it is the age `e` at which it last failed, as its virtual age is `q e`.
+
+Under the second model that number settles. For a Weibull life of scale `α` and shape `β`, count the wear in units of its cumulative
+hazard, and write `r = q ^ β`: a repair leaves a share `r` of it, and the unit uses up an exponential amount before it fails again. That
+gives the mean age at each failure, and in the long run the mean time from a failure to the next:
+
+> `α Γ(1 + 1/β) ∏ (1 - q r^j) / (1 - r^(j+1))` over `j = 0, 1, 2, …`
+
+The first part is the mean life of a new unit, and the product says what the repairs leave of it.
+
+| In one sentence | For which units | Theorem |
+| --- | --- | --- |
+| Under the first model the virtual age after a repair is `q` times the time run since new. | Any runs, so any life | `ageOne_eq` |
+| Under the second it is `q` times the age at the last failure. | Any runs, so any life | `ageTwo_eq` |
+| Under the second the time run by a failure is the age at it and `1 - q` times the ages at all those before. | Any runs, so any life | `ran_eq` |
+| A unit of virtual age `v` runs for longer than `x` with the chance `R(v + x) / R(v)`: that of a new unit which has reached the age `v`. | A Weibull life | `lasts_tail` |
+| The mean age at the failure `n + 1` is `α Γ(1 + 1/β) ∏ (1 - q r^j) / (1 - r^j)` over `j = 1, …, n`. | A Weibull life; `0 < q < 1`; second model | `mean_failsAt` |
+| The mean time run by then follows from those ages. | The same | `mean_ran` |
+| Divided by the number of failures, it settles at the product above. | The same | `long_run` |
+
+All are in `ImperfectRepairProof.lean`.
+
+| Python | Lean |
+| --- | --- |
+| `_virtual_age.FailureTimes`: followed in the time run | `ran`, by `ageOne_eq` |
+| `_virtual_age.AgesAtFailure`: followed in the age at failure | `failsAt`, by `ageTwo_eq` and `ran_eq` |
+| `_virtual_age.power_law_ages` | `meanAge` |
+| `_virtual_age.power_law_long_run`, times `1 - q` | the limit in `long_run` |
+
+The numbers that `FailureTimes` gives, and `AgesAtFailure` for other lives than a Weibull, are worked out on a grid. That is not proven:
+the package's tests compare them with closed forms, with quadrature by hand and with histories played out.
 
 ## How to check it
 
@@ -237,10 +278,12 @@ one moment, one number at a time, and diagrams that are valid.
   short and not proven.
 - **Lean itself**: its kernel, which checks the proofs, and its compiler and its library of whole numbers, on which the calculator runs.
 - **Everything else RePyability does with a diagram**: path and cut sets as answers of their own, importances, lifetimes, common-cause
-  failures, capacities, and anything over time but [spares that wait](#spares-that-wait). Any other dependence between parts is
-  outside these theorems.
-- **Spares that differ, and the integral for one place where a switch or a start may fail.** The first is another problem. For the
-  second the Lean shows what the place's chances have to be, but not the formula that the Python integrates.
+  failures, capacities, and anything over time but [spares that wait](#spares-that-wait) and
+  [repairs that undo part of the wear](#repairs-that-undo-part-of-the-wear). Any other dependence between parts is outside these
+  theorems.
+- **How close the answer is for spares that differ**, but for the two that it lies between, **and the integral for one place where a
+  switch or a start may fail.** For the second the Lean shows what the place's chances have to be, but not the formula that the Python
+  integrates.
 
 ## The files
 
@@ -257,5 +300,7 @@ one moment, one number at a time, and diagrams that are valid.
 - `RepyabilityProofs/WarmSpares.lean`: what spares that wait mean. `WarmSparesProof.lean`: that the places can be taken one at a time.
 - `RepyabilityProofs/RoundedEnds.lean`: spares that differ, their ends rounded. `RoundedEndsProof.lean`: that the answer is between
   the two ways to round.
+- `RepyabilityProofs/ImperfectRepair.lean`: what repairs that undo part of the wear mean. `ImperfectRepairProof.lean`: how such a unit
+  can be followed, and its mean times.
 - `RepyabilityProofs/Examples.lean`: small diagrams, worked through.
 - `RepyabilityProofs/Axioms.lean`: what the theorems rest on.

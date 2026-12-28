@@ -301,7 +301,8 @@ How `StandbyModel` gets its answer depends on the case:
 | One unit working at a time (`k=1`), cold or warm: any lifetimes, any switch | Numerical: when each unit is called on, one after another |
 | `k=2` or more working together, the spares all alike, cold or warm | Numerical: the failures in each working position |
 | Cold, `k=2`, spares that differ | Numerical: from the last spare back to the first |
-| Anything else: spares that differ, warm with `k=2` or more or cold with `k=3` or more | None: `is_simulated` is `True`, its `sf`, `ff`, `cs` and `mean()` raise `NotImplementedError`, and the system's simulations draw its lifetimes |
+| Warm, `k=2`, spares that differ | Numerical: when the two working units will fail, from one spare to the next |
+| Anything else: `k=3` or more, spares that differ | None: `is_simulated` is `True`, its `sf`, `ff`, `cs` and `mean()` raise `NotImplementedError`, and the system's simulations draw its lifetimes |
 
 Exponential units in any arrangement are exact (a Markov chain). The
 [guide](../guide/redundancy-models.md#standby-cold-warm-and-hot) has every

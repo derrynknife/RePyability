@@ -981,7 +981,7 @@ duo.first_failure_sf(1000.0)                                  # -> 0.2133   exac
 
 - **They take what `expected_failures` takes**, `state=` too, but for
   components replaced on a calendar (block replacement, on condition at
-  inspections, planned shutdowns) or repaired as bad as old in repairs that
+  inspections, planned shutdowns) or repaired but not renewed in repairs that
   take time, and some standby pairs, demands and upgraded parts, whose
   failures are counted but not followed at an instant. There they refuse, saying so: the
   difference of `expected_failures` over a short window gives the rate, and
@@ -2102,30 +2102,66 @@ def line(**repair):
     return RepairableRBD([("s", "p"), ("p", "t")], {"p": pump(**repair)},
                          downtime_cost_rate=500.0)
 
-five_years = 43_800.0
-renewed = line().availability(five_years, mc_samples=20, seed=1)
-patched = line(repair={"model": "kijima1", "q": 0.5}).availability(
-    five_years, mc_samples=20, seed=1)
-renewed.system_uptime / (20 * five_years)         # -> 0.9757
-patched.system_uptime / (20 * five_years)         # -> 0.5264
+one_year = 8760.0
+patched = line(repair={"model": "kijima1", "q": 0.5})
+line().mission_availability(one_year)           # -> 0.9760   as new
+patched.mission_availability(one_year)          # -> 0.8524   Kijima I, over the year
+patched.expected_failures(one_year)             # -> 56.98
+settled = line(repair={"model": "kijima2", "q": 0.5})
+settled.mean_availability()                     # -> 0.9565   Kijima II, in the long run
 ```
 
-From many more simulations of the five years:
+The same pump, over five years from new and in the long run:
 
-| Repair | Up | Failures a year | Cost an hour |
-|---|---|---|---|
-| As new (`q = 0`) | 0.975 | 9.5 | 18.4 |
-| Kijima I, `q = 0.25` | 0.680 | 123 | 167 |
-| Kijima I, `q = 0.5` | 0.527 | 182 | 247 |
-| Minimal (`q = 1`) | 0.387 | 236 | 320 |
-| Kijima II, `q = 0.5` | 0.957 | 16.5 | 22.3 |
-| Kijima II, `q = 0.9` | 0.890 | 42.5 | 57.6 |
-| Kijima I, `q = 0.5`, replaced at the 2nd failure | 0.970 | 11.8 | 19.3 |
-| Kijima I, `q = 0.5`, replaced at the 4th failure | 0.960 | 15.4 | 23.1 |
+| Repair | Over | Up | Failures a year | Cost an hour |
+|---|---|---|---|---|
+| As new (`q = 0`) | five years | 0.975 | 9.5 | 18.4 |
+| Kijima I, `q = 0.25` | five years | 0.680 | 123 | 167 |
+| Kijima I, `q = 0.5` | five years | 0.527 | 182 | 247 |
+| Minimal (`q = 1`) | five years | 0.387 | 236 | 320 |
+| As new (`q = 0`) | the long run | 0.975 | 9.6 | 18.5 |
+| Kijima II, `q = 0.5` | the long run | 0.957 | 16.7 | 22.7 |
+| Kijima II, `q = 0.9` | the long run | 0.886 | 43.9 | 59.5 |
+| Kijima I, `q = 0.5`, replaced at the 2nd failure | the long run | 0.969 | 11.9 | 19.5 |
+| Kijima I, `q = 0.5`, replaced at the 4th failure | the long run | 0.959 | 15.6 | 23.4 |
 
 Under Kijima I the virtual age only grows, so a unit that is never renewed
 fails ever more often; under Kijima II it settles. Replacing the unit
 every few failures (or on a preventive schedule) bounds it.
+
+**What is worked out, and what is simulated.** A repair does not renew the
+unit, but all that its past says about its next life is one number, its
+virtual age. Its failures are followed one after another in that number,
+numerically, for any life and any repair times, and no simulation is
+needed:
+
+| | Over a window from new | In the long run |
+|---|---|---|
+| Kijima I, minimal repair included, never replaced | worked out | refused: it fails ever more often |
+| Kijima I, replaced at its *N*-th failure, at an age, or at whichever comes first | simulated | worked out, and so is the best age |
+| Kijima II, `q` below 1, never replaced or at its *N*-th failure | simulated | worked out |
+| Kijima II, `q` below 1, replaced at an age | simulated | simulated |
+
+The window's values are `point_availability`, `mission_availability`,
+`expected_failures`, `expected_events` and `expected_cost`, and the mean of a
+run of `availability` or `cost` is then theirs by default. With tests, a
+start from a state or a preventive task that restores it only partly, the unit
+is simulated, and so are its spares. Two facts make it possible, both proven in
+Lean (`docs/proofs/lean`):
+
+- After a **Kijima I** repair the virtual age is `q` times the time the unit
+  has run. If it failed last after running `s`, it runs past `u` with
+  probability `R(q s + u - s) / R(q s)`, and the repairs' lengths do not
+  enter.
+- After a **Kijima II** repair it is `q` times the virtual age that the unit
+  failed at, `e`, and the next failure comes past the age `y` with probability
+  `R(y) / R(q e)`. In the long run the unit runs `(1 - q) E[e]` between
+  failures. For a Weibull life that is in closed form, with `r = q**beta`:
+  `alpha Gamma(1 + 1 / beta)` times the product over `j = 0, 1, 2, ...` of
+  `(1 - q r**j) / (1 - r**(j + 1))`.
+
+A window over which the unit fails several hundred times takes some seconds
+(the five years above, five to ten).
 
 **A model fitted to the unit's history.** A spec's `"reliability"` may be
 what surpyval fits to a repairable unit's failure times (#269), and the
@@ -2167,8 +2203,8 @@ process_spec(gearbox)["repair"]   # -> {'model': 'kijima1', 'q': 1.0}   minimal 
 A spec with a fitted model takes no `"repair"` of its own, and is saved as
 the life and repair it is (a G1, ARA or ARI as the fitted model). A G1, ARA
 or ARI unit is taken only by the simulations (`availability`, `cost`,
-`simulate_timelines`, in Python): the exact methods refuse it, as for any
-imperfect repair but minimal repair, and each of its failures takes some
+`simulate_timelines`, in Python): the exact methods refuse it, and each of
+its failures takes some
 tenths of a millisecond to simulate, many times a plain unit's, the price of
 stepping the fitted model. It may be started from its age (the time it has run since
 new without a failure), not from a virtual age, and its preventive
@@ -2192,11 +2228,7 @@ run = rbd.availability(t_simulation=5000.0, mc_samples=1000, seed=1)
   repairs do not reset. Proof tests find its hidden failures as for any
   component, and a found failure is repaired imperfectly too. A standby
   group, or replacement on condition, cannot be repaired imperfectly.
-- **Exact or simulated.** A repair does not renew the unit, so the exact
-  long-run values, the availability over time and the spares counts refuse
-  it, with the reason (but minimal repair's values over time, and its
-  long-run values when it is replaced, below);
-  `availability`, `cost` and `compare` simulate it, in
+- **The simulations** (`availability`, `cost` and `compare`) follow it in
   Python, with its own streams (seeds, antithetic pairs and common random
   numbers work as for any component). `q = 0`, and `replace_after=1`
   whatever `q`, are the component renewed at every failure, draw for draw.

@@ -9,6 +9,7 @@ of age and of intensity (Reliability Engineering and System Safety 84,
 2004)."""
 
 import functools
+import itertools
 import math
 import os
 
@@ -394,6 +395,19 @@ class AsItWas:
         self.shape, self.rate = shape, rate
         self.known: dict = {}
 
+    def longest(self) -> float:
+        """A time by which it has failed some sixty times at the most."""
+        return self.begins + self.life.isf(1e-26)
+
+    def fails(self, whole: float, age: np.ndarray):
+        """How fast its ``k + 1``-th failure comes at each ``age`` it has run
+        to, for each ``k`` that matters by ``whole``."""
+        ran = -self.life.logsf(age)
+        most = -float(self.life.logsf(whole))
+        rate = np.exp(self.life.logpdf(age) + ran)
+        for k in range(int(most + 12 * math.sqrt(most) + 25)):
+            yield rate * times(ran, k)
+
     def ages(self, whole: float, ratio: float):
         """The ages up to ``whole`` at the points of a Gauss rule on pieces
         ever shorter towards 0 and towards ``whole``, and the rule's
@@ -419,16 +433,13 @@ class AsItWas:
             return out
         age, weight = self.ages(whole, ratio)
         left = np.maximum(whole - age, 0.0)
-        ran = -self.life.logsf(age)
-        most = -float(self.life.logsf(whole))
-        fails = weight * np.exp(self.life.logpdf(age) + ran)
         y = self.rate * left
         out[3] = np.exp(self.life.logpdf(whole))
         # The chance that so many repairs are over in what is left, and by
         # how long they are on average.
         over, spare = np.ones(len(age)), left
-        for k in range(int(most + 12 * math.sqrt(most) + 25)):
-            chance = fails * times(ran, k)
+        coming = (weight * fails for fails in self.fails(whole, age))
+        for k, (chance, then) in enumerate(itertools.pairwise(coming)):
             size = (k + 1) * self.shape
             nexts = special.gammainc(size, y)
             after = left * nexts - size / self.rate * special.gammainc(
@@ -446,7 +457,7 @@ class AsItWas:
                 chance @ over,
                 chance @ (spare - after),
                 # (Those that fail next as their repairs are over.)
-                (fails * times(ran, k + 1)) @ ends,
+                then @ ends,
                 chance @ ends,
             ]
             over, spare = nexts, after
@@ -497,17 +508,21 @@ def left_as_it_was_in_some_time(rng):
     """Units whose repairs take time and leave them as they were, alone or
     two together: from the first moments that one may have failed in to many
     lives."""
+    yield from mended_in_some_time(rng, one_left_as_it_was)
+
+
+def mended_in_some_time(rng, one):
+    """What is expected over time of units alone or two together, each drawn
+    by ``one``: as it is given, and as it is followed."""
     name = str(rng.choice(["one", "one", "series", "parallel"]))
     names, edges, votes = SHAPES[name]
     mean = a_mean(rng)
-    parts = {i: one_left_as_it_was(rng, mean) for i in names}
+    parts = {i: one(rng, mean) for i in names}
     rbd = RepairableRBD(edges, {i: given for i, (given, _) in parts.items()})
     units = [unit for _, unit in parts.values()]
     # (To some sixty failures of each at most.)
     last = mean * within(rng, "time, in mean lives")
-    last = min(
-        [last + 0.01 * mean, *(u.begins + u.life.isf(1e-26) for u in units)]
-    )
+    last = min([last + 0.01 * mean, *(u.longest() for u in units)])
     first = max(min(u.begins for u in units), 0.0)
     soon = min(u.begins + u.life.ppf(1e-7) for u in units) - first
     soon = min(max(soon, 1e-6 * mean), 0.5 * (last - first))

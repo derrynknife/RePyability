@@ -1646,6 +1646,21 @@ def repairable_kinds():
                     replace_cost=10.0,
                 )
             ),
+            "imperfect repair, replaced at its failures": system(
+                unit(
+                    repair={"model": "kijima1", "q": 0.5},
+                    replace_after=3,
+                    repair_cost=1.0,
+                    replace_cost=10.0,
+                )
+            ),
+            "imperfect repair that settles": system(
+                unit(
+                    repair={"model": "kijima2", "q": 0.5},
+                    repair_cost=1.0,
+                    replace_cost=10.0,
+                )
+            ),
             "minimal repair in no time": system(
                 {
                     "reliability": life,
@@ -3176,10 +3191,10 @@ def event_tree_kinds():
 
 
 def only_simulated():
-    """Two units running with two warm spares that differ, which only
+    """Three units running with two warm spares that differ, which only
     simulations take."""
-    units = [W([100, 2])] * 3 + [W([80, 1.5])]
-    return StandbyModel(units, k=2, dormancy_factor=0.5)
+    units = [W([100, 2])] * 4 + [W([80, 1.5])]
+    return StandbyModel(units, k=3, dormancy_factor=0.5)
 
 
 def life_kinds():
@@ -3198,6 +3213,9 @@ def life_kinds():
         "standby, two running": StandbyModel([wearing] * 3, k=2),
         "standby, two running, warm": StandbyModel(
             [wearing] * 4, k=2, dormancy_factor=0.5
+        ),
+        "standby, two running, warm, spares that differ": StandbyModel(
+            [wearing] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
         ),
         "standby, only simulated": only_simulated(),
         "standby of units only simulated": StandbyModel(

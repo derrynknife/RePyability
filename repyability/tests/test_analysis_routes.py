@@ -1368,6 +1368,8 @@ def test_the_readme_says_what_is_simulated():
     plain, ccf = nonrepairable["plain"], nonrepairable["common cause"]
     crew = repairable["one repair crew, exponential"]
     group = repairable["standby group"]
+    replaced = repairable["imperfect repair, replaced at its failures"]
+    settles = repairable["imperfect repair that settles"]
     minimal = repairable["minimal repair in no time"]
     timed_minimal = repairable["minimal repair, repairs that take time"]
     tested_group = repairable["common cause, tested"]
@@ -1444,7 +1446,8 @@ def test_the_readme_says_what_is_simulated():
             (plain, "compare", "numerical"),
             (repairable["costed_pairs"], "compare", "numerical"),
             (nonrepairable["simulated standby"], "compare", "simulated"),
-            (repairable["imperfect repair"], "compare", "simulated"),
+            (settles, "compare", "simulated"),
+            (repairable["imperfect repair"], "compare", "numerical"),
         ],
         "What is delivered against a demand that varies over time "
         "(`delivery`)": [
@@ -1515,8 +1518,8 @@ def test_the_readme_says_what_is_simulated():
             ),
             (plain, "ff", "exact"),
         ],
-        "Warm standby with two or more units operating and spares that "
-        "differ, of non-exponential units": [
+        "Standby with three or more units operating and spares that differ, "
+        "of non-exponential units, and load sharing of different units": [
             (nonrepairable["simulated standby"], "sf", "refused"),
             (nonrepairable["simulated standby"], "random", "simulated"),
             (nonrepairable["numerical warm standby"], "sf", "numerical"),
@@ -1530,9 +1533,6 @@ def test_the_readme_says_what_is_simulated():
                 "sf",
                 "exact",
             ),
-        ],
-        "Cold standby with three or more units operating and spares that "
-        "differ, and load sharing of different units": [
             (
                 alone(
                     StandbyModel([unit] * 3 + [W([80, 1.5]), W([90, 3])], k=3)
@@ -1551,6 +1551,15 @@ def test_the_readme_says_what_is_simulated():
             (
                 alone(
                     StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=2)
+                ),
+                "sf",
+                "numerical",
+            ),
+            (
+                alone(
+                    StandbyModel(
+                        [unit] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
+                    )
                 ),
                 "sf",
                 "numerical",
@@ -1883,7 +1892,19 @@ def test_the_readme_says_what_is_simulated():
         "Imperfect repair (Kijima), with or without replacement at the "
         "*N*-th failure": [
             (repairable["imperfect repair"], "mean_availability", "refused"),
-            (repairable["imperfect repair"], "expected_failures", "refused"),
+            (repairable["imperfect repair"], "expected_failures", "numerical"),
+            (
+                repairable["imperfect repair"],
+                "point_availability",
+                "numerical",
+            ),
+            (repairable["imperfect repair"], "expected_cost", "numerical"),
+            (replaced, "mean_availability", "numerical"),
+            (replaced, "expected_cost_rate", "numerical"),
+            (replaced, "expected_failures", "refused"),
+            (settles, "mean_availability", "exact"),
+            (settles, "expected_cost_rate", "exact"),
+            (settles, "expected_failures", "refused"),
             (
                 repairable["imperfect repair, replaced and maintained"],
                 "mean_availability",

@@ -1,6 +1,7 @@
 import RepyabilityProofs.Examples
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.RoundedEndsProof
+import RepyabilityProofs.ImperfectRepairProof
 
 /-!
 # What the main theorems rest on
@@ -112,3 +113,30 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Spares.reliability_between' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Spares.reliability_between
+/-- info: 'Repyability.Repairs.ageOne_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Repairs.ageOne_eq
+
+/-- info: 'Repyability.Repairs.ageTwo_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Repairs.ageTwo_eq
+
+/-- info: 'Repyability.Repairs.ran_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Repairs.ran_eq
+
+/-- info: 'Repyability.Repairs.lasts_tail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Repairs.lasts_tail
+
+/-- info: 'Repyability.Repairs.mean_failsAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Repairs.mean_failsAt
+
+/-- info: 'Repyability.Repairs.mean_ran' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Repairs.mean_ran
+
+/-- info: 'Repyability.Repairs.long_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Repairs.long_run

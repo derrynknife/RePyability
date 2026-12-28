@@ -1613,10 +1613,15 @@ def sensitivity(
         pinned = lever.key in held or (
             isinstance(lever.key, tuple) and bool(held & set(lever.key))
         )
-        if timed and lever.name == "repair.q" and lever.value >= 1.0:
-            # Minimal repair (q = 1) is the one imperfect repair the
-            # values over time take: the derivative in q does not exist
-            # there, so the lever is left out of the report.
+        if (
+            timed
+            and lever.name == "repair.q"
+            and lever.value >= 1.0
+            and rbd._imperfect[lever.node].kijima == "kijima2"
+        ):
+            # Minimal repair (q = 1) is the one Kijima II repair the
+            # values over time take: there is none beside it to take the
+            # slope in q from, so the lever is left out of the report.
             continue
         system = None
         for quantity in quantities:

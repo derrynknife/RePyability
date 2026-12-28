@@ -69,14 +69,14 @@ def test_a_cold_standby_is_analytic_under_k_out_of_n(
 
 
 def simulated_standby_rbd() -> NonRepairableRBD:
-    # Two units operating with two warm spares that differ: no closed form
+    # Three units operating with two warm spares that differ: no closed form
     # or numerical method, so only the simulations take the node.
     unit = surv.Weibull.from_params([5, 1.1])
     other = surv.Weibull.from_params([4, 1.5])
-    units = [unit, unit, unit, other]
+    units = [unit, unit, unit, unit, other]
     return NonRepairableRBD(
         [(1, 7), (7, 8)],
-        {7: StandbyModel(units, k=2, dormancy_factor=0.5)},
+        {7: StandbyModel(units, k=3, dormancy_factor=0.5)},
     )
 
 
