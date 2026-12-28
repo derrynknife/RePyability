@@ -168,6 +168,8 @@ Not yet single:
 | UC-236 | One bin of spares for pumps drawn at several levels, and a sub-system's own tasks, tests and crews with a shelf | **Built**: `spares_stock(method="simulate", parts=)`, a component's `"spares"` at any level |
 | UC-237 | Sizing a shelf by simulation in seconds and not minutes | **Built**: numba's loop takes the shelves of plain components |
 | UC-238 | The most that a budget buys, when it falls between two points of the front | **Built**: `spares_allocation(budget=)` spends what is left |
+| UC-252 | A pump whose repairs undo part of the wear since the last one: how often it fails and how long it is down over the first years, and at which failure or age to replace it | **Built**: a `"repair"` by Kijima I in the values over time and, replaced, in the long run and the best age, numerical |
+| UC-253 | A pump whose repairs undo part of all its wear: where it settles, and whether to replace it after so many failures | **Built**: a `"repair"` by Kijima II in the long run, in closed form for a Weibull life |
 
 ## How a use case is added
 
@@ -8771,3 +8773,58 @@ coarsest grid's refusal.
     is a knapsack.
   - Where the budget cannot bring every base up, `"log-availability"` has nothing
     to choose by (the product is 0), and brings up the bases that it can.
+
+### UC-252: "The workshop does a fair job, not a new pump. How bad does it get, and when do I stop repairing it?"
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever keeps a pump that wears out and is repaired in
+  about a day, each repair making good part of the wear since the last. Its
+  first years had to be simulated, and so had the age to replace it at.
+- **What they know, and what they want back.** The life, the repair times, the
+  share `q` of the wear that a repair leaves (Kijima I). The share of the time it
+  is up, the failures and the cost, by any date; and once it is replaced at a
+  failure or at an age, the same in the long run and the best age.
+- **Today** (by hand). The time to the second failure of a unit with instant
+  repairs is one integral over the first, `F(s)`: `P(S_2 <= t) = integral of (1 -
+  R(q s + t - s) / R(q s)) dF(s)`. At `q = 0` it is the renewal's, at `q = 1` a
+  Poisson process's, `1 - exp(-H) (1 + H)`.
+- **How it is solved.** After every repair the pump's virtual age is `q` times
+  the hours it has run, so its failures are a chain in that one number, in
+  running hours. The repairs do not touch it: they are added after, as for minimal
+  repair (#318's sum over the failures so far, `_minimal_repair`). The chain is
+  followed on lines laid closely where its chances change, at three steps
+  (`_virtual_age.FailureTimes`), and far on, where it fails so often that its age
+  hardly moves between failures, by a formula that is checked against the chain.
+  Replaced, a cycle ends at the `N`-th failure or the age.
+- **Proof.** `docs/proofs/lean`, `ImperfectRepair.lean`: the virtual age, and the
+  chance of running on given the last failure.
+- **Checks.** `test_virtual_age.py`; the accuracy problems `undone_in_part` and
+  `undone_in_part_for_good`, which work each failure's density out from the last's
+  by the trapezoidal rule.
+- **Learned / open questions.** A life that cannot end before a set time has each
+  failure begin at a time of its own, and lines spaced by the hazard alone missed
+  the second's by 2%. Over time a pump that is also replaced is still simulated: it
+  is a renewal of its cycle. A few hundred failures in a window take seconds.
+
+### UC-253: "The overhaul takes years off it, whatever its age. So where does it settle?"
+
+- **Status.** Built.
+- **Who asks, and why.** As UC-252, where each repair makes good a share of all the
+  wear and not only of the last stretch's (Kijima II).
+- **What they know, and what they want back.** As UC-252; the long run's share of
+  the time up, failures and cost, repaired for ever or replaced at a failure.
+- **Today** (by hand). For a Weibull life in units of its cumulative hazard, the
+  next failure's is `q**beta` times the last's and an exponential's of mean 1
+  more: at `beta = 1` the unit fails at its rate, whatever `q`; at `q = 0` it is as
+  new; and between them the mean time between failures is `alpha Gamma(1 + 1 /
+  beta)` times the product over `j` of `(1 - q r**j) / (1 - r**(j + 1))`, `r =
+  q**beta`.
+- **How it is solved.** The age it fails at is a chain of its own, and in the long
+  run it runs `(1 - q)` times that age's mean between failures
+  (`_virtual_age.AgesAtFailure`). A Weibull life has the closed form, and any other
+  the chain on lines of age.
+- **Proof.** `ImperfectRepair.lean`: the chain, the mean time between failures and
+  the closed form.
+- **Checks.** As UC-252.
+- **Learned / open questions.** Over time, and replaced at an age, it is simulated:
+  the time it has run does not tell its age, and both would have to be followed.

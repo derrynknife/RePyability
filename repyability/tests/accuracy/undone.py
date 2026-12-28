@@ -12,7 +12,7 @@ import math
 
 import numpy as np
 import surpyval as surv
-from scipy import interpolate, optimize, stats
+from scipy import interpolate, optimize, special, stats
 
 from repyability import RepairableRBD
 from repyability.tests.accuracy.mended import (
@@ -35,33 +35,52 @@ def closer(few, more):
     return more + (more - few) / 3
 
 
-def failures(life, q: float, until: float, most: int, steps: int):
-    """The logs of times to ``until`` and, for each of ``most`` failures of a
-    unit mended by Kijima I, how fast it comes at each, by the log of the
-    time."""
-    early = math.log(life.ppf(1e-13))
+class Failures:
+    """How fast each of ``most`` failures of a unit mended by Kijima I comes,
+    to a time ``until``: at points even in ``v = log t + w t / until``, close
+    in the log of the time while it is short and in the time after."""
 
-    def followed(steps):
-        v, step = np.linspace(early, math.log(until), steps + 1, retstep=True)
-        s = np.exp(v)
-        last, now = s[None, :], s[:, None]
+    def __init__(self, life, q: float, until: float, most: int):
+        early = life.ppf(1e-7)
+        self.weight = math.log(until / early) / until
+        ends = self.place(np.array([early, until]))
+        steps, few = 500, None
+        while True:
+            v, step = np.linspace(*ends, steps + 1, retstep=True)
+            more = self.followed(life, q, most, v, step)
+            if few is not None:
+                off = abs(few - more[:, ::2]).max()
+                if off < 0.01 * more.max():
+                    break
+                assert steps < 4000, "the steps do not settle"
+            steps, few = 2 * steps, more
+        #: The points, their times, and how fast each failure comes at each,
+        #: by ``v``. (The first is known; the rest are smooth.)
+        self.v = v[::2]
+        self.t = self.time(self.v)
+        self.comes = np.maximum(closer(few, more[:, ::2]), 0.0)
+
+    def place(self, t):
+        return np.log(t) + self.weight * t
+
+    def time(self, v):
+        x = special.wrightomega(v + math.log(self.weight))
+        return x / self.weight
+
+    def followed(self, life, q, most, v, step):
+        s = self.time(v)
+        slope = s / (1 + self.weight * s)
         with np.errstate(over="ignore", invalid="ignore"):
             density = np.exp(
-                life.logpdf(np.maximum(now - (1 - q) * last, 0.0))
-                - life.logsf(q * last)
+                life.logpdf(np.maximum(s[:, None] - (1 - q) * s, 0.0))
+                - life.logsf(q * s)
             )
-        moves = np.tril(density) * now * step
-        moves[np.diag_indices(steps + 1)] /= 2
-        out = [life.pdf(s) * s]
+        moves = np.tril(density) * slope[:, None] * step
+        moves[np.diag_indices(len(v))] /= 2
+        out = [life.pdf(s) * slope]
         while len(out) < most:
             out.append(moves @ out[-1])
-        return v, np.array(out)
-
-    (_, few), (v, more) = followed(steps), followed(2 * steps)
-    v, fine = v[::2], closer(few, more[:, ::2])
-    # (The first is known, and the others are smooth enough for the rule.)
-    assert abs(few - more[:, ::2]).max() < 0.03 * fine.max()
-    return v, np.maximum(fine, 0.0)
+        return np.array(out)
 
 
 class UndoneInPart(AsItWas):
@@ -86,14 +105,16 @@ class UndoneInPart(AsItWas):
 
     def fails(self, whole, age):
         if self.comes is None:
-            v, out = failures(self.life, self.q, self.until, 3 * MOST, 1200)
+            self.failures = Failures(self.life, self.q, self.until, 3 * MOST)
+            v, out = self.failures.v, self.failures.comes
             # (No more than are ever seen.)
             seen = np.trapezoid(out, v, axis=1) > 1e-16
             self.comes = interpolate.CubicSpline(v, out[seen].T)
-        v = np.log(age)
+        v = self.failures.place(age)
         out = np.where((v < self.comes.x[0])[:, None], 0.0, self.comes(v))
+        slope = 1 / age + self.failures.weight
         yield self.life.pdf(age)
-        yield from np.maximum(out[:, 1:] / age[:, None], 0.0).T
+        yield from np.maximum(out[:, 1:] * slope[:, None], 0.0).T
         yield np.zeros(len(age))
 
 
@@ -136,13 +157,13 @@ def undone_in_part(rng):
 
 
 def ages(life, q: float, most: int, m: int):
-    """The logs of ages, how fast each of ``most`` failures of a unit mended
-    by Kijima II comes at each, and how fast they do in the long run."""
-    low, high = np.log([life.ppf(1e-13), life.isf(1e-13)])
+    """The mean age at each of ``most`` failures of a unit mended by Kijima
+    II, and in the long run; ``m`` steps are a repair's share of an age."""
+    low = math.log(life.ppf(1e-13))
 
-    def followed(m):
-        # (Even steps of which so many are a repair's share of the age.)
+    def followed(m, least):
         step = -math.log(q) / m
+        high = math.log(life.isf(least))
         v = low + step * np.arange(int((high - low) / step) + 2)
         y = np.exp(v)
         with np.errstate(over="ignore", invalid="ignore"):
@@ -157,9 +178,17 @@ def ages(life, q: float, most: int, m: int):
         # What a failure leaves as it is, of a chance of 1 in all.
         still = np.eye(len(v)) - moves + step * out[0][:, None]
         out.append(np.linalg.solve(still, out[0]))
-        return [float(np.sum(g * y) * step) for g in out]
+        return np.array(out) * y * step
 
-    return closer(np.array(followed(m)), np.array(followed(2 * m)))
+    # (As far as next to none are older: it may age far past a new unit's
+    # life where its hazard falls.)
+    least = 1e-13
+    while True:
+        few = followed(m, least)
+        if few[-1, -1] < 1e-10 * few[-1].sum():
+            break
+        least **= 1.5
+    return closer(few.sum(axis=1), followed(2 * m, least).sum(axis=1))
 
 
 @drawn("each failure's density from the last's, by quadrature")
@@ -178,12 +207,11 @@ def undone_in_part_for_good(rng):
 
     # A cycle's time up, its failures, and the chances that it ends with one
     # or at the age.
-    v, comes = failures(life, q, age, 3 * MOST, 1500)
-    t = np.exp(v)
-    by = interpolate.CubicSpline(v, comes, axis=1).antiderivative()(v)
-    by += life.cdf(t[0]) * (np.arange(len(by)) == 0)[:, None]
-    ran = interpolate.CubicSpline(v, comes * t, axis=1).integrate(v[0], v[-1])
-    last = by[:, -1]
+    known = Failures(life, q, age, 3 * MOST)
+    rises = interpolate.CubicSpline(known.v, known.comes, axis=1)
+    runs = interpolate.CubicSpline(known.v, known.comes * known.t, axis=1)
+    last, ran = (r.integrate(*known.v[[0, -1]]) for r in (rises, runs))
+    last[0] = life.cdf(age)
     kinds = {
         "kijima1 age": (age, last.sum(), 0.0, 1.0),
         "kijima1 first": (

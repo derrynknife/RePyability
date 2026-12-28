@@ -1355,6 +1355,18 @@ and tested against).
   new unit's curve. A curve that may change at once says when
   (`may_jump`, `_point_availability.curve_jumps`): a rate of change is
   taken from one side of it (`_rates`).
+- **A unit that its repairs do not renew is followed by one number**
+  (`_virtual_age.py`; UC-252, UC-253; proven in `ImperfectRepair.lean`):
+  under Kijima I its age after a repair is `q` times the time it has run, so
+  its failures are a chain in that time (`FailureTimes`), and under Kijima II
+  one in the age it fails at (`AgesAtFailure`). Repairs' lengths are added
+  after, in the one sum that minimal repair has
+  (`_minimal_repair.later_failures`). The lines a chain is on are laid where
+  its chances change (`_laid`): a new kind of kink in a life goes there.
+  Neither tells the other's number, so what needs both (Kijima II over time
+  or replaced at an age) is refused (`_requirements`). `test_virtual_age.py`
+  checks them by quadrature, closed forms and the simulation.
+
 - **An MTTF is integrated on pieces that start at its models' kinks**
   (`repyability/rbd/_mean_lifetime.py`, #229): every kink
   (`model_kinks`: a numerical curve's grid, where a support starts)

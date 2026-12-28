@@ -106,7 +106,9 @@ the long run, of:
   is of a fixed length, unless they are a pair of which one is needed;
 - units replaced on set dates or on condition of which some are dead on
   arrival, where a repair takes time;
-- units that a repair or a service restores only partly;
+- units that a repair restores only partly, but by a Kijima model where [the
+  guide](guide/repairable.md#imperfect-repair) says that they are worked out,
+  and units that a service restores only partly;
 - tested units that are upgraded and of which some are dead on arrival or
   never fail, and units whose test can take longer than the time between
   tests.
@@ -238,7 +240,7 @@ correction never lets a result be further off.
 <!-- accuracy:start -->
 RePyability 0.22 against version 1 of the standard: 86,969 results of 687 problems, the drawn ones for 20 seeds each.
 
-Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 140 results of one problem. And `Repairable.cost`, `cost_rate`, `find_optimal_overhaul_interval` and `optimal_overhaul_policy` of units under imperfect repair, worked out since: 332 results of one problem, none off by more than 0.00001%. And a `StandbyModel` with several units operating and warm spares all alike, on its own and in a diagram, worked out since: 264 results of one problem for 30 seeds, none off by more than 0.0001%, and its draws within 2.9 standard errors.
+Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 140 results of one problem. And `Repairable.cost`, `cost_rate`, `find_optimal_overhaul_interval` and `optimal_overhaul_policy` of units under imperfect repair, worked out since: 332 results of one problem, none off by more than 0.00001%. And a `StandbyModel` with several units operating and warm spares all alike, on its own and in a diagram, worked out since: 264 results of one problem for 30 seeds, none off by more than 0.0001%, and its draws within 2.9 standard errors. And units whose repairs undo a part of their wear (Kijima I over time, and replaced in the long run; Kijima II in the long run), worked out since: 772 results of two problems for 32 and 42 seeds, none off by more than 0.04%.
 
 | Result | Checks | Refused | Warned | Worst error |
 | --- | ---: | ---: | ---: | ---: |
