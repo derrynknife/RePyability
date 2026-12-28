@@ -1104,7 +1104,7 @@ def test_a_run_beside_a_tied_set_conditional_on_what_it_simulates():
     worn = {
         "reliability": W([800.0, 2.0]),
         "repairability": E([1 / 15]),
-        "repair": {"model": "kijima1", "q": 0.5},
+        "repair": {"model": "kijima2", "q": 0.5},
     }
     rbd = RepairableRBD(
         [("in", "a"), ("in", "b"), ("a", "c"), ("b", "c")]
