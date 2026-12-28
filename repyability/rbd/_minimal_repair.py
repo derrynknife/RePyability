@@ -21,6 +21,8 @@ from typing import Callable, Dict, Iterable, Iterator
 
 import numpy as np
 
+from repyability.utils.vectors import dot
+
 from ._point_availability import (
     _EARLY_BEND,
     _EARLY_GRIDS,
@@ -114,7 +116,7 @@ class PoissonFailures:
 #: sums (see ``later_failures``): about as many failures as the unit can
 #: have in the window.
 _MINIMAL_TERMS = 20_000
-#: The powers' sum is cut once what is left of it is below this.
+#: The powers' sum is cut once its next term is below this.
 _NEGLIGIBLE = 1e-17
 
 
@@ -141,9 +143,9 @@ def later_failures(
     Each term is a smooth function of the operating age integrated against
     a measure, which the grid keeps the mass and mean of in each cell
     (``_lattice``, the powers by FFT convolution): the error falls as the
-    square of the step, as a renewal unit's. The sum is cut once the
-    failures past ``k`` are negligible (``later`` ends) or ``k`` repairs no
-    longer fit in the window.
+    square of the step, as a renewal unit's. A term rises over the window and
+    is below the one before it, so the sum is cut once one is negligible at
+    the window's end.
     """
     from scipy import fft
 
@@ -153,7 +155,7 @@ def later_failures(
     total = np.zeros(len(spectrum), dtype=complex)
     power = repair  # G^{*k}
     for k, more in enumerate(later, 1):
-        if power.sum() < _NEGLIGIBLE:
+        if dot(more[::-1], power) < _NEGLIGIBLE:
             break
         if k > _MINIMAL_TERMS:
             raise NotImplementedError(
