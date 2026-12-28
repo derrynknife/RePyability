@@ -15,7 +15,7 @@ from scipy.stats import gamma
 
 from repyability import NonRepairableRBD, RepairableRBD, StandbyModel
 from repyability.rbd._dependent_lifetimes import (
-    ColdStandbySurvival,
+    AlikeSparesSurvival,
     InTurnSurvival,
     served_probabilities,
 )
@@ -188,7 +188,7 @@ def test_units_in_turn_that_may_not_switch_or_start(dormancy):
 
 
 def test_places_whose_spares_may_not_switch_or_start():
-    places = ColdStandbySurvival(
+    places = AlikeSparesSurvival(
         [UNIT] * 5, 2, [0.9, 1.0, 0.8], [0.6, 0.9, 0.7]
     )
     chain = MarkovStandbySurvival(
@@ -269,6 +269,16 @@ AGREEING = {
         switching_probability=0.9,
         start_probability=0.8,
     ),
+    "warm, two different operating, spares alike": StandbyModel(
+        [PUMP, W([80.0, 1.5]), W([90.0, 3.0]), W([90.0, 3.0])],
+        k=2,
+        dormancy_factor=0.4,
+        switching_probability=0.9,
+        start_probability=0.8,
+    ),
+    "hot, three operating, spares alike, may not switch": StandbyModel(
+        [PUMP] * 5, k=3, dormancy_factor=1.0, switching_probability=0.8
+    ),
     "cold, different, two operating": StandbyModel(
         [PUMP, W([80.0, 1.5]), W([90.0, 3.0]), W([90.0, 3.0])],
         k=2,
@@ -292,15 +302,30 @@ def test_exact_and_numerical_agree_with_simulation(name):
     "model, case, why",
     [
         (
-            lambda: StandbyModel([PUMP] * 3, k=2, dormancy_factor=0.5),
-            "warm standby with 2 units operating",
+            lambda: StandbyModel(
+                [PUMP] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
+            ),
+            "warm standby with 2 units operating and different spares",
             "exact for exponential units",
+        ),
+        (  # (alike but for how surely each starts)
+            lambda: StandbyModel(
+                [PUMP] * 4,
+                k=2,
+                dormancy_factor=0.5,
+                start_probability=[0.9, 0.8],
+            ),
+            "warm standby with 2 units operating and different spares",
+            "the same chances of switching in and starting",
         ),
         (
             lambda: StandbyModel(
-                [PUMP] * 3, k=2, dormancy_factor=1.0, start_probability=0.9
+                [PUMP] * 3 + [W([80, 1.5])],
+                k=2,
+                dormancy_factor=1.0,
+                start_probability=0.9,
             ),
-            "hot standby with 2 units operating",
+            "hot standby with 2 units operating and different spares",
             "always switch in and start",
         ),
         (

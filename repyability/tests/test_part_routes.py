@@ -136,6 +136,7 @@ def test_a_life_s_routes_follow_what_it_is_made_of():
         "standby, hot": ("exact", "numerical"),
         "standby, one at a time": ("numerical", "numerical"),
         "standby, two running": ("numerical", "numerical"),
+        "standby, two running, warm": ("numerical", "numerical"),
         "standby, only simulated": refused,
         "standby of units only simulated": refused,
         "standby, hot, of standbys": ("numerical", "numerical"),

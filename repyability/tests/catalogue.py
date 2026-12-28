@@ -353,7 +353,15 @@ def nonrepairable_kinds():
         "simulated standby": NonRepairableRBD(
             EDGES,
             {
-                "a": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5),
+                "a": only_simulated(),
+                **rest,
+            },
+        ),
+        "numerical warm standby": NonRepairableRBD(
+            EDGES,
+            {
+                # Two operating and two warm spares, alike.
+                "a": StandbyModel([unit] * 4, k=2, dormancy_factor=0.5),
                 **rest,
             },
         ),
@@ -408,7 +416,7 @@ def nonrepairable_kinds():
             {
                 "a": NonRepairableRBD(
                     [("s", "x"), ("x", "t")],
-                    {"x": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)},
+                    {"x": only_simulated()},
                 ),
                 **rest,
             },
@@ -1751,9 +1759,7 @@ def repairable_kinds():
             ),
             "simulated standby life": system(
                 {
-                    "reliability": StandbyModel(
-                        [life] * 3, k=2, dormancy_factor=0.5
-                    ),
+                    "reliability": only_simulated(),
                     "repairability": repair,
                 }
             ),
@@ -3170,8 +3176,10 @@ def event_tree_kinds():
 
 
 def only_simulated():
-    """Two units running with a warm spare, which only simulations take."""
-    return StandbyModel([W([100, 2])] * 3, k=2, dormancy_factor=0.5)
+    """Two units running with two warm spares that differ, which only
+    simulations take."""
+    units = [W([100, 2])] * 3 + [W([80, 1.5])]
+    return StandbyModel(units, k=2, dormancy_factor=0.5)
 
 
 def life_kinds():
@@ -3188,6 +3196,9 @@ def life_kinds():
         "standby, hot": StandbyModel([wearing] * 3, k=2, dormancy_factor=1.0),
         "standby, one at a time": StandbyModel([wearing] * 2),
         "standby, two running": StandbyModel([wearing] * 3, k=2),
+        "standby, two running, warm": StandbyModel(
+            [wearing] * 4, k=2, dormancy_factor=0.5
+        ),
         "standby, only simulated": only_simulated(),
         "standby of units only simulated": StandbyModel(
             [only_simulated(), wearing]

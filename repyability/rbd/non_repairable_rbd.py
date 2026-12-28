@@ -5129,8 +5129,8 @@ class NonRepairableRBD(RBD):
 
         Examples
         --------
-        One cold spare for one unit is worked out numerically; two units of
-        three needed working, with one warm spare, has no reliability but
+        One cold spare for one unit is worked out numerically; two units
+        working with two warm spares that differ have no reliability but
         the simulations':
 
         >>> import surpyval as surv
@@ -5141,15 +5141,14 @@ class NonRepairableRBD(RBD):
         ... )
         >>> pair.is_analytically_solvable()
         True
-        >>> trio = NonRepairableRBD(
+        >>> units = [unit] * 3 + [surv.Weibull.from_params([80, 1.5])]
+        >>> four = NonRepairableRBD(
         ...     [("s", "a"), ("a", "t")],
-        ...     {
-        ...         "a": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)
-        ...     },
+        ...     {"a": StandbyModel(units, k=2, dormancy_factor=0.5)},
         ... )
-        >>> trio.is_analytically_solvable()
+        >>> four.is_analytically_solvable()
         False
-        >>> trio.get_non_analytic_nodes()
+        >>> four.get_non_analytic_nodes()
         {'a': 'StandbyModel'}
         """
         return len(self.get_non_analytic_nodes()) == 0
@@ -5177,17 +5176,18 @@ class NonRepairableRBD(RBD):
 
         Examples
         --------
-        Two units needed of three, with the third a warm spare, have no
-        exact or numerical reliability, so what is built on it is refused,
-        and the simulations take the diagram:
+        Two units working with two warm spares that differ have no exact
+        or numerical reliability, so what is built on it is refused, and the
+        simulations take the diagram:
 
         >>> import surpyval as surv
         >>> from repyability import NonRepairableRBD, StandbyModel
         >>> unit = surv.Weibull.from_params([100, 2])
+        >>> units = [unit] * 3 + [surv.Weibull.from_params([80, 1.5])]
         >>> rbd = NonRepairableRBD(
         ...     [("s", "a"), ("a", "b"), ("b", "t")],
         ...     {
-        ...         "a": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5),
+        ...         "a": StandbyModel(units, k=2, dormancy_factor=0.5),
         ...         "b": unit,
         ...     },
         ... )

@@ -174,8 +174,10 @@ def test_a_standalone_non_repairable_keeps_its_fit():
 
 NO_RELIABILITY = [
     (
-        lambda: StandbyModel([W([100, 2])] * 3, k=2, dormancy_factor=0.5),
-        "warm standby with 2 units operating",
+        lambda: StandbyModel(
+            [W([100, 2])] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
+        ),
+        "warm standby with 2 units operating and different spares",
     ),
     (
         lambda: StandbyModel(
@@ -265,6 +267,7 @@ def test_exact_and_numerical_models_are_unchanged():
         lambda: StandbyModel([W([100, 2])] * 2, dormancy_factor=0.5),
         lambda: StandbyModel([W([100, 2]), W([80, 1.5])], dormancy_factor=1),
         lambda: StandbyModel([W([100, 2])] * 3, k=2),
+        lambda: StandbyModel([W([100, 2])] * 4, k=2, dormancy_factor=0.5),
         lambda: StandbyModel([W([100, 2]), W([80, 1.5]), E([0.01])], k=2),
         lambda: StandbyModel([W([100, 2]), W([80, 1.5])] * 2, k=2),
         lambda: StandbyModel([W([100, 2]), W([80, 1.5])] * 2, k=3),

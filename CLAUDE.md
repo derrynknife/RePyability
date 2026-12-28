@@ -731,10 +731,13 @@ and tested against).
   starts (or is lost, and the next is tried). The exact and numerical
   methods copy them: the Markov chain of exponential units
   (`_markov_standby.py`), one unit operating at a time
-  (`_dependent_lifetimes.InTurnSurvival`), spares all alike
-  (`ColdStandbySurvival`, with `served_probabilities`) and two operating
-  with spares that differ (`_two_way_tables.ColdPairSurvival`). A change
-  to one goes into the others:
+  (`_dependent_lifetimes.InTurnSurvival`), spares all alike, cold or
+  warm (`AlikeSparesSurvival`: one place at a time, which
+  `docs/proofs/lean`'s `WarmSpares` proves; `served_probabilities` for
+  cold spares of different chances) and two operating
+  with cold spares that differ (`_two_way_tables.ColdPairSurvival`). A
+  change to one goes into the others (and the draws' rules into
+  `WarmSpares.lean`):
   `test_standby_cases.py` checks the chain against closed forms, the
   numerical methods against the chain, and each against the draws (#339).
 - **A common-cause group's chains (`repyability/rbd/_ccf_chain.py`) copy

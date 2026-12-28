@@ -1656,6 +1656,65 @@ def stages_of_life(rng, mean, most=3) -> Stages:
     return Stages(((1.0, 1, 1 / mean),), **some_shares(rng))
 
 
+def taking_over(lives, kinds, needed, switches, starts, ageing):
+    """The chain of the ``needed`` units running and the others waiting,
+    and its moves: None once too few are left. Unit ``i`` is of the kind
+    ``kinds[i]``, the index of its life, and units of one kind are not told
+    apart."""
+
+    def called(running, waiting):
+        """``(chance, state)`` once the spares ``waiting`` are called on,
+        in order, until enough are ``running``."""
+        if len(running) == needed:
+            yield 1.0, (tuple(sorted(running, key=repr)), waiting)
+        elif not waiting:
+            yield 1.0, None
+        else:
+            (unit, stage), *rest = waiting
+            works, begins = switches[unit - needed], starts[unit - needed]
+            yield 1 - works, None
+            for chance, after in called(running, tuple(rest)):
+                yield works * (1 - begins) * chance, after
+            for chance, after in called(
+                (*running, (unit, stage)), tuple(rest)
+            ):
+                yield works * begins * chance, after
+
+    def moves(state):
+        running, waiting = state or ((), ())
+        for i, (unit, stage) in enumerate(running):
+            others, (route, left) = running[:i] + running[i + 1 :], stage
+            rate = lives[unit].rate(stage)
+            if left > 1:
+                after = tuple(
+                    sorted((*others, (unit, (route, left - 1))), key=repr)
+                )
+                yield rate, (after, waiting), {}
+                continue
+            for chance, after in called(others, waiting):
+                yield rate * chance, after, {}
+        for i, (unit, stage) in enumerate(waiting):
+            # One that dies as it waits is passed over.
+            route, left = stage
+            still = ((unit, (route, left - 1)),) if left > 1 else ()
+            yield (
+                ageing * lives[unit].rate(stage),
+                (running, waiting[:i] + still + waiting[i + 1 :]),
+                {},
+            )
+
+    start: dict = {}
+    for drawn_ in itertools.product(*(begun(lives[i]) for i in kinds)):
+        units = tuple(
+            (i, stage) for i, (_, stage) in zip(kinds, drawn_) if stage
+        )
+        chance = math.prod(share for share, _ in drawn_)
+        state = (units[:needed], units[needed:])
+        state = state if len(units) >= needed else None
+        start[state] = start.get(state, 0.0) + chance
+    return Chain(start, moves), moves
+
+
 @drawn("every state followed (chain.Chain), its rules from the docstring")
 def spares(rng):
     """Two to four units, some of them spares: cold, warm or hot, whose
@@ -1682,55 +1741,9 @@ def spares(rng):
         start_probability=starts,
     )
 
-    def called(running, waiting):
-        """``(chance, state)`` once the spares ``waiting`` are called on,
-        in order, until enough are ``running``."""
-        if len(running) == needed:
-            yield 1.0, (tuple(sorted(running)), waiting)
-        elif not waiting:
-            yield 1.0, None
-        else:
-            (unit, stage), *rest = waiting
-            works, begins = switches[unit - needed], starts[unit - needed]
-            yield 1 - works, None
-            for chance, after in called(running, tuple(rest)):
-                yield works * (1 - begins) * chance, after
-            for chance, after in called(
-                (*running, (unit, stage)), tuple(rest)
-            ):
-                yield works * begins * chance, after
-
-    def moves(state):
-        running, waiting = state or ((), ())
-        for i, (unit, stage) in enumerate(running):
-            others, (route, left) = running[:i] + running[i + 1 :], stage
-            rate = lives[unit].rate(stage)
-            if left > 1:
-                after = tuple(sorted((*others, (unit, (route, left - 1)))))
-                yield rate, (after, waiting), {}
-                continue
-            for chance, after in called(others, waiting):
-                yield rate * chance, after, {}
-        for i, (unit, stage) in enumerate(waiting):
-            # One that dies as it waits is passed over.
-            route, left = stage
-            still = ((unit, (route, left - 1)),) if left > 1 else ()
-            yield (
-                ageing * lives[unit].rate(stage),
-                (running, waiting[:i] + still + waiting[i + 1 :]),
-                {},
-            )
-
-    start: dict = {}
-    for drawn_ in itertools.product(*map(begun, lives)):
-        units = tuple(
-            (i, stage) for i, (_, stage) in enumerate(drawn_) if stage
-        )
-        chance = math.prod(share for share, _ in drawn_)
-        state = (units[:needed], units[needed:])
-        state = state if len(units) >= needed else None
-        start[state] = start.get(state, 0.0) + chance
-    chain = Chain(start, moves)
+    chain, moves = taking_over(
+        lives, range(count), needed, switches, starts, ageing
+    )
     steps = steps_for(rng)
     at = chain.follow(steps, step=1e-3)
     yield from compared(
@@ -1745,6 +1758,44 @@ def spares(rng):
             if sum(life.never > 0 for life in lives) >= needed
             else ended(chain)
         ),
+    )
+
+
+@drawn("every state followed (chain.Chain), its rules from the docstring")
+def many_spares_alike(rng):
+    """Two to four units running, of any kinds, and two to five spares all
+    alike: cold, warm or hot, with one chance that a switch works and one
+    that a spare starts."""
+    needed, count = int(rng.integers(2, 5)), int(rng.integers(2, 6))
+    ageing = float(rng.choice([0.0, rng.uniform(0.01, 0.99), 0.5, 1.0]))
+    # (Few stages where many run, so that the states stay few.)
+    lives = [stages_of_life(rng, m, 1) for m in lengths(rng, needed)]
+    if needed == 2:
+        lives[0] = stages_of_life(rng, 1.0, 3)
+    lives.append(stages_of_life(rng, 1.0, 5 - needed))
+    sure = any(life.at_once for life in lives)
+    works, begins = (1.0 if sure else sometimes(rng) for _ in range(2))
+    model = StandbyModel(
+        [life.model() for life in lives[:needed]]
+        + [lives[needed].model()] * count,
+        k=needed,
+        switching_probability=works,
+        dormancy_factor=ageing,
+        start_probability=begins,
+    )
+    kinds = [*range(needed), *[needed] * count]
+    chain, moves = taking_over(lives, kinds, needed, [works], [begins], ageing)
+    steps = steps_for(rng)
+    at = chain.follow(steps, step=1e-3)
+    ever = sum(lives[i].never > 0 for i in kinds) >= needed
+    yield from compared(
+        "StandbyModel",
+        model,
+        steps * 1e-3,
+        at.probability(lambda state: state is not None),
+        at.probability(lambda state: state is None),
+        ending(at, moves),
+        math.inf if ever else ended(chain),
     )
 
 

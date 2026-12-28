@@ -12,5 +12,7 @@ import RepyabilityProofs.FromGraph
 import RepyabilityProofs.Method
 import RepyabilityProofs.MethodProof
 import RepyabilityProofs.FoldProof
+import RepyabilityProofs.WarmSpares
+import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.Examples
 import RepyabilityProofs.Axioms

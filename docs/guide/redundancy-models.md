@@ -81,6 +81,8 @@ may_not_start = StandbyModel([pump] * 3, start_probability=0.8)
 may_not_start.sf(200)   # -> 0.6133   against 0.786 if both spares always start
 StandbyModel([pump, pump], dormancy_factor=0.3, switching_probability=0.9).sf(150)
 # -> 0.4439   warm, against 0.4815
+StandbyModel([pump] * 4, k=2, dormancy_factor=0.3, start_probability=0.8).sf(100)
+# -> 0.6493   two running and two warm spares, against 0.7737
 ```
 
 With two exponential units of rate `λ` and one warm spare, for example, the
@@ -98,9 +100,15 @@ two probabilities).
 | Hot, any units (any `k`), perfect switching and starts | Exact: `k`-out-of-`n` of the units, each working independently. |
 | Any other arrangement of Exponential units: different rates, any `k`, any dormancy, spares that may fail to switch in or start | Exact: a Markov chain of which units are left, operating or waiting, followed by uniformization (each probability, of working or of having failed, to full precision however small). A chain of more than 200 states (many different units, warm) is simulated, saying so. |
 | `k = 1`, any units, any dormancy | Numerical: when each unit is called on, worked out from when the one before it was. |
-| Cold, `k ≥ 2`, spares all alike | Numerical: each operating position runs one life after another, and the arrangement fails at the `n − k + 1`-th failure in all. |
+| `k ≥ 2`, spares all alike, cold, warm or hot | Numerical: each operating position runs one life after another, whatever happens at the others, and the arrangement fails when they have needed more spares between them than there are. |
 | Cold, `k = 2`, spares that differ | Numerical: from the last spare back to the first, the chances after it is called on, given how much longer the other operating unit runs. |
-| Everything else: warm with `k ≥ 2`, hot with `k ≥ 2` and spares that may fail to switch in or start, cold with `k ≥ 3` and spares that differ, each of units not all Exponential | None: the arrangement draws lifetimes for the system's simulations, and `is_simulated` is `True`. Which spare goes where, and how much each operating unit and spare has aged, branch with the order of the failures; the refusal says so. |
+| Everything else: spares that differ, warm with `k ≥ 2`, hot with `k ≥ 2` where they may fail to switch in or start, or cold with `k ≥ 3`, each of units not all Exponential | None: the arrangement draws lifetimes for the system's simulations, and `is_simulated` is `True`. Which spare goes where, and how much each operating unit and spare has aged, branch with the order of the failures; the refusal says so. |
+
+Spares are alike when they are of one life model and, unless cold, have one
+chance of switching in and one of starting. The units that start operating
+may differ. That the operating positions can then be worked out one at a time,
+with any lives and any `dormancy_factor`, is
+[proven and machine-checked](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean).
 
 A numerical one gives the chance of failing and the chance of working each
 to the [accuracy standard](../accuracy.md), or warns. The first question

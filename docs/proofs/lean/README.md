@@ -3,14 +3,16 @@
 [Lean](https://lean-lang.org) checks every step of the proofs in this folder. What is left to a reader is whether a
 theorem says what it should: its statement and the definitions in it.
 
-There are two things here:
+There are three things here:
 
 1. **A proof of the method.** The reliability that RePyability works out for a diagram is always what adding up every
    combination of working and failed parts gives.
 2. **A calculator and a check.** A proof covers the method, not our Python. So there is also a small program, proven right,
    and a script that runs it beside RePyability on many random diagrams.
 
-Both are for independent parts at one moment: series, parallel, votes, any mesh of these, and parts drawn in more than one place.
+   Both are for independent parts at one moment: series, parallel, votes, any mesh of these, and parts drawn in more than one place.
+3. **A proof about spares over time.** Several units run and alike spares wait, cold or warm. Its reliability can be worked out one
+   running place at a time. See [Spares that wait](#spares-that-wait).
 
 ## What a diagram means
 
@@ -84,6 +86,41 @@ Some of the Lean differs in form. The Python runs its searches on a stack, and t
 path sets or steps come to "always works" as such; in the Lean it is a plan without steps, whose value is 1. A part drawn twice is
 kept out of the groups in the Python from the start, and in the Lean only while two of its places are left, so the Lean allows more.
 The Python makes a voting group only for a vertex that needs two or more; the Lean allows one.
+
+## Spares that wait
+
+`k` places each run a unit, and spares wait in line. When a unit fails, the next spare takes its place, and the group ends at the
+first failure that no spare is left for. A waiting spare may age, at `κ` times the rate of a running one (`dormancy_factor`), so it may
+be dead when it is called. `RepyabilityProofs/WarmSpares.lean` says this, and is the file to compare with the guide.
+
+This looks as if it had to be simulated: which spare goes where, and how old everything is, depends on the order of the failures. But a
+spare called at time `c` has used up `κ c` of its life, whichever place calls it. So what happens at a place depends on when it calls,
+and not on the other places. With spares that are alike it does not matter which goes where either. So each place can be followed all by
+itself, as if every spare were its own, and only the number of spares taken links them:
+
+> the chance that the group runs at `t` with `s` spares is the sum, over every way in which the places can have taken `s` spares or
+> fewer between them, of the product of each place's chance of running at `t` having taken just that many.
+
+And a place's chance of running having taken just `n` spares is its reliability with `n` spares less its reliability with `n - 1`.
+
+| In one sentence | For which spares | Theorem |
+| --- | --- | --- |
+| The reliability of the group is that sum. | Alike and independent, of any life, ageing at any rate; first units of any lives, alike or not | `warm_spares` |
+| It still is where a switch may fail, which ends the group, or a spare may not start, when the next is called. | The same, with the same chances for every spare | `warm_spares_or_not` |
+| It is so of any rule for taking over, as long as what a place becomes depends on the place and the spare alone and never ends earlier. | Alike and independent | `group_is_its_places` |
+| A place without a spare ends with its first unit. With one spare more, it has ended by `t` with the chance `∫ F(t - (1 - κ) c) dG(c)` over `c ≤ t`: `F` is the spare's life, and `G` says when the place calls on that spare. | Alike and independent, of any life | `endsAt_zero`, `endsAt_succ` (and `lasts_one`) |
+
+All are in `WarmSparesProof.lean`. Lives are any probability distributions: with densities or without, with units dead on arrival or
+that never fail (a life past any time that is asked about).
+
+| Python | Lean |
+| --- | --- |
+| `StandbyModel`'s draws (`_played`, `_random_warm`) | `life`, with `warm`, or with `warmOrNot` where a switch or a start may fail |
+| `AlikeSparesSurvival._chances`: the counts of spares taken | the sum over `shares` |
+| `InTurnSurvival.ends_with` (`calls`, where every switch and start is sure) | `endsAt`, as `lasts` with one place |
+
+The integral itself is worked out numerically, and that is not proven: the package's tests compare it with exact chains, with closed
+forms and with a million draws.
 
 ## How to check it
 
@@ -184,7 +221,10 @@ one moment, one number at a time, and diagrams that are valid.
   short and not proven.
 - **Lean itself**: its kernel, which checks the proofs, and its compiler and its library of whole numbers, on which the calculator runs.
 - **Everything else RePyability does with a diagram**: path and cut sets as answers of their own, importances, lifetimes, common-cause
-  failures, capacities, and anything over time. A dependence between parts is outside these theorems.
+  failures, capacities, and anything over time but [spares that wait](#spares-that-wait). Any other dependence between parts is
+  outside these theorems.
+- **Spares that differ, and the integral for one place where a switch or a start may fail.** The first is another problem. For the
+  second the Lean shows what the place's chances have to be, but not the formula that the Python integrates.
 
 ## The files
 
@@ -198,5 +238,6 @@ one moment, one number at a time, and diagrams that are valid.
 - `RepyabilityProofs/Solve.lean`: the search that solves each state once, which both ways of making the steps share.
 - `RepyabilityProofs/FromPaths.lean`, `FromGraph.lean`: the two ways.
 - `RepyabilityProofs/Method.lean`: the whole method. `MethodProof.lean` and `FoldProof.lean`: that it is right.
+- `RepyabilityProofs/WarmSpares.lean`: what spares that wait mean. `WarmSparesProof.lean`: that the places can be taken one at a time.
 - `RepyabilityProofs/Examples.lean`: small diagrams, worked through.
 - `RepyabilityProofs/Axioms.lean`: what the theorems rest on.
