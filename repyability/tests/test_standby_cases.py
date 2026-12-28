@@ -166,7 +166,7 @@ def test_a_chain_too_large_is_simulated_saying_why():
     rates = [0.01 * (1 + j / 10) for j in range(12)]
     with pytest.raises(TooManyStates, match=f"more than {MAX_STATES}"):
         MarkovStandbySurvival(rates, 2, 0.5, [1.0] * 10, [1.0] * 10)
-    model = StandbyModel([E([r]) for r in rates], k=2, dormancy_factor=0.5)
+    model = StandbyModel([E([r]) for r in rates], k=3, dormancy_factor=0.5)
     assert model.is_simulated
     with pytest.raises(NotImplementedError, match="200 states"):
         model.sf(10.0)
