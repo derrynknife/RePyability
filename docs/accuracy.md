@@ -108,7 +108,7 @@ the long run, of:
   arrival, where a repair takes time;
 - units that a repair restores only partly, but by a Kijima model where [the
   guide](guide/repairable.md#imperfect-repair) says that they are worked out,
-  and units that a service restores only partly;
+  and units that a service restores only partly on set dates or on condition;
 - tested units that are upgraded and of which some are dead on arrival or
   never fail, and units whose test can take longer than the time between
   tests.
@@ -240,7 +240,7 @@ correction never lets a result be further off.
 <!-- accuracy:start -->
 RePyability 0.22 against version 1 of the standard: 86,969 results of 687 problems, the drawn ones for 20 seeds each.
 
-Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 140 results of one problem. And `Repairable.cost`, `cost_rate`, `find_optimal_overhaul_interval` and `optimal_overhaul_policy` of units under imperfect repair, worked out since: 332 results of one problem, none off by more than 0.00001%. And a `StandbyModel` with several units operating and warm spares all alike, on its own and in a diagram, worked out since: 264 results of one problem for 30 seeds, none off by more than 0.0001%, and its draws within 2.9 standard errors. And a `StandbyModel` with two units operating and warm or hot spares that differ, worked out since: 800 results of one problem for 400 seeds, none off by more than 0.01%. And units whose repairs undo a part of their wear (Kijima I over time, and replaced in the long run; Kijima II in the long run), worked out since: 772 results of two problems for 32 and 42 seeds, none off by more than 0.04%. And the values over time of units under a load or on a duty that changes: 600 results of one problem, none off by more than 0.05%.
+Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 140 results of one problem. And `Repairable.cost`, `cost_rate`, `find_optimal_overhaul_interval` and `optimal_overhaul_policy` of units under imperfect repair, worked out since: 332 results of one problem, none off by more than 0.00001%. And a `StandbyModel` with several units operating and warm spares all alike, on its own and in a diagram, worked out since: 264 results of one problem for 30 seeds, none off by more than 0.0001%, and its draws within 2.9 standard errors. And a `StandbyModel` with two units operating and warm or hot spares that differ, worked out since: 800 results of one problem for 400 seeds, none off by more than 0.01%. And units whose repairs undo a part of their wear (Kijima I over time, and replaced in the long run; Kijima II in the long run), worked out since: 772 results of two problems for 32 and 42 seeds, none off by more than 0.04%. And the values over time of units under a load or on a duty that changes: 600 results of one problem, none off by more than 0.05%. And units that a service by age restores only partly, worked out since: 1,583 results of 5 problems, none off by more than 0.02%.
 
 | Result | Checks | Refused | Warned | Worst error |
 | --- | ---: | ---: | ---: | ---: |

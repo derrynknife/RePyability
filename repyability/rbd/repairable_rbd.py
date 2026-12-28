@@ -294,8 +294,8 @@ class RepairableRBD(RBD):
           leave the unit as if that old, whatever its age before (an
           overhaul that leaves a pump as if 3,000 hours old; 0 renews it),
           its next life drawn given that age from the end of the task;
-          simulated, as a ``"restoration"`` is, and not given with one. The
-          age is the life's own: with a ``"duty"``, operating time.
+          worked out where a ``"restoration"`` is, and not given with one.
+          The age is the life's own: with a ``"duty"``, operating time.
           A ``"restoration"`` makes each task restore the unit only
           partly, by Kijima's virtual-age models, under the ``"age"``,
           ``"block"`` and ``"condition"`` policies: a dict of a
@@ -325,11 +325,13 @@ class RepairableRBD(RBD):
           charged ``"replacement_cost"`` (a number or a distribution, by
           default the task's ``"cost"``); only that task uses a spare.
           Not taken with a ``"calendar"`` policy, a ``"level"`` or an
-          ``"opportunity"``. The exact methods refuse such a component,
-          and the simulations follow it, in Python; started from a
-          state, it takes its ``virtual_age`` at its last action and its
-          ``age`` since (and its ``since_scheduled``), but not with
-          ``"replace_every"``.
+          ``"opportunity"``. Under ``"age"``, where a repair renews the
+          unit, its values from new and in the long run are worked out
+          (its age after its tasks is then known beforehand); otherwise
+          the exact methods refuse such a component. The simulations
+          follow it, in Python; started from a state, they take its
+          ``virtual_age`` at its last action and its ``age`` since (and
+          its ``since_scheduled``), but not with ``"replace_every"``.
           ``"inspection"`` makes the component's failures *hidden*: a
           failure takes it down, but nobody knows until an inspection (a
           proof test) finds it, and only then does its repair start. It

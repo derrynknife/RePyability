@@ -132,7 +132,8 @@ def _node_cost_rate(
         if key in node_costs
     )
     preventive = node_costs.get("preventive_cost")
-    if (per_action or preventive is not None) and not forced:
+    priced = (preventive, node_costs.get("replacement_cost")) != (None, None)
+    if (per_action or priced) and not forced:
         failures, maintained = _node_actions(
             rbd, node, availability, working, broken
         )
@@ -150,6 +151,14 @@ def _node_cost_rate(
             rate += _mean_cost(node_costs.get("replace_cost", 0.0)) * replaced
         else:
             rate += per_action * failures
+        replacing = node_costs.get("replacement_cost")
+        if replacing is not None and maintained > 0.0:
+            # The task that replaces a unit that the others restore only
+            # partly has a price of its own.
+            served = _long_run._served_cycle(rbd, node)
+            replaced = maintained * served.replaced / served.tasks
+            rate += _mean_cost(replacing) * replaced
+            maintained -= replaced
         if preventive is not None:
             rate += _mean_cost(preventive) * maintained
     inspection = node_costs.get("inspection_cost")

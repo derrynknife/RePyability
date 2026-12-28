@@ -168,6 +168,7 @@ Not yet single:
 | UC-236 | One bin of spares for pumps drawn at several levels, and a sub-system's own tasks, tests and crews with a shelf | **Built**: `spares_stock(method="simulate", parts=)`, a component's `"spares"` at any level |
 | UC-237 | Sizing a shelf by simulation in seconds and not minutes | **Built**: numba's loop takes the shelves of plain components |
 | UC-238 | The most that a budget buys, when it falls between two points of the front | **Built**: `spares_allocation(budget=)` spends what is left |
+| UC-250 | Overhauls by running hours that restore a unit only partly: availability, failures, cost, spares and the best interval, without a simulation | **Built**: UC-22's keys under `"policy": "age"`, worked out where a failure renews the unit |
 | UC-251 | A unit whose load changes with the calendar: how often it fails, and when, without a simulation | **Built**: `"covariates"`, and a duty plan that changes, in the values over time from new |
 | UC-252 | A pump whose repairs undo part of the wear since the last one: how often it fails and how long it is down over the first years, and at which failure or age to replace it | **Built**: a `"repair"` by Kijima I in the values over time and, replaced, in the long run and the best age, numerical |
 | UC-253 | A pump whose repairs undo part of all its wear: where it settles, and whether to replace it after so many failures | **Built**: a `"repair"` by Kijima II in the long run, in closed form for a Weibull life |
@@ -8775,6 +8776,57 @@ coarsest grid's refusal.
     is a knapsack.
   - Where the budget cannot bring every base up, `"log-availability"` has nothing
     to choose by (the product is 0), and brings up the bases that it can.
+
+### UC-250: "The overhaul takes off half the wear. You gave me 17,700 give or take 44, and I am comparing plans that differ by 30. Which one is it?"
+
+- **Status.** Built.
+- **Who asks, and why.** UC-22's reliability engineer, with overhauls counted in
+  running hours since the last. The plans they compare (when to overhaul, and
+  whether each second or third should replace) differ by less than what a
+  simulation leaves in doubt, and a search over intervals simulates every one.
+- **What they know, and want back.** As in UC-22, but for `"policy": "age"`: the
+  life, what an overhaul leaves of the age (Kijima's rules, or an age it restores
+  to), what it takes and costs, which one replaces, and that a failure is
+  repaired as new. The availability, failures and costs over a horizon from new
+  and in the long run; the spares; the best interval.
+- **How it is solved.** A unit that has come through `n` overhauls has run
+  exactly the interval before each, so its virtual age after them is known. From
+  new to its failure, or to the overhaul that replaces it, it goes through phases,
+  each from a known age, and comes to the next with the chance `R(v + I) / R(v)`.
+  That is one life made of pieces, and what a plan with it is worth in the long
+  run is a sum over them. Over time it is a plain unit whose life is the time from
+  when it is put in to its first failure, its overhauls among it.
+  `docs/proofs/lean`'s `PartialMaintenance` proves the reduction.
+- **Today** (by hand). A life evenly between 0 and 100 hours; a task of 1 hour
+  once it has run 40 leaves half of its age, and the next replaces it; repairs of
+  10 hours; 5 for a repair, 2 for a task and 7 for the one that replaces. It comes
+  to the first with the chance 0.6, 32 hours after it is put in on average, and is
+  then as if 20 hours old. Of the 0.8 that outlast 20 hours 0.4 outlast 60, so it
+  comes to the second with the chance 0.3, after 0.6 of 30 hours more. A cycle is 50
+  hours up, 0.7 failures and 0.9 tasks, 57.9 hours in all: up 0.86356 of the time,
+  at `(5 * 0.7 + 2 * 0.6 + 7 * 0.3) / 57.9 = 0.11744` an hour. By 45 hours from
+  new it has failed 0.49388 times.
+- **Built:** the same numbers, to ten digits in the long run and to six over
+  time. UC-22's pump overhauled every 4,380 running hours with `q = 0.3`: 17,732
+  a year over ten years where 4,000 runs give 17,686 with a standard error of 44,
+  and with every third a replacement 16,763 (16,766 and 49). The best interval,
+  4,223 hours at 17,303 a year in the long run, takes a tenth of a second.
+- **Checks.** `test_partial_maintenance.py`: the cycle above; the first failures of
+  a Weibull unit summed phase by phase; a task that restores nothing is no task,
+  and each third a replacement is age replacement at three times the interval, its
+  prices and spares too; a constant failure rate; the unit of time; the best
+  interval against its neighbours; the simulation; the refusals.
+  `accuracy/restored.py`: units of stages of any life in the standard's range,
+  their delay equations solved by a matrix exponential, alone and in systems.
+- **Learned / open questions.**
+  - Tasks can come many times in a life, each phase from an age of its own. The
+    first units are followed phase by phase while they are at known times, and the
+    rest on the grid that every unit's curve has.
+  - Refused still, over time: a life that may end at an exact time, and
+    `"replace_every"` with a unit that may be dead on arrival.
+  - Not built: overhauls on the calendar or on condition, where the age that a task
+    finds is a matter of chance; imperfect repair with them; the first failure; and
+    a start from a state.
 
 ### UC-252: "The workshop does a fair job, not a new pump. How bad does it get, and when do I stop repairing it?"
 

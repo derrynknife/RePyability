@@ -1696,6 +1696,19 @@ def repairable_kinds():
                     replace_cost=10.0,
                 )
             ),
+            "maintenance restores partly, by age, each third replaces": system(
+                unit(
+                    preventive={
+                        "interval": 300.0,
+                        "duration": E([0.5]),
+                        "cost": 2.0,
+                        "restoration": {"model": "kijima2", "q": 0.5},
+                        "replace_every": 3,
+                        "replacement_cost": 8.0,
+                    },
+                    repair_cost=1.0,
+                )
+            ),
             "maintenance restores partly, every third replaces": system(
                 unit(
                     preventive={

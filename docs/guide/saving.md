@@ -216,7 +216,10 @@ The nodes can change a route:
   exact when no member is renewed early, unless two members are replaced on
   a clock (block replacement, or never failing before an instant age
   replacement): their replacements can share a stop, and `cost()` counts
-  that.
+  that. Maintenance that [restores a unit only
+  partly](system-maintenance.md#planned-maintenance-that-restores-partly) is
+  numerical too where it goes by age and a failure renews the unit; the exact
+  methods refuse it otherwise.
 - **Hidden failures.** Their values are exact in closed form for a
   constant failure rate and tests and repairs in no time, and numerical
   otherwise: summed over the test intervals for any other life, and, with

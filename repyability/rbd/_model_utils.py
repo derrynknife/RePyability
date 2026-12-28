@@ -500,7 +500,9 @@ def from_age(
     end of every life fails at once: 0 and 1. One that is ``new`` at its age
     may be dead on arrival: its are ``1 - F`` and ``F``. Of any other it is
     known that it was not, and ``F`` is that of those that are not: beside a
-    share that is dead, what few fail later would lose their digits."""
+    share that is dead, what few fail later would lose their digits. Beside
+    a share that never fails they would too: those that do are taken by
+    themselves, with the chance that a unit still working is one of them."""
     live, dead = dead_apart(model)
     if dead and not np.any(new):
         model = live
@@ -511,6 +513,18 @@ def from_age(
         )
         works, fails = (np.where(new, a, b) for a, b in zip(if_new, if_not))
         return works, fails
+    never = 0.0 if distribution_name(model) is None else never_fails(model)
+    if (
+        0.0 < never < 1.0
+        and not is_fixed_probability(model)
+        and has_none_of(model, ("f0", "hr"))
+    ):
+        some = model.with_params(model.params, lfp_p=1.0)
+        works, fails = from_age(some, age, later, new=new)
+        left = np.exp(-model_hazard(some, np.where(new, 0.0, age)))
+        left = (1.0 - never) * np.where(new, 1.0, left)
+        works, fails = never + left * works, left * fails
+        return works / (never + left), fails / (never + left)
     age, later = np.asarray(age, dtype=float), np.asarray(later, dtype=float)
     # (Both at once: a life may take long to work out.)
     x = np.concatenate([age.ravel(), later.ravel()])

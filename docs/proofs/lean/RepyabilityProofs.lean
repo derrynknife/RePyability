@@ -19,5 +19,6 @@ import RepyabilityProofs.RoundedEndsProof
 import RepyabilityProofs.ImperfectRepair
 import RepyabilityProofs.ImperfectRepairProof
 import RepyabilityProofs.ClockLives
+import RepyabilityProofs.PartialMaintenance
 import RepyabilityProofs.Examples
 import RepyabilityProofs.Axioms

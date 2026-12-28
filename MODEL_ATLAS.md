@@ -508,8 +508,11 @@ left out here.
   replaced, Kijima II over time or replaced at an age, both with tests or from
   a state, and fitted G1, ARA and ARI processes are simulated only, as are the
   spares they use.
-- **Partial restoration has no exact or numerical route.** Kijima
-  restorations at preventive tasks and `restore_to` are simulated only.
+- **Partial restoration is worked out in part.** Tasks by age
+  (`"policy": "age"`) that restore partly a unit which a failure renews are
+  numerical from new and in the long run, as its age after each is known. On
+  the calendar or on condition, with imperfect repair too or from a state,
+  Kijima restorations and `restore_to` are simulated only.
 - **Repair crews with lives or repairs that are not exponential**, or with
   a delay of a component's own before it asks for one (`repair_delay`). The
   crews' Markov chain needs exponential lives and repairs; otherwise the

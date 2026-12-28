@@ -46,6 +46,7 @@ FAMILIES = (
     "programmes",
     "repairable",
     "repairable_designs",
+    "restored",
     "reviewed_parts",
     "reviewed_repairable",
     "reviewed_schedules",

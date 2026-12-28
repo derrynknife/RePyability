@@ -1,4 +1,5 @@
 import RepyabilityProofs.Examples
+import RepyabilityProofs.PartialMaintenance
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.RoundedEndsProof
 import RepyabilityProofs.ImperfectRepairProof
@@ -162,3 +163,35 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Clock.expectedFailures_Iic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Clock.expectedFailures_Iic
+
+/-- info: 'Repyability.Partial.kijima1_ages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.kijima1_ages
+
+/-- info: 'Repyability.Partial.kijima2_ages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.kijima2_ages
+
+/-- info: 'Repyability.Partial.restoredTo_ages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.restoredTo_ages
+
+/-- info: 'Repyability.Partial.virtualAge_mod' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.virtualAge_mod
+
+/-- info: 'Repyability.Partial.works_chance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.works_chance
+
+/-- info: 'Repyability.Partial.comes_chance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.comes_chance
+
+/-- info: 'Repyability.Partial.mean_hours' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.mean_hours
+
+/-- info: 'Repyability.Partial.first_failure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Partial.first_failure

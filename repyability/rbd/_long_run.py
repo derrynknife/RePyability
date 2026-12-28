@@ -300,6 +300,12 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         )
     if life == r.SIMULATED:
         return life, f"age replacement of a life from {how}"
+    if node in rbd._restoring:
+        return (
+            r.NUMERICAL,
+            "tasks at an age that restore it partly: its phases from one "
+            "to the next, each from a known virtual age, by quadrature",
+        )
     return r.NUMERICAL, "age replacement: its mean up time, by quadrature"
 
 
@@ -615,7 +621,7 @@ def _block_cycle(rbd, node) -> BlockCycle:
     ``_condition_replacement``, or by its level: ``_level_replacement``,
     whose cycle is one inspection interval of the long run), computed
     once and kept. A unit its tasks restore only partly has none."""
-    _requirements._require_full_restoration(rbd, node)
+    _requirements._require_served(rbd, node)
     component = rbd.components[node]
     schedule = rbd._preventive[node]
     if (
@@ -1763,10 +1769,20 @@ def _maintenance_cycle(
     next, with any failures and repairs in between (see
     ``_block_replacement``); replaced on condition, from one inspection
     that replaces the unit to the next (see ``_condition_replacement``).
+    Restored only partly at an age, it runs through many such tasks, up to a
+    failure or to the task that replaces it (see ``_partial_maintenance``).
     It is computed once and kept."""
     _requirements._require_no_opportunities(rbd, node)
     _requirements._require_perfect_repair(rbd, node)
     component = rbd.components[node]
+    if node in rbd._restoring:
+        served = _served_cycle(rbd, node)
+        length = (
+            served.up
+            + _spent(served.failures, component.time_to_replace)
+            + _spent(served.tasks, schedule.duration)
+        )
+        return served.up, length, served.failures, served.tasks
     if schedule.policy == "block":
         block = _block_cycle(rbd, node)
         return block.up, block.length, block.failures, 1.0
@@ -1795,6 +1811,27 @@ def _maintenance_cycle(
         + _spent(survives, schedule.duration)
     )
     cache[key] = (up, cycle, fails, survives)
+    return cache[key]
+
+
+def _served_cycle(rbd, node):
+    """The cycle, in its operating time, of a component that its planned tasks
+    restore only partly (``_partial_maintenance.Cycle``)."""
+    from repyability.rbd._partial_maintenance import Cycle, cycle
+
+    life = rbd.components[node].reliability
+    tasks = _requirements._served(rbd, node)
+    # Kept by the life and the tasks, as a search over intervals revisits
+    # them.
+    cache = rbd._cache.kept("age_cycles")
+    key = node, id(life), tasks
+    if key not in cache:
+        if math.isfinite(tasks.interval):
+            cache[key] = cycle(life, tasks)
+        else:  # (none is ever done, as an interval chosen may be)
+            part, never = rbd.components[node], tasks.interval
+            mean = float(part.avg_replacement_time(never))
+            cache[key] = Cycle(mean, _failed_by(part, never), 0.0, 0.0)
     return cache[key]
 
 

@@ -1301,6 +1301,18 @@ and tested against).
   has all that a unit of gamma times of one rate does in closed form, from any
   start, and `test_first_moments.py` holds the corners of the promised range
   to it: check there any change to how a unit is followed soon after a start.
+- **A unit that its tasks restore only partly, by age, is a plain unit of
+  another life** (`_partial_maintenance.py`, UC-250): its virtual age after its
+  tasks is known (`Tasks.virtual_ages`), so from new to its first failure it goes
+  through phases, whose chances multiply (`docs/proofs/lean`'s
+  `PartialMaintenance`). The long run is one cycle's sums (`cycle`), and over time
+  `Served` gives `_grid_curve` what `_on_schedule` gives it under age replacement:
+  there is no second grid. The rules are the simulation's
+  (`_events._Restoration`, `_ImperfectComponent`): a change to how a task leaves a
+  unit, or to which one replaces it, goes into `Tasks`, and into the Lean's
+  `Unit.maintained`. What takes such a unit asks `_requirements._require_served`
+  first, which says what is worked out. A task that replaces it is counted apart
+  (`GridCurve.replacing`), for its price and its spare.
 - **Tables of what follows a start that varies are held to their values and to
   their rates** (`_on_schedule.sampled`, `_CLOSE`, `_RATE`), and begin where
   next to none has failed, or where failures come evenly and next to none of

@@ -1107,7 +1107,10 @@ class _Search:
         up, down = (diagram.expected_cost_rate(**each) for each in held)
         most, least = (diagram.mean_availability(**each) for each in held)
         prices = diagram.costs.get(node, {})
-        price = _mean_cost(prices.get(f"{action}_cost", 0.0))
+        # (A task that replaces a unit the others restore partly may have a
+        # price of its own.)
+        priced = {f"{action}_cost"} | ({"replacement_cost"} & prices.keys())
+        price = min(_mean_cost(prices.get(key, 0.0)) for key in priced)
         fixing = sum(
             _mean_cost(prices.get(key, 0.0))
             for key in diagram.PER_FAILURE_COST_KEYS
@@ -1367,7 +1370,8 @@ def _searched_replacements(
         """A cycle ends at a replacement with the chance of reaching its
         age, and lasts no longer than that and the repair or the
         replacement; repaired minimally until then, with every repair there
-        may be on the way."""
+        may be on the way. Restored only partly at each such age, it goes on
+        to another at least after the first."""
         imperfect = rbd._imperfect.get(node)
         if imperfect and _requirements._minimal_cycle_blocker(rbd, node):
             return None
@@ -1394,6 +1398,8 @@ def _searched_replacements(
                 lasts = age + (min(h, n) * repair if repair else 0.0)
             else:
                 reaching = float(np.ravel(part.reliability_function(age))[0])
+                if node in rbd._restoring:
+                    reaching /= 1.0 + reaching
                 lasts = age
             return lasts + off, reaching / (lasts + off), 0.0
 

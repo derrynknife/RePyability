@@ -1197,6 +1197,12 @@ until each is as the one before, which gives where a unit is at any place, and
 its replacements are followed from there. The `calendar` pumps' stock takes a
 few seconds, the `shelf` pumps' a fraction of one.
 
+A unit that its maintenance [restores only
+partly](system-maintenance.md#planned-maintenance-that-restores-partly), by
+age, takes a spare at each failure and at each task that replaces it. Both the
+demand and the stock are worked out where its tasks take no time or a fixed
+one.
+
 A [Markov component](repairable.md#markov-components)'s replacements are its
 chain's moves from a working state to a failed one. The chance of each number
 of them is followed along the chain, beside the state it is in, over a span
@@ -1211,6 +1217,8 @@ refuse, with the reason:
 - a component with **hidden failures** whose tests can last as long as
   their interval;
 - a **standby group**, whose units' failures depend on each other;
+- a component that its maintenance **restores only partly** in a time that
+  varies, or by any policy but `"age"`;
 - any component while **repair crews** can keep components waiting.
 
 `spares_demand(method="simulate")` counts their spares in simulations of
