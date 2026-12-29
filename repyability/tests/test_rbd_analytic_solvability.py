@@ -2,18 +2,21 @@
 Tests NonRepairableRBD.is_analytically_solvable() and get_non_analytic_nodes().
 
 An RBD is solvable without simulation iff every node has a reliability of
-its own. A standby or load-sharing arrangement has none only when nothing
-works it out (warm, with two units of three needed working, say); a cold
-spare for one unit is worked out by integrals, and does not count.
+its own and the diagram is not too meshed to work out. A standby or
+load-sharing arrangement has none only when nothing works it out (three
+units operating with six warm spares that differ, say); a cold spare for one
+unit is worked out by integrals, and does not count.
 
 Uses pytest fixtures located in conftest.py in the tests/ directory.
 """
 
+import pytest
 import surpyval as surv
 
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.standby_node import StandbyModel
+from repyability.tests.test_meshed_structures import meshed_dag
 
 # --- Analytically solvable RBDs --------------------------------------------
 
@@ -84,6 +87,28 @@ def test_a_simulated_standby_is_non_analytic():
     rbd = simulated_standby_rbd()
     assert not rbd.is_analytically_solvable()
     assert rbd.get_non_analytic_nodes() == {7: "StandbyModel"}
+
+
+def test_a_diagram_too_meshed_is_not_solvable():
+    unit = surv.Weibull.from_params([100, 2])
+    edges = meshed_dag(120)
+    nodes = {node for edge in edges for node in edge} - {"s", "t"}
+    meshed = NonRepairableRBD(edges, {node: unit for node in nodes})
+    holds_one = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], {"a": meshed, "b": unit}
+    )
+    # Its nodes are fine: the structure is what stands in the way.
+    assert meshed.get_non_analytic_nodes() == {}
+    # As a node of another diagram, it is one of those without a reliability.
+    assert holds_one.get_non_analytic_nodes() == {"a": "NonRepairableRBD"}
+    for rbd in (meshed, holds_one):
+        assert not rbd.is_analytically_solvable()
+        assert rbd.structure_check["is_analytically_solvable"] is False
+        assert rbd.analysis_routes()["sf"].route == "refused"
+        with pytest.raises(NotImplementedError, match="too meshed"):
+            rbd.sf(10.0)
+        assert rbd.analysis_routes()["random"].route == "simulated"
+        assert len(rbd.random(3, seed=1)) == 3
 
 
 # --- structure_check wiring ------------------------------------------------

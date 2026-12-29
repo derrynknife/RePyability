@@ -224,6 +224,14 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **`is_analytically_solvable()` for a diagram too meshed to work out.** It
+  said `True` where every node has a reliability of its own, though the
+  structure is one that only the simulations take, so that `sf()` refused what
+  the check had promised. It is now `False`, as is
+  `structure_check["is_analytically_solvable"]`. A diagram that has such a
+  diagram as a node was given as exact by `analysis_routes()` too, and refused
+  when asked: the check, `get_non_analytic_nodes()` and the routes now say so
+  beforehand.
 - **The density of two units operating with cold spares, soon after a guaranteed
   period.** With `k=2`, two or more cold spares that differ and lives with an
   offset, the density of a `StandbyModel` (`df`, and the failure rates made of
