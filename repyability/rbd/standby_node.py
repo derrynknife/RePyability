@@ -19,7 +19,7 @@ from ._from_zero import from_zero
 from ._life_routes import LifeRoutes
 from ._markov_standby import MarkovStandbySurvival, TooManyStates
 from ._model_utils import is_exponential
-from ._sampling import RowSampler, column, inverse_sampler
+from ._sampling import RowSampler, column, drawn_lives, inverse_sampler
 from ._unlike_groups import UnlikeSparesSurvival, unlike_spares
 
 
@@ -568,10 +568,7 @@ class StandbyModel(LifeRoutes):
         for each spare the uniform that decides its switch, then for each
         the one that decides its start; played out by ``_played``."""
         budgets = np.column_stack(
-            [
-                np.asarray(model.random(size), dtype=float)
-                for model in self.reliabilities
-            ]
+            [drawn_lives(model, size) for model in self.reliabilities]
         )
         spares = self.N - self.k
         switch = np.random.random_sample((size, spares))
@@ -656,10 +653,7 @@ class StandbyModel(LifeRoutes):
         instant the number of surviving units drops below ``k``.
         """
         budgets = np.column_stack(
-            [
-                np.asarray(model.random(size), dtype=float)
-                for model in self.reliabilities
-            ]
+            [drawn_lives(model, size) for model in self.reliabilities]
         )
         return self._warm_from_budgets(budgets)
 
@@ -799,12 +793,10 @@ class StandbyModel(LifeRoutes):
                 # If k is only one for the standby node the reliability can be
                 # estimated from the sum of each of the components in the node,
                 # i.e. it will fail after all of them fail.
-                x_random = np.asarray(
-                    self.reliabilities[0].random(size), dtype=float
-                )
+                x_random = drawn_lives(self.reliabilities[0], size)
                 if is_perfect_switching(self.switching_probability):
                     for model in self.reliabilities[1:]:
-                        x_random = x_random + model.random(size)
+                        x_random = x_random + drawn_lives(model, size)
                 else:
                     # Under imperfect switching a spare only contributes if
                     # every switch up to and including its own has succeeded.
@@ -815,7 +807,7 @@ class StandbyModel(LifeRoutes):
                     for model, p in zip(self.reliabilities[1:], probs):
                         running = running & (np.random.random(size) < p)
                         x_random = x_random + np.where(
-                            running, model.random(size), 0.0
+                            running, drawn_lives(model, size), 0.0
                         )
 
             else:
@@ -866,7 +858,7 @@ class StandbyModel(LifeRoutes):
             pq: PriorityQueue = PriorityQueue()
             # start k streams:
             for node in self.reliabilities[: self.k]:
-                pq.put(node.random(1).item())
+                pq.put(drawn_lives(node, 1).item())
 
             # Add the next event time to the lowest value in the queue; a
             # failed switch ends the arrangement then.
@@ -874,7 +866,7 @@ class StandbyModel(LifeRoutes):
             spares = self.reliabilities[self.k :]  # noqa: E203
             for node, p in zip(spares, probs):
                 switched = perfect or np.random.random() < p
-                next_t = node.random(1).item()
+                next_t = drawn_lives(node, 1).item()
                 current_lowest = pq.get()
                 if ended is None and not switched:
                     ended = current_lowest

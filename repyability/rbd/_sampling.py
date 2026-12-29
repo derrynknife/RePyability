@@ -96,6 +96,18 @@ def row_sampler(model) -> Optional[RowSampler]:
     return own() if callable(own) else None
 
 
+def drawn_lives(model, size: int) -> np.ndarray:
+    """``size`` lifetimes by the ``model``'s own ``random``, from numpy's
+    global RNG. A fixed probability, which surpyval draws as an event
+    indicator, is a unit that fails at the start (a lifetime of 0) or never
+    (``inf``), as :func:`lifetime_sampler` takes it from the same uniforms.
+    """
+    drawn = np.asarray(model.random(size), dtype=float).reshape(size)
+    if is_fixed_probability(model):
+        return np.where(drawn > 0.0, 0.0, np.inf)
+    return drawn
+
+
 def lifetime_sampler(model) -> Optional[RowSampler]:
     """A component's lifetimes as a :class:`RowSampler` (see
     :func:`row_sampler`), or None if they cannot be drawn in a block. A

@@ -10,13 +10,17 @@ unit is worked out by integrals, and does not count.
 Uses pytest fixtures located in conftest.py in the tests/ directory.
 """
 
+import numpy as np
 import pytest
 import surpyval as surv
 
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.standby_node import StandbyModel
+from repyability.tests import catalogue
 from repyability.tests.test_meshed_structures import meshed_dag
+
+KINDS = catalogue.nonrepairable_kinds()
 
 # --- Analytically solvable RBDs --------------------------------------------
 
@@ -109,6 +113,41 @@ def test_a_diagram_too_meshed_is_not_solvable():
             rbd.sf(10.0)
         assert rbd.analysis_routes()["random"].route == "simulated"
         assert len(rbd.random(3, seed=1)) == 3
+
+
+def says_what_happens(rbd):
+    """Whether it is said to be solvable, once that is found to be so."""
+    said = rbd.is_analytically_solvable()
+    assert rbd.structure_check["is_analytically_solvable"] is said
+    assert (rbd.analysis_routes()["sf"].route != "refused") is said
+    if said:
+        assert np.all((rbd.sf(1.0) >= 0.0) & (rbd.sf(1.0) <= 1.0))
+    else:
+        with pytest.raises(NotImplementedError):
+            rbd.sf(1.0)
+    return said
+
+
+@pytest.mark.parametrize("kind", list(KINDS))
+def test_it_is_solvable_if_and_only_if_it_has_a_reliability(kind):
+    says_what_happens(KINDS[kind])
+
+
+def test_a_part_within_a_part_is_looked_into():
+    unit = surv.Weibull.from_params([100, 2])
+    simulated = simulated_standby_rbd().reliabilities[7]
+    for part in (unit, simulated):
+        inner = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": part})
+        for node in (
+            RepeatedNode(part, 2, "parallel"),
+            RepeatedNode(inner, 2, "series"),
+            NonRepairableRBD([("s", "b"), ("b", "t")], {"b": inner}),
+        ):
+            rbd = NonRepairableRBD(
+                [("s", "a"), ("a", "b"), ("b", "t")], {"a": unit, "b": node}
+            )
+            assert says_what_happens(rbd) is (part is unit)
+            assert ("b" in rbd.get_non_analytic_nodes()) is (part is simulated)
 
 
 # --- structure_check wiring ------------------------------------------------
