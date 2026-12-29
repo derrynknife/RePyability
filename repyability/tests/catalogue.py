@@ -3223,9 +3223,9 @@ def event_tree_kinds():
 
 
 def only_simulated():
-    """Three units running with two warm spares that differ, which only
-    simulations take."""
-    units = [W([100, 2])] * 4 + [W([80, 1.5])]
+    """Three units running with two warm spares, the life of one of which
+    stops all at once, which only simulations take."""
+    units = [W([100, 2])] * 4 + [surv.Uniform.from_params([0.0, 150.0])]
     return StandbyModel(units, k=3, dormancy_factor=0.5)
 
 
@@ -3249,6 +3249,9 @@ def life_kinds():
         "standby, two running, warm, spares that differ": StandbyModel(
             [wearing] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
         ),
+        "standby, three running, spares that differ": StandbyModel(
+            [wearing] * 4 + [W([80, 1.5])], k=3, dormancy_factor=0.5
+        ),
         "standby, only simulated": only_simulated(),
         "standby of units only simulated": StandbyModel(
             [only_simulated(), wearing]
@@ -3271,6 +3274,15 @@ def life_kinds():
         ),
         "sharing a load, different": LoadSharingModel(
             [aft(), weibull_aft()], load=2.0
+        ),
+        "sharing a load, different, a chain": LoadSharingModel(
+            [aft()] * 3 + [aft().with_params([0.005, 1.0])], load=2.0
+        ),
+        "sharing a load, different, three lost": LoadSharingModel(
+            [aft()] * 3 + [weibull_aft()], load=2.0
+        ),
+        "sharing a load, different and only simulated": LoadSharingModel(
+            [aft()] * 6 + [weibull_aft()], load=2.0
         ),
         "degrading": DegradingNode([(1.0, wearing), (0.5, steady)]),
         "degrading, one stage": DegradingNode([(1.0, wearing)]),

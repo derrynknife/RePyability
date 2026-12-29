@@ -25,7 +25,7 @@ from repyability.rbd._markov_standby import (
     TooManyStates,
 )
 from repyability.rbd._sampling import row_sampler
-from repyability.rbd._two_way_tables import ColdPairSurvival
+from repyability.rbd._unlike_groups import UnlikeSparesSurvival
 from repyability.rbd.routes import model_route
 from repyability.rbd.serialisation import deserialise_model, serialise_model
 
@@ -201,7 +201,8 @@ def test_places_whose_spares_may_not_switch_or_start():
 
 def test_a_pair_whose_spares_differ_and_may_not_switch_or_start():
     rates = [0.01, 0.02, 0.015, 0.01]
-    pair = ColdPairSurvival([E([r]) for r in rates], [0.9, 0.95], [0.6, 1.0])
+    units, sure = [E([r]) for r in rates], ([0.9, 0.95], [0.6, 1.0])
+    pair = UnlikeSparesSurvival(units, 2, *sure)
     chain = MarkovStandbySurvival(rates, 2, 0.0, [0.9, 0.95], [0.6, 1.0])
     np.testing.assert_allclose(pair.sf(T), chain.sf(T), rtol=1e-4)
     np.testing.assert_allclose(pair.ff(T), chain.ff(T), rtol=1e-4)
@@ -311,29 +312,31 @@ def test_exact_and_numerical_agree_with_simulation(name):
 # -- simulated, saying why -------------------------------------------------
 
 
+#: More spares that differ than are worked out, with three running.
+SPARES = [W([80 + 5 * i, 1.5]) for i in range(6)]
+
+
 @pytest.mark.parametrize(
     "model, case, why",
     [
         (
-            lambda: StandbyModel(
-                [PUMP] * 4 + [W([80, 1.5])], k=3, dormancy_factor=0.5
-            ),
+            lambda: StandbyModel([PUMP] * 3 + SPARES, 3, dormancy_factor=0.5),
             "warm standby with 3 units operating and different spares",
-            "exact for exponential units",
+            "worked out with up to 5 that differ",
         ),
         (  # (alike but for how surely each starts)
             lambda: StandbyModel(
-                [PUMP] * 5,
+                [PUMP] * 9,
                 k=3,
                 dormancy_factor=0.5,
-                start_probability=[0.9, 0.8],
+                start_probability=[0.9, 0.8, 0.9, 0.8, 0.9, 0.8],
             ),
             "warm standby with 3 units operating and different spares",
             "the same chances of switching in and starting",
         ),
         (
             lambda: StandbyModel(
-                [PUMP] * 4 + [W([80, 1.5])],
+                [PUMP] * 3 + SPARES,
                 k=3,
                 dormancy_factor=1.0,
                 start_probability=0.9,
@@ -342,9 +345,7 @@ def test_exact_and_numerical_agree_with_simulation(name):
             "always switch in and start",
         ),
         (
-            lambda: StandbyModel(
-                [PUMP, PUMP, PUMP, W([80, 1.5]), W([90, 3])], k=3
-            ),
+            lambda: StandbyModel([PUMP] * 3 + SPARES, k=3),
             "cold standby with 3 units operating and different spares",
             "with spares all alike",
         ),

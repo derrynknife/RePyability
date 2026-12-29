@@ -17,7 +17,7 @@ from repyability.rbd._dependent_lifetimes import (
 )
 from repyability.rbd._markov_standby import MarkovStandbySurvival
 from repyability.rbd._rounded_ends import RoundedEndsSurvival, _joined
-from repyability.rbd._two_way_tables import ColdPairSurvival
+from repyability.rbd._unlike_groups import UnlikeSparesSurvival
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
 LN, G = surv.LogNormal.from_params, surv.Gamma.from_params
@@ -51,8 +51,9 @@ def test_it_meets_the_methods_that_take_what_it_takes_too():
     # Spares that do not age.
     sure = [0.9, 0.8], [0.7, 1.0]
     cold = RoundedEndsSurvival(units, 2, *sure)
-    close(cold.sf(x), ColdPairSurvival(units, *sure).sf(x), 5e-4)
-    close(cold.ff(x), ColdPairSurvival(units, *sure).ff(x), 5e-4)
+    by_failures = UnlikeSparesSurvival(units, 2, *sure)
+    close(cold.sf(x), by_failures.sf(x), 5e-4)
+    close(cold.ff(x), by_failures.ff(x), 5e-4)
     # Spares all alike, one place at a time.
     alike, sure = units[:2] + [PUMP] * 3, ([0.9] * 3, [0.8] * 3)
     warm = RoundedEndsSurvival(alike, 2, *sure, 0.4)
@@ -97,7 +98,9 @@ def test_the_answer_is_between_the_ends_rounded_down_and_up(name):
 def test_no_answer_depends_on_the_unit_of_time(unit):
     def group(u):
         lives = [W([100 * u, 2]), W([80 * u, 1.5]), W([90 * u, 3])]
-        return StandbyModel([*lives, lives[0]], k=2, dormancy_factor=0.4)
+        return RoundedEndsSurvival(
+            [*lives, lives[0]], 2, [1.0] * 2, [1.0] * 2, 0.4
+        )
 
     x = np.array([1e-3, 1.0, 20.0, 80.0, 200.0, 400.0])
     close(group(unit).sf(x * unit), group(1.0).sf(x), 1e-6)
@@ -114,11 +117,14 @@ def test_units_dead_on_arrival():
     unit, other = surv.Normal.from_params([100.0, 30.0]), W([80.0, 1.5])
     units = [unit, unit, other, unit]
     model = StandbyModel(units, k=2, dormancy_factor=0.5)
+    group = RoundedEndsSurvival(
+        model.reliabilities, 2, [1.0] * 2, [1.0] * 2, 0.5
+    )
     dead = float(unit.ff(0.0))
-    assert model.ff(0.0) == pytest.approx(dead**3, rel=1e-9)
+    assert group.ff(0.0) == pytest.approx(dead**3, rel=1e-9)
     draws = model.random(200_000, seed=5)
     for x in (30.0, 90.0, 200.0):
-        q = float(model.ff(x))
+        q = float(group.ff(x))
         assert abs(np.mean(draws <= x) - q) < 4.5 * np.sqrt(q * (1 - q) / 2e5)
 
 

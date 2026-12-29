@@ -101,23 +101,44 @@ two probabilities).
 | Any other arrangement of Exponential units: different rates, any `k`, any dormancy, spares that may fail to switch in or start | Exact: a Markov chain of which units are left, operating or waiting, followed by uniformization (each probability, of working or of having failed, to full precision however small). A chain of more than 200 states (many different units, warm) is simulated, saying so. |
 | `k = 1`, any units, any dormancy | Numerical: when each unit is called on, worked out from when the one before it was. |
 | `k ≥ 2`, spares all alike, cold, warm or hot | Numerical: each operating position runs one life after another, whatever happens at the others, and the arrangement fails when they have needed more spares between them than there are. |
-| Cold, `k = 2`, spares that differ | Numerical: from the last spare back to the first, the chances after it is called on, given how much longer the other operating unit runs. |
-| Warm, or hot, `k = 2`, spares that differ | Numerical: when each of the two running units is to fail, rounded to a grid of times, from one spare to the next. |
-| Everything else: `k ≥ 3` and spares that differ, of units not all Exponential | None: the arrangement draws lifetimes for the system's simulations, and `is_simulated` is `True`. Which spare goes where, and how much each operating unit and spare has aged, branch with the order of the failures; the refusal says so. |
+| `k ≥ 2`, up to five spares that differ, cold, warm or hot | Numerical: given when each unit that has failed did, the others are independent, so the lifetime's distribution is an integral over those times, summed over who failed when. |
+| `k = 2`, spares that differ, however many | Numerical: when each of the two running units is to fail, rounded to a grid of times, from one spare to the next. (Taken for more than three spares, where it is quicker.) |
+| `k ≥ 3`, more than five spares that differ, of units not all Exponential (or fewer, with [many guaranteed periods](#how-long-spares-that-differ-take)) | None: the arrangement draws lifetimes for the system's simulations, and `is_simulated` is `True`. The refusal says so. |
 
 Spares are alike when they are of one life model and, unless cold, have one
 chance of switching in and one of starting. The units that start operating
 may differ. That the operating positions can then be worked out one at a time,
 with any lives and any `dormancy_factor`, is
 [proven and machine-checked](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean),
-and so is that the right answer lies between those of the times to failure
-rounded down and rounded up, for spares that differ.
+and so are the integral over when each unit has failed, for spares that
+differ, and that the right answer lies between those of the times to failure
+rounded down and rounded up.
+
+With three or more units operating and spares that differ, a unit's life may be
+of any kind that ends smoothly, with a guaranteed period, a share dead on
+arrival or a share that never fails. One of a fixed length, a Uniform or a
+non-parametric fit, whose chance of ending goes in steps, is simulated there.
 
 A numerical one gives the chance of failing and the chance of working each
-to the [accuracy standard](../accuracy.md), or warns. The first question
-takes from some hundredths of a second to a few seconds (some ten, for two
-units operating with three or more spares that all differ); it is then read
+to the [accuracy standard](../accuracy.md), or warns. (Units that differ and
+whose lives are all but fixed, a spread of a fifth or less, are where it may:
+chances of about 1e-7 and less are then off by more.) The first question
+takes from some hundredths of a second to a few seconds; it is then read
 from a table.
+
+#### How long spares that differ take
+
+Longer the more there are: with three or more units operating, about a second
+for up to three, some ten seconds for four and some minutes for five. Units with
+guaranteed periods (an offset, `gamma`) must be told apart by when they fail,
+and there are the more ways to the more of them there are: three spares, with
+such a period for each of six units, take a minute or two, and four spares, with
+three such units, some five minutes. A group that would take much longer than
+ten minutes is simulated, and its refusal says so: with four spares, where more
+than about three units have one; with five, where more than about one does; and
+with three, only where more than about five of nine units or more do. Which it
+is, is known as the group is made (`is_simulated`). With two units operating
+none is simulated for this.
 
 An arrangement with no exact or numerical survival function is simulated
 where it is used. Its `sf`, `ff`, `cs` and `mean()` raise
@@ -214,8 +235,18 @@ p = RegressionNode(unit, covariates=[1.0]).sf(50)
   so they fail in the order of their exposures to failure, and the
   lifetime's distribution is worked out from the last failure back to the
   first. Either way `is_simulated` is `False`.
-- Different units have no exact or numerical survival function, and
-  `is_simulated` is `True`: as for [standby](#how-the-survival-function-is-obtained),
+- Different units with Exponential baselines have an exact one, however many
+  of them may be lost: a Markov chain of which units are left (of up to 200
+  states, which seven units that all differ keep within).
+- Other different units, of which the group can lose up to five, have a
+  numerical one too, held to the same standard: how old each is by a time
+  depends on when others have failed, and not on which they were, so the
+  lifetime's distribution is an integral over those times
+  ([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean)).
+  It takes about a second where up to three may be lost, some five where four
+  may, and half a minute or more where five may.
+- Different units of which it can lose more than five have no exact or
+  numerical survival function, and `is_simulated` is `True`: as for [standby](#how-the-survival-function-is-obtained),
   the group draws lifetimes for the system's simulations, its `sf`, `ff`,
   `cs` and `mean()` raise `NotImplementedError`, and
   `mean(method="simulate", mc_samples=..., seed=...)` estimates its mean

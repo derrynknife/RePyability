@@ -35,15 +35,34 @@ release between minors that only adds (0.19.1).
   lives: that is proven in Lean (`docs/proofs/lean`). A diagram with such a
   group is worked out too, and its `mean()` needs no `mc_samples` (which it
   refuses, as any exact mean does; `method="simulate"` still takes them).
-- **Two units operating with warm spares that differ.** With `k=2` the spares
-  of a `StandbyModel` need no longer be alike: warm, or hot, of any lives,
-  each with its own chances of switching in and starting, the arrangement has
-  a reliability, a mean life and a density, worked out in some seconds. When
-  the units running will fail is followed from one spare to the next, each
-  time rounded to a grid. The right answer lies between the two that rounding
-  down and rounding up give, which is proven in Lean, and the package's tests
-  hold its answers to that. Only three or more units operating with spares
-  that differ are still simulated.
+- **Several units operating with spares that differ.** The spares of a
+  `StandbyModel` need no longer be alike to have a reliability, a mean life and
+  a density: with up to five that differ, cold, warm or hot, of any lives, each
+  with its own chances of switching in and starting, and however many units
+  operate, they are worked out. Given when each unit that has failed did, the
+  units are independent, so the lifetime's distribution is an integral over
+  those times. That is proven in Lean, for the arrangement as the simulation
+  draws it (`docs/proofs/lean`). It takes about a second for up to three
+  spares, some ten seconds for four and some minutes for five, and longer where
+  units have guaranteed periods (a minute or two for three spares and six such
+  units). With two units operating there may be more than five. Until now only
+  two units operating with cold spares had one. What is still simulated: three
+  or more operating with more than five spares that differ; with units whose
+  life has steps or starts or stops all at once (a fixed length, a Uniform); or
+  with so many guaranteed periods that it would take hours (four spares and
+  more than about three such units, five and more than about one). Units that
+  differ and whose lives are all but fixed (a spread of a fifth or less) may
+  warn: their least likely values are then off by more than the standard.
+- **Units that differ and share a load.** A `LoadSharingModel` of units that
+  are not alike has a reliability, a mean life and a density where it can lose
+  up to five of them, of any lives, worked out in the same way and as proven:
+  about a second where up to three may be lost, some five where four may, and
+  half a minute or more where five may. Units with Exponential baselines have
+  exact ones however many may be lost, by a Markov chain of which are left (up
+  to 200 states). Only other groups that can lose more than five are still
+  simulated. So a `NonRepairableRBD` with a group of either kind has every
+  exact analysis that its other nodes allow, and its `mean()` needs no
+  `mc_samples`.
 - **Repairs that undo part of the wear, worked out.** A component's `"repair"`
   by Kijima I, `q` below 1, now has its values over a window from new
   (`point_availability`, `expected_failures`, `expected_cost` and the others) and,
@@ -205,6 +224,14 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **The density of two units operating with cold spares, soon after a guaranteed
+  period.** With `k=2`, two or more cold spares that differ and lives with an
+  offset, the density of a `StandbyModel` (`df`, and the failure rates made of
+  it) came out too high soon after the units could first fail: with a switch
+  that works nine times in ten, 500 times at a hundredth of an hour past an
+  offset of 30 hours, and still by half ten hours past it. The chance of having
+  failed by then, itself next to nothing, was too high for the first half hour
+  too. The reliability was right.
 - **Failures still to come from an age of a life that may never end.** Of a
   life with a share of units that never fail (`lfp_p` below 1), at an age that
   all but few of the others have failed by, the chance of failing soon after

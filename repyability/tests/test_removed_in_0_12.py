@@ -172,24 +172,24 @@ def test_a_standalone_non_repairable_keeps_its_fit():
 
 # -- models with no exact or numerical reliability ---------------------------
 
+#: More spares that differ than are worked out, with three running.
+SPARES = [W([80 + i, 1.5]) for i in range(6)]
 NO_RELIABILITY = [
     (
         lambda: StandbyModel(
-            [W([100, 2])] * 4 + [W([80, 1.5])], k=3, dormancy_factor=0.5
+            [W([100, 2])] * 3 + SPARES, k=3, dormancy_factor=0.5
         ),
         "warm standby with 3 units operating and different spares",
     ),
     (
-        lambda: StandbyModel(
-            [W([100, 2])] * 3 + [W([80, 1.5]), W([90, 3])], k=3
-        ),
+        lambda: StandbyModel([W([100, 2])] * 3 + SPARES, k=3),
         "cold standby with 3 units operating and different spares",
     ),
     (
         lambda: LoadSharingModel(
-            [aft("weibull"), aft("exponential")], load=2.0
+            [aft("weibull")] * 6 + [aft("exponential")], load=2.0
         ),
-        "units that are different",
+        "different units, of which it can lose 6",
     ),
 ]
 IDS = ["warm, different spares", "cold, different spares", "load sharing"]
@@ -274,6 +274,7 @@ def test_exact_and_numerical_models_are_unchanged():
             [W([100, 2]), W([80, 1.5])] * 2, k=2, dormancy_factor=0.5
         ),
         lambda: StandbyModel([W([100, 2]), W([80, 1.5])] * 2, k=3),
+        lambda: StandbyModel([W([100, 2])] * 3 + SPARES[:2], k=3),
         lambda: LoadSharingModel([aft("exponential")] * 2, load=2.0),
         lambda: LoadSharingModel([aft("weibull")] * 2, load=2.0),
     ):

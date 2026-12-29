@@ -4,6 +4,7 @@ import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.RoundedEndsProof
 import RepyabilityProofs.ImperfectRepairProof
 import RepyabilityProofs.ClockLives
+import RepyabilityProofs.ByFailuresProof
 
 /-!
 # What the main theorems rest on
@@ -195,3 +196,11 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Partial.first_failure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Partial.first_failure
+
+/-- info: 'Repyability.ByFailures.shared_load' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.ByFailures.shared_load
+
+/-- info: 'Repyability.ByFailures.standby' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.ByFailures.standby

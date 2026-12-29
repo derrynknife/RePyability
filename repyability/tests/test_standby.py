@@ -67,8 +67,8 @@ def test_in_non_repairable():
 def test_an_arrangement_with_no_reliability_estimates_its_mean():
     # Asked for, from new draws, without touching numpy's global RNG.
     w = Weibull.from_params([100, 2])
-    other = Weibull.from_params([80, 1.5])
-    sim = StandbyModel([w, w, w, w, other], k=3, dormancy_factor=0.5)
+    others = [Weibull.from_params([80 + i, 1.5]) for i in range(6)]
+    sim = StandbyModel([w, w, w, *others], k=3, dormancy_factor=0.5)
     assert sim.is_simulated
     with pytest.raises(NotImplementedError, match="no exact or numerical"):
         sim.mean()

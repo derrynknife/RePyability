@@ -300,9 +300,9 @@ How `StandbyModel` gets its answer depends on the case:
 | Hot ($\kappa = 1$), any units | Exact: $k$-out-of-$n$ |
 | One unit working at a time (`k=1`), cold or warm: any lifetimes, any switch | Numerical: when each unit is called on, one after another |
 | `k=2` or more working together, the spares all alike, cold or warm | Numerical: the failures in each working position |
-| Cold, `k=2`, spares that differ | Numerical: from the last spare back to the first |
-| Warm, `k=2`, spares that differ | Numerical: when the two working units will fail, from one spare to the next |
-| Anything else: `k=3` or more, spares that differ | None: `is_simulated` is `True`, its `sf`, `ff`, `cs` and `mean()` raise `NotImplementedError`, and the system's simulations draw its lifetimes |
+| `k=2` or more working together, up to five spares that differ | Numerical: an integral over when each unit that has failed did |
+| `k=2`, more spares that differ | Numerical: when the two working units will fail, from one spare to the next |
+| Anything else: `k=3` or more, over five spares that differ (or four or five, and several guaranteed periods) | None: `is_simulated` is `True`, its `sf`, `ff`, `cs` and `mean()` raise `NotImplementedError`, and the system's simulations draw its lifetimes |
 
 Exponential units in any arrangement are exact (a Markov chain). The
 [guide](../guide/redundancy-models.md#standby-cold-warm-and-hot) has every
@@ -360,9 +360,10 @@ group.is_simulated    # False: exact for identical exponential units
 A [`LoadSharingModel`][repyability.LoadSharingModel] takes one fitted AFT
 model per unit, the total `load` $L$, and `k`, the number of units the group
 needs; while $s$ units survive, each carries $L/s$. For identical
-exponential units the result is exact, and for other identical units
-numerical. Different units have no exact or numerical reliability
-(`is_simulated` is `True`): the system's simulations draw their lifetimes
+exponential units the result is exact, and for others numerical. Different
+units of which the group can lose more than five have no exact or numerical
+reliability (`is_simulated` is `True`): the system's simulations draw their
+lifetimes
 (see [Concepts](../concepts.md#dependent-failures-load-sharing)).
 
 **By hand**, the stage picture applies again. A `RegressionNode` holds a

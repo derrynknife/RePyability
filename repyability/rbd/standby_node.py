@@ -18,9 +18,8 @@ from ._from_zero import from_zero
 from ._life_routes import LifeRoutes
 from ._markov_standby import MarkovStandbySurvival, TooManyStates
 from ._model_utils import is_exponential
-from ._rounded_ends import RoundedEndsSurvival
 from ._sampling import RowSampler, column, inverse_sampler
-from ._two_way_tables import ColdPairSurvival
+from ._unlike_groups import UnlikeSparesSurvival, unlike_spares
 
 
 def switch_success_probs(
@@ -251,21 +250,30 @@ class StandbyModel(LifeRoutes):
          each operating position runs its first unit and then spares,
          whatever happens at the others, and the arrangement fails when
          they have needed more spares between them than there are;
-       - cold with ``k = 2`` and spares that differ: an integral over each
-         spare's life and how much longer the other operating unit runs.
+       - ``k >= 2`` and up to five spares that differ: given when each unit
+         that has failed did, the units are independent, so the
+         distribution is an integral over those times;
+       - ``k = 2`` and spares that differ, however many: when each of the
+         two operating units is to fail, from one spare to the next.
 
-       It is worked out the first time it is asked for, and kept. Each
+       It is worked out the first time it is asked for, and kept: in about
+       a second for up to three spares that differ, some ten seconds for
+       four and some minutes for five (with three or more operating), and
+       longer where units have guaranteed periods, up to some ten minutes. Each
        integral is refined until it agrees with itself, and where it does
        not come to (a life with steps or noise in it) a warning says so:
        see the guide on
        [accuracy](https://derrynknife.github.io/RePyability/accuracy/).
-    5. **None** otherwise (units not all Exponential, and spares that
-       differ: in cold standby with ``k >= 3``, warm standby with ``k >=
-       2``, and hot standby with ``k >= 2`` where they may fail to switch
-       in or start): ``sf``, ``ff``, ``cs`` and ``mean()`` refuse, saying
-       why, and ``is_simulated`` is True. Its lifetimes are still drawn by
-       ``random``, so a diagram with it is simulated: ``random``,
-       ``mean(method="simulate")`` and ``unreliability_interval`` of a
+    5. **None** otherwise: ``k >= 3``, units not all Exponential, and
+       spares that differ, where there are more than five of them, a
+       unit's life has steps, or starts or stops all at once (a fixed
+       length, a Uniform), or so many units have guaranteed periods that it
+       would take hours (four spares and more than about three such units,
+       five and more than about one). ``sf``, ``ff``, ``cs`` and ``mean()``
+       refuse, saying why, and ``is_simulated`` is True. Its lifetimes are
+       still drawn by ``random``, so a diagram with it is simulated:
+       ``random``, ``mean(method="simulate")`` and
+       ``unreliability_interval`` of a
        ``NonRepairableRBD``, and ``availability`` and ``cost`` of a
        ``RepairableRBD``. ``mean(method="simulate", mc_samples=...,
        seed=...)`` estimates its own mean from new draws. (Until 0.12 its
@@ -354,8 +362,8 @@ class StandbyModel(LifeRoutes):
     0.4815
 
     Warm spares that may fail to start, with two units operating: of
-    Exponential units it is exact (a Markov chain), of others numerical
-    where the spares are alike, and else simulated:
+    Exponential units it is exact (a Markov chain), and of others
+    numerical, whether the spares are alike or not:
 
     >>> e = surv.Exponential.from_params([0.01])
     >>> chain = StandbyModel([e] * 4, k=2, dormancy_factor=0.5,
@@ -367,8 +375,9 @@ class StandbyModel(LifeRoutes):
     >>> round(float(alike.mean()), 2)
     114.73
     >>> other = surv.Weibull.from_params([80.0, 1.5])
-    >>> StandbyModel([w, w, w, other], k=2, dormancy_factor=0.5).is_simulated
-    True
+    >>> unlike = StandbyModel([w, w, w, other], k=2, dormancy_factor=0.5)
+    >>> round(float(unlike.mean()), 2)
+    113.51
 
     As a node of an RBD:
 
@@ -381,7 +390,7 @@ class StandbyModel(LifeRoutes):
     """
 
     # The arrangement, when no exact or numerical method gives its
-    # reliability ("warm standby with 2 units operating and different
+    # reliability ("warm standby with 3 units operating and different
     # spares"), else None; and why none does.
     _case = None
     _why = ""
@@ -479,37 +488,46 @@ class StandbyModel(LifeRoutes):
             self._sf_model = AlikeSparesSurvival(
                 reliabilities, k, switching, starting, self.dormancy_factor
             )
-        elif k == 2 and self.dormancy_factor == 0.0:
-            # Which spare goes where depends on the order in which the
-            # operating units fail, and so on how much longer the other one
-            # runs at each failure (see ColdPairSurvival).
-            self._sf_model = ColdPairSurvival(
-                reliabilities, switching, starting
-            )
-        elif RoundedEndsSurvival.takes(k, len(spares)):
-            # And, if they age as they wait, on how long they have waited:
-            # both running units' ends are followed (see RoundedEndsSurvival).
-            self._sf_model = RoundedEndsSurvival(
+        else:
+            # Spares that differ: by when each unit that has failed did (see
+            # _unlike_groups).
+            self._sf_model = unlike_spares(
                 reliabilities, k, switching, starting, self.dormancy_factor
             )
-        else:
+        if self._sf_model is None:
             kind = {0.0: "cold", 1.0: "hot"}.get(self.dormancy_factor, "warm")
             self._case = (
                 f"{kind} standby with {k} units operating and different spares"
             )
+            most = UnlikeSparesSurvival.most
+            if len(spares) > most:
+                why = (
+                    f"It has {len(spares)} spares, and is worked out with up "
+                    f"to {most} that differ"
+                )
+            elif UnlikeSparesSurvival.takes(reliabilities, k):
+                why = (
+                    "So many of its units have a guaranteed period that to "
+                    "work out the ways they can fail in turn would take "
+                    "hours: with fewer such, or fewer spares, it is worked "
+                    "out"
+                )
+            else:
+                why = (
+                    "One of its units has a life with steps, or that starts "
+                    "or stops all at once, and it is worked out for lives "
+                    "that end evenly"
+                )
             self._why = self._why or (
-                "Which spare goes where, and how old the other units are, "
-                "branch with the order of the failures: it is exact for "
-                "exponential units, and numerical with one or two units "
-                "operating, or with spares all alike (one model, and, unless "
-                "they are cold, the same chances of switching in and starting)"
+                f"{why}; or, whatever the units, with one or two operating, "
+                "or with spares all alike (one model, and, unless they are "
+                "cold, the same chances of switching in and starting)"
                 + (
                     ", or that always switch in and start (k-out-of-n)."
                     if kind == "hot"
                     else "."
                 )
             )
-            self._sf_model = None
 
     def _no_reliability(self, what: str = "reliability") -> Exception:
         """The refusal of an arrangement with no exact or numerical
@@ -1014,15 +1032,17 @@ class StandbyModel(LifeRoutes):
         >>> round(float(StandbyModel([w, w, w], k=2).mean()), 2)
         104.44
 
-        Warm standby with two operating and different spares has no exact
-        mean, which draws estimate:
+        Three operating, with more than five spares that differ, have no
+        mean but what draws estimate:
 
-        >>> other = surv.Weibull.from_params([80.0, 1.5])
-        >>> sim = StandbyModel([w, w, w, other], k=2, dormancy_factor=0.5)
+        >>> spares = [
+        ...     surv.Weibull.from_params([80.0 + 5 * i, 1.5]) for i in range(6)
+        ... ]
+        >>> sim = StandbyModel([w, w, w, *spares], k=3, dormancy_factor=0.5)
         >>> sim.is_simulated
         True
         >>> round(sim.mean(method="simulate", mc_samples=20_000, seed=1), 1)
-        113.5
+        142.4
 
         The exact mean, checked against draws:
 

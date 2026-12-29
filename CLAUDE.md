@@ -542,6 +542,22 @@ and tested against).
   of exponential units, the pairs' methods, a chain with every unit told apart
   and the simulation; `accuracy/standby_groups_that_wear.py` to every state
   followed.
+- **Units of a group that differ are worked out by when each has failed**
+  (`_by_failures.ByFailuresSurvival`, for a `LoadSharingModel` and for a
+  `StandbyModel`'s spares, `_unlike_groups`; up to `Points.most` failures
+  before the last, by when more would take hours): how old each unit is
+  follows from those times alone, whichever units they were. A group gives
+  its units' ages at given times of failing (`_Bound`, `Ages`) and nothing
+  else; the sum over who fails when (`with_unit`), the points
+  (`_by_failures_places`) and the curve over time (`_by_failures_curve`) are
+  every group's. A density that starts all at once is what goes wrong: a
+  unit's guaranteed period is bound by the failure that it makes possible
+  (`Case`), its age since it may fail is given as itself (`since`,
+  `since_first`: a difference of two ages has no digits there), and a new
+  kind of group must give those exactly. That the density adds up to 1 is a
+  check of the whole, and what tells how close it is is that two orders of
+  points agree. `test_unlike_groups.py` holds it to chains, independent
+  units, integrals written out and the draws.
 - **A cold standby pair of lives or repairs that are not exponential
   copies the same rules** (`_events._StandbyGroup`: a cold spare does not
   age and is switched in as new, a repaired unit fills the empty position
@@ -744,13 +760,13 @@ and tested against).
   (`_dependent_lifetimes.InTurnSurvival`), spares all alike, cold or
   warm (`AlikeSparesSurvival`: one place at a time, which
   `docs/proofs/lean`'s `WarmSpares` proves; `served_probabilities` for
-  cold spares of different chances), and two operating
-  with spares that differ, cold (`_two_way_tables.ColdPairSurvival`) and
-  warm (`_rounded_ends.RoundedEndsSurvival`: when the running units end,
-  rounded to a grid; `RoundedEnds` proves the truth lies between the
-  ends rounded down and up, which its test holds it to). A
+  cold spares of different chances), spares that differ
+  (`_unlike_groups.UnlikeSparesSurvival`, by when each unit has failed), and
+  two operating with many of them (`_rounded_ends.RoundedEndsSurvival`: when
+  the running units end, rounded to a grid; `RoundedEnds` proves the truth
+  lies between the ends rounded down and up, which its test holds it to). A
   change to one goes into the others (and the draws' rules into
-  `WarmSpares.lean` and `RoundedEnds.lean`):
+  `WarmSpares.lean`, `RoundedEnds.lean` and `ByFailures.lean`):
   `test_standby_cases.py` checks the chain against closed forms, the
   numerical methods against the chain, and each against the draws (#339).
 - **A common-cause group's chains (`repyability/rbd/_ccf_chain.py`) copy
@@ -1364,8 +1380,8 @@ and tested against).
   break (a jump, or a bend: `_mean_lifetime.model_breaks` gives a model's),
   and is made finer until it gives what is worked out between its points;
   the next is worked out from it by one integral of positive terms
-  (`_tabulated.over`), or, for two units running, by tables in two times
-  (`_two_way_tables`). One that does not settle warns
+  (`_tabulated.over`), or, for units that share a load, by tables in two
+  times (`_two_way_tables`). One that does not settle warns
   (`TabulatedLife.life`). There is no even grid of times: a new such life
   is a `TabulatedLife` and gives `never_fails` and `_ends`.
   `test_units_in_turn.py` and `test_dependent_lifetimes.py` check them.

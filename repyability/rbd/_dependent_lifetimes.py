@@ -13,9 +13,11 @@ through stages and units that share a load, worked out without simulation
 - :class:`InTurnSurvival`, numerical: one unit running at a time, each of
   the others called on in turn, cold, warm or hot.
 - :class:`AlikeSparesSurvival`, numerical: several units running, with
-  spares all alike, cold, warm or hot. (Two running with spares that
-  differ are ``_two_way_tables.ColdPairSurvival``'s, cold, and
-  ``_rounded_ends.RoundedEndsSurvival``'s, warm or hot.)
+  spares all alike, cold, warm or hot.
+
+Units that share a load are ``_two_way_tables.LoadSharingSurvival``'s, alike.
+Those that differ, and spares that do, are ``_unlike_groups``', and with two
+units running ``_rounded_ends.RoundedEndsSurvival``'s.
 
 The numerical ones are tables of when things happen, each worked out from
 the ones before (``_tabulated``). Each has ``sf``, ``ff``, ``df`` and
@@ -157,11 +159,11 @@ def _settled(table: Tabulated) -> Tabulated:
             "A life made of several (units that take over from one another "
             "or share a load, a repair after its delay) did not settle as it "
             "was worked out: one of them is not smooth (it has steps or "
-            "noise or, with two units running and spares that differ, it "
-            "starts later than 0), or its ff and sf do not add up to 1. It "
-            "may be off by more than docs/accuracy.md allows: give smooth "
-            "ones, such as a surpyval distribution's, or check it against "
-            "draws (`random`).",
+            "noise, is all but fixed or, with two units running and many "
+            "spares that differ, starts later than 0), or its ff and sf do "
+            "not add up to 1. It may be off by more than docs/accuracy.md "
+            "allows: give smooth ones, such as a surpyval distribution's, or "
+            "check it against draws (`random`).",
             RuntimeWarning,
             stacklevel=outside_level(),
         )
@@ -208,10 +210,10 @@ class TabulatedLife:
             warnings.warn(
                 "At some of the times asked next to nothing fails, beside how "
                 "much has failed by then, and how fast is not told there (for "
-                "units that share a load, two running whose spares differ, or "
-                "units with no density of their own): the density may be off "
-                "by more than docs/accuracy.md allows. ff and sf are not "
-                "affected.",
+                "units that share a load, two running with many spares that "
+                "differ, or units with no density of their own): the density "
+                "may be off by more than docs/accuracy.md allows. ff and sf "
+                "are not affected.",
                 RuntimeWarning,
                 stacklevel=outside_level(),
             )
