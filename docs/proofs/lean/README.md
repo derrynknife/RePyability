@@ -3,7 +3,7 @@
 [Lean](https://lean-lang.org) checks every step of the proofs in this folder. What is left to a reader is whether a
 theorem says what it should: its statement and the definitions in it.
 
-There are seven things here:
+There are eight things here:
 
 1. **A proof of the method.** The reliability that RePyability works out for a diagram is always what adding up every
    combination of working and failed parts gives.
@@ -22,6 +22,8 @@ There are seven things here:
 7. **A proof about groups of units that all differ**: units that share a load, and units with spares. What the group does is an
    integral over when its units fail, of a sum that can be taken one unit at a time. See
    [Groups by when each unit has failed](#groups-by-when-each-unit-has-failed).
+8. **A proof about lives written as sums of exponentials.** Any lives can be followed by such sums as closely as is wanted, and the
+   group's answer with them. See [Lives as sums of exponentials](#lives-as-sums-of-exponentials).
 
 ## What a diagram means
 
@@ -186,6 +188,35 @@ end some time after 0.
 The integral is worked out numerically, and that is not proven: the package's tests compare it with exact chains, with closed forms, with
 integrals worked out another way and with draws. Units that can be dead on arrival, or that never fail, are not in these theorems
 either. The Python counts the units that were dead at 0 beside the sets, and such units are among those the tests draw.
+
+## Lives as sums of exponentials
+
+An exponential life has no memory. However old such a unit is, it goes on as a new one does, with a smaller chance of having come so
+far. So a group of exponential units is followed by numbers alone, without a word about ages: a Markov chain. Other lives are not
+exponential, but they can be followed by sums of exponentials, and that is enough:
+
+| In one sentence | For which lives and groups | Theorem |
+| --- | --- | --- |
+| If each unit's life is a sum of terms, the group's answer is the sum of its answers with one term for each unit, over all the ways to choose them. | Any terms, with shares of either sign; any rule by which the group goes on | `superposition` |
+| The group's answer is as near the true one as the sums are to the lives: by no more than `∏ (1 + off) - 1`, `off` how far each life's sum is from it. | Any lives with a density, and any rule | `near_as_the_lives` |
+| If each sum is within a share `ε` of its life at every age that matters, the answer is within `(1 + ε) ^ n - 1` of itself for `n` units, however small it is. | The same | `share_of_itself` |
+| There are sums of exponentials as near to a life as is wanted. | Any life with a density | `followed` |
+| So there are sums with which every answer is as near as is wanted, at every time. | Any lives with densities, and any chances of switches and starts | `converges` |
+
+They are in `Formula.lean`. A group is there any rule at all by which the units' lives give an answer from 0 to 1, so standby with
+its switches and starts, and a shared load, are such rules.
+
+| Python (`repyability/rbd/_by_exponentials.py`) | Lean |
+| --- | --- |
+| `_Fit`: a unit's life as a sum | what `followed` says exists |
+| `_March`: a number for each way of taking a term from each running unit | the sum over `chosen` in `superposition` |
+| `_LEVELS`: the same with closer sums, until two agree | `converges` |
+
+The Lean says that such sums exist and what follows if they are near. It does not say that the ones the Python finds are, nor how the
+equations are followed in time. The Python measures how far each sum is from its life, works each stretch of time out again with
+closer sums and more points, and warns if two do not come to agree. The package's tests compare it with exact chains, with closed
+forms, with the integral above, with the rounded ends and with draws. (The Python's terms are complex, in pairs that add up to real
+ones, which are the terms of the theorem.)
 
 ## Repairs that undo part of the wear
 
@@ -386,11 +417,13 @@ one moment, one number at a time, and diagrams that are valid.
 - **Lean itself**: its kernel, which checks the proofs, and its compiler and its library of whole numbers, on which the calculator runs.
 - **Everything else RePyability does with a diagram**: path and cut sets as answers of their own, importances, lifetimes, common-cause
   failures, capacities, and anything over time but [spares that wait](#spares-that-wait),
-  [groups by when each unit has failed](#groups-by-when-each-unit-has-failed),
+  [groups by when each unit has failed](#groups-by-when-each-unit-has-failed) or
+  [with lives that are sums of exponentials](#lives-as-sums-of-exponentials),
   [repairs that undo part of the wear](#repairs-that-undo-part-of-the-wear), [a load that changes](#a-load-that-changes) and
   [one unit's partial maintenance](#maintenance-that-restores-only-partly). Any other dependence between parts is outside these
   theorems.
-- **How close the answer is for spares that differ**, but for the two that it lies between, **and the integral for one place where a
+- **How close the answer is for spares that differ**, but for the two that it lies between, and for how near it is with sums of
+  exponentials that are near their lives, **and the integral for one place where a
   switch or a start may fail.** For the second the Lean shows what the place's chances have to be, but not the formula that the Python
   integrates.
 
@@ -411,6 +444,7 @@ one moment, one number at a time, and diagrams that are valid.
   the two ways to round.
 - `RepyabilityProofs/ByFailures.lean`: units that differ and share a load, or have spares, and what is integrated for them.
   `ByFailuresProof.lean`: that it is what the group does.
+- `RepyabilityProofs/Formula.lean`: lives as sums of exponentials, and how near the answers with them are.
 - `RepyabilityProofs/ImperfectRepair.lean`: what repairs that undo part of the wear mean. `ImperfectRepairProof.lean`: how such a unit
   can be followed, and its mean times.
 - `RepyabilityProofs/ClockLives.lean`: units run one after another under a load that changes, and the equations for them.

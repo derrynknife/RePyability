@@ -5,6 +5,7 @@ import RepyabilityProofs.RoundedEndsProof
 import RepyabilityProofs.ImperfectRepairProof
 import RepyabilityProofs.ClockLives
 import RepyabilityProofs.ByFailuresProof
+import RepyabilityProofs.Formula
 
 /-!
 # What the main theorems rest on
@@ -204,3 +205,23 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.ByFailures.standby' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.ByFailures.standby
+
+/-- info: 'Repyability.Formula.superposition' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Formula.superposition
+
+/-- info: 'Repyability.Formula.near_as_the_lives' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Formula.near_as_the_lives
+
+/-- info: 'Repyability.Formula.share_of_itself' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Formula.share_of_itself
+
+/-- info: 'Repyability.Formula.followed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Formula.followed
+
+/-- info: 'Repyability.Formula.converges' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.Formula.converges

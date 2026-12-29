@@ -287,9 +287,9 @@ Cold standby needs lifetime models (not fixed probabilities). Its reliability
 comes from `StandbyModel`: exact for Exponential units and numerical for
 others (see [how the survival function is
 obtained](redundancy-models.md#how-the-survival-function-is-obtained)). A
-design that has neither, three or more units required with more than five
-spares that differ (or [fewer, with many guaranteed
-periods](redundancy-models.md#how-long-spares-that-differ-take)), is refused. Imperfect switching needs one unit required
+design that has neither, four or more units required with more than five
+spares that differ (or [three, for some
+lives](redundancy-models.md#how-long-spares-that-differ-take)), is refused. Imperfect switching needs one unit required
 (`start_probability` does not). Each cold design is evaluated this way, which
 is slower than active copies (seconds, and up to minutes, for one with two or
 more required and spares that differ), so give cold-standby nodes a

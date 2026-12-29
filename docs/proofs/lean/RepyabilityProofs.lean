@@ -22,5 +22,6 @@ import RepyabilityProofs.ClockLives
 import RepyabilityProofs.PartialMaintenance
 import RepyabilityProofs.ByFailures
 import RepyabilityProofs.ByFailuresProof
+import RepyabilityProofs.Formula
 import RepyabilityProofs.Examples
 import RepyabilityProofs.Axioms

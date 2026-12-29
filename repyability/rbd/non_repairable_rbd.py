@@ -3130,8 +3130,8 @@ class NonRepairableRBD(RBD):
             switched in, in the order of the node's options, as operating
             copies fail (a [`StandbyModel`][repyability.StandbyModel]: exact
             for Exponential units, numerical for others, and refused with
-            three or more required and more than five spares that differ, or
-            fewer with many guaranteed periods);
+            four or more required and more than five spares that differ, or
+            three for some lives);
             ``"choose"``: whichever of the two is better, chosen for each
             node by the optimiser. Cold standby needs lifetime models, not
             fixed probabilities.
@@ -5135,7 +5135,7 @@ class NonRepairableRBD(RBD):
 
         Examples
         --------
-        One cold spare for one unit is worked out numerically; three units
+        One cold spare for one unit is worked out numerically; four units
         working with six warm spares that differ have no reliability but
         the simulations':
 
@@ -5148,14 +5148,14 @@ class NonRepairableRBD(RBD):
         >>> pair.is_analytically_solvable()
         True
         >>> spares = [surv.Weibull.from_params([80 + i, 2]) for i in range(6)]
-        >>> units = [unit] * 3 + spares
-        >>> nine = NonRepairableRBD(
+        >>> units = [unit] * 4 + spares
+        >>> ten = NonRepairableRBD(
         ...     [("s", "a"), ("a", "t")],
-        ...     {"a": StandbyModel(units, k=3, dormancy_factor=0.5)},
+        ...     {"a": StandbyModel(units, k=4, dormancy_factor=0.5)},
         ... )
-        >>> nine.is_analytically_solvable()
+        >>> ten.is_analytically_solvable()
         False
-        >>> nine.get_non_analytic_nodes()
+        >>> ten.get_non_analytic_nodes()
         {'a': 'StandbyModel'}
         """
         return not (
@@ -5186,7 +5186,7 @@ class NonRepairableRBD(RBD):
 
         Examples
         --------
-        Three units working with six warm spares that differ have no exact
+        Four units working with six warm spares that differ have no exact
         or numerical reliability, so what is built on it is refused, and the
         simulations take the diagram:
 
@@ -5194,11 +5194,11 @@ class NonRepairableRBD(RBD):
         >>> from repyability import NonRepairableRBD, StandbyModel
         >>> unit = surv.Weibull.from_params([100, 2])
         >>> spares = [surv.Weibull.from_params([80 + i, 2]) for i in range(6)]
-        >>> units = [unit] * 3 + spares
+        >>> units = [unit] * 4 + spares
         >>> rbd = NonRepairableRBD(
         ...     [("s", "a"), ("a", "b"), ("b", "t")],
         ...     {
-        ...         "a": StandbyModel(units, k=3, dormancy_factor=0.5),
+        ...         "a": StandbyModel(units, k=4, dormancy_factor=0.5),
         ...         "b": unit,
         ...     },
         ... )

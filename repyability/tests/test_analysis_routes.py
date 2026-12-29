@@ -1528,7 +1528,7 @@ def test_the_readme_says_what_is_simulated():
             ),
             (plain, "ff", "exact"),
         ],
-        "Standby with three or more units operating and more than five spares"
+        "Standby with four or more units operating and more than five spares"
         " that differ, of non-exponential units, and load sharing of "
         "different units of which more than five can be lost": [
             (nonrepairable["simulated standby"], "sf", "refused"),
@@ -1549,7 +1549,8 @@ def test_the_readme_says_what_is_simulated():
                 "sf",
                 "numerical",
             ),
-            (alone(StandbyModel([unit] * 3 + unlike, k=3)), "sf", "refused"),
+            (alone(StandbyModel([unit] * 4 + unlike, k=4)), "sf", "refused"),
+            (alone(StandbyModel([unit] * 3 + unlike, k=3)), "sf", "numerical"),
             (alone(StandbyModel([unit] * 2 + unlike, k=2)), "sf", "numerical"),
             (alone(StandbyModel([unit] * 3, k=2)), "sf", "numerical"),
             (
