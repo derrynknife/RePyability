@@ -94,13 +94,13 @@ def weibull_aft():
 
 @pytest.fixture(scope="module")
 def other_aft():
-    """A different Weibull-AFT unit: with ``weibull_aft``, a group of
-    different units, which only the simulations take."""
+    """A different Weibull-AFT unit: with six of ``weibull_aft``, a group of
+    different units that can lose six, which only the simulations take."""
     return _weibull_aft(2, 120.0)
 
 
 def test_draws_are_reproducible_with_a_seed(weibull_aft, other_aft):
-    units = [weibull_aft, other_aft]
+    units = [weibull_aft] * 6 + [other_aft]
     group = LoadSharingModel(units, load=2.0, k=1)
     assert group.is_simulated is True
     assert np.array_equal(group.random(50, seed=7), group.random(50, seed=7))
@@ -108,7 +108,8 @@ def test_draws_are_reproducible_with_a_seed(weibull_aft, other_aft):
 
 def test_a_group_of_different_units_estimates_its_mean(weibull_aft, other_aft):
     # From new draws, asked for, without touching numpy's global RNG.
-    group = LoadSharingModel([weibull_aft, other_aft], load=2.0, k=1)
+    units = [weibull_aft] * 6 + [other_aft]
+    group = LoadSharingModel(units, load=2.0, k=1)
     assert group.is_simulated
     with pytest.raises(
         NotImplementedError, match=r"mean\(method='simulate', mc_samples="
@@ -167,7 +168,7 @@ def test_rbd_is_time_varying_and_analytic(rbd, weibull_aft, other_aft):
     assert numerical.is_analytically_solvable() is True
     simulated = NonRepairableRBD(
         [("s", "g"), ("g", "t")],
-        {"g": LoadSharingModel([weibull_aft, other_aft], load=2.0)},
+        {"g": LoadSharingModel([weibull_aft] * 6 + [other_aft], load=2.0)},
     )
     assert simulated.get_non_analytic_nodes() == {"g": "LoadSharingModel"}
 

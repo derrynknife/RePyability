@@ -711,7 +711,7 @@ worked out from the components' own failure probabilities, not as one less
 the reliability); through a numerical node, such as a cold-standby group of
 non-exponential units, to the [accuracy standard](../accuracy.md), however
 small too. Where a node has no exact or numerical reliability (warm standby
-with three Weibull pumps operating and spares that differ, say), `ff` refuses, and
+with three Weibull pumps operating and six spares that differ, say), `ff` refuses, and
 `unreliability_interval(x)` estimates `P(T <= x)` by simulation, to a
 relative precision, with methods that find rare failures:
 

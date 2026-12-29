@@ -1276,7 +1276,7 @@ def test_the_engine_is_the_one_auto_would_run(monkeypatch):
     assert priced.analysis_routes()["cost"].engine == "numba"
 
 
-def test_a_load_sharing_group_is_simulated_only_with_different_units():
+def test_a_load_sharing_group_is_simulated_only_where_many_may_be_lost():
     rng = np.random.default_rng(0)
     load = rng.uniform(0.5, 2.0, size=400)
     x = rng.exponential(scale=100.0 / np.exp(0.6 * (load - 1.0)), size=400)
@@ -1287,10 +1287,17 @@ def test_a_load_sharing_group_is_simulated_only_with_different_units():
     )
     closed = LoadSharingModel([exponential] * 2, load=2.0)
     identical = LoadSharingModel([weibull] * 2, load=2.0)
+    unlike = exponential.with_params([0.005, 1.0])
+    chain = LoadSharingModel([exponential] * 4 + [unlike], load=2.0)
     different = LoadSharingModel([weibull, exponential], load=2.0)
+    several = LoadSharingModel([weibull] * 5 + [exponential], load=2.0)
+    many = LoadSharingModel([weibull] * 6 + [exponential], load=2.0)
     assert routes.model_route(closed)[0] == routes.EXACT
     assert routes.model_route(identical)[0] == routes.NUMERICAL
-    assert routes.model_route(different)[0] == routes.REFUSED
+    assert routes.model_route(chain)[0] == routes.EXACT
+    assert routes.model_route(different)[0] == routes.NUMERICAL
+    assert routes.model_route(several)[0] == routes.NUMERICAL
+    assert routes.model_route(many)[0] == routes.REFUSED
 
 
 def test_a_route_reads_as_a_sentence():
@@ -1364,7 +1371,10 @@ def test_the_readme_says_what_is_simulated():
     )
     x = rng.exponential(scale=100.0 / np.exp(0.6 * (load - 1.0)), size=400)
     exponential = surv.ExponentialAFT.fit(x + 1e-3, Z=load.reshape(-1, 1))
-    sharing = LoadSharingModel([weibull, exponential], load=2.0)
+    pair = LoadSharingModel([weibull, exponential], load=2.0)
+    several = LoadSharingModel([weibull] * 5 + [exponential], load=2.0)
+    sharing = LoadSharingModel([weibull] * 6 + [exponential], load=2.0)
+    unlike = [W([80 + 5 * i, 1.5]) for i in range(6)]
     plain, ccf = nonrepairable["plain"], nonrepairable["common cause"]
     crew = repairable["one repair crew, exponential"]
     group = repairable["standby group"]
@@ -1518,8 +1528,9 @@ def test_the_readme_says_what_is_simulated():
             ),
             (plain, "ff", "exact"),
         ],
-        "Standby with three or more units operating and spares that differ, "
-        "of non-exponential units, and load sharing of different units": [
+        "Standby with three or more units operating and more than five spares"
+        " that differ, of non-exponential units, and load sharing of "
+        "different units of which more than five can be lost": [
             (nonrepairable["simulated standby"], "sf", "refused"),
             (nonrepairable["simulated standby"], "random", "simulated"),
             (nonrepairable["numerical warm standby"], "sf", "numerical"),
@@ -1534,12 +1545,12 @@ def test_the_readme_says_what_is_simulated():
                 "exact",
             ),
             (
-                alone(
-                    StandbyModel([unit] * 3 + [W([80, 1.5]), W([90, 3])], k=3)
-                ),
+                alone(StandbyModel([unit] * 3 + unlike[:5], k=3)),
                 "sf",
-                "refused",
+                "numerical",
             ),
+            (alone(StandbyModel([unit] * 3 + unlike, k=3)), "sf", "refused"),
+            (alone(StandbyModel([unit] * 2 + unlike, k=2)), "sf", "numerical"),
             (alone(StandbyModel([unit] * 3, k=2)), "sf", "numerical"),
             (
                 alone(
@@ -1566,6 +1577,8 @@ def test_the_readme_says_what_is_simulated():
             ),
             (alone(sharing), "sf", "refused"),
             (alone(sharing), "random", "simulated"),
+            (alone(pair), "sf", "numerical"),
+            (alone(several), "sf", "numerical"),
         ],
         "Anything such a node is part of": [
             (nonrepairable["nested"], "sf", "refused"),

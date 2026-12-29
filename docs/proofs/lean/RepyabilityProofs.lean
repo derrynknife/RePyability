@@ -20,5 +20,7 @@ import RepyabilityProofs.ImperfectRepair
 import RepyabilityProofs.ImperfectRepairProof
 import RepyabilityProofs.ClockLives
 import RepyabilityProofs.PartialMaintenance
+import RepyabilityProofs.ByFailures
+import RepyabilityProofs.ByFailuresProof
 import RepyabilityProofs.Examples
 import RepyabilityProofs.Axioms

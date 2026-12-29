@@ -197,7 +197,7 @@ class Tabulated:
             )
             # The pace is kept to an e-fold of the place, not of the time.
             per = since * (1.0 - bend * since) / t
-            pace = np.log(per * parts[3:] + _NOTHING)
+            pace = np.log(np.maximum(per * parts[3:], 0.0) + _NOTHING)
             logs = np.stack((np.log(by) - np.log(later), *pace))
             # Where nothing is left that can be told a cell is flat.
             over = np.max(later, axis=1, keepdims=True) <= told[1]

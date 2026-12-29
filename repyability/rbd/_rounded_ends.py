@@ -143,9 +143,7 @@ class RoundedEndsSurvival(TwoWaySurvival):
         chances = [life.at(t) for life in lives]
         placing = _placed(t, chances, soon)
         for _ in range(2):
-            found = self._across(
-                *self._followed(self._spaced(2.0, placing))[2:]
-            )
+            found = _across(*self._followed(self._spaced(2.0, placing))[2:])
             own = found(t)
             soon = _reached(t, own)
             placing = _placed(t, [*chances, own], soon)
@@ -160,7 +158,7 @@ class RoundedEndsSurvival(TwoWaySurvival):
 
     def _at_step(self, step: float) -> Tuple[Callable, np.ndarray]:
         now, _, times, hazard = self._followed(self._spaced(step))
-        never, read = self.never_fails, self._across(times, hazard)
+        never, read = self.never_fails, _across(times, hazard)
 
         def chances(t):
             out = np.empty((3, len(t)))
@@ -169,21 +167,6 @@ class RoundedEndsSurvival(TwoWaySurvival):
             return out
 
         return chances, times
-
-    @staticmethod
-    def _across(times, hazard) -> Callable:
-        """Reads the chances of having failed, and not, that a cumulative
-        ``hazard`` at some ``times`` makes: in the log of the time, or of a
-        little more, that of the hazard, or of a little more, is smooth from 0
-        on."""
-        u = np.log(times + times[1])
-        kept = make_interp_spline(u, np.log1p(hazard / _FIRST), k=5)
-
-        def read(t):
-            log = kept(np.minimum(np.log(t + times[1]), u[-1]))
-            return _both(_FIRST * np.maximum(np.expm1(log), 0.0))
-
-        return read
 
     def _followed(self, lines) -> Tuple[float, float, np.ndarray, np.ndarray]:
         """The chance that it fails at 0, that it never does, and, if it
@@ -333,6 +316,21 @@ class _Areas:
         return np.concatenate((self._chances(age), area))
 
 
+def _across(times, hazard, little=_FIRST) -> Callable:
+    """Reads the chances of having failed, and not, that a cumulative
+    ``hazard`` at some ``times`` makes: in the log of the time, or of a
+    little more, that of the hazard, or of a ``little`` more, is smooth from
+    0 on."""
+    u = np.log(times + times[1])
+    kept = make_interp_spline(u, np.log1p(hazard / little), k=5)
+
+    def read(t):
+        log = kept(np.minimum(np.log(t + times[1]), u[-1]))
+        return _both(little * np.maximum(np.expm1(log), 0.0))
+
+    return read
+
+
 def _reached(t, chances) -> float:
     """The first of the times ``t`` by which something has any chance worth
     following of having happened."""
@@ -340,18 +338,19 @@ def _reached(t, chances) -> float:
     return t[np.argmax((by > _START) & (t > 0.0))]
 
 
-def _placed(t, chances, soon) -> Tuple[np.ndarray, np.ndarray, float]:
+def _placed(t, chances, soon, least=_START):
     """The times ``t`` that are not long before ``soon``, from 0, and how
     many steps it is to each from there (:meth:`RoundedEndsSurvival._placing`),
     given the ``chances`` at them that each of several things has happened,
-    and that it has not."""
+    and that it has not; what is ``least`` of the cumulative hazard that each
+    makes is not followed."""
     t = np.append(0.0, t[t > soon / 100.0])
     chances = [both[:, 1 - len(t) :] for both in chances]
     u = np.log(t + soon)
     steps = np.diff(u) / 4.0
-    for both in chances:
+    for both, none in zip(chances, np.broadcast_to(least, len(chances))):
         hazard = np.append(0.0, _hazard_of(both / both.sum(axis=0), _STOP))
-        log = np.log(np.maximum(hazard, _START))
+        log = np.log(np.maximum(hazard, none))
         steps = np.maximum.reduce((steps, np.diff(log), np.diff(hazard)))
     # Nor is a step much longer than those either side of it.
     long = np.diff(u) / steps

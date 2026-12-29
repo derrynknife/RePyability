@@ -1,11 +1,13 @@
-"""The exact lifetime distribution of a standby arrangement of exponential
-units (#339): any ``k``, any dormancy (cold, warm or hot), units of
-different rates, and spares that may fail to switch in or to start.
+"""The exact lifetime distribution of groups of exponential units: a standby
+arrangement (#339) of any ``k`` and dormancy (cold, warm or hot), of units of
+different rates and spares that may fail to switch in or to start; and units
+that share a load, however many of them may be lost.
 
 An exponential unit's chance of failing in the next moment does not depend
-on its age, so the arrangement's future depends only on which units are
-left and which of them operate: a Markov chain. ``StandbyModel``'s rules
-make the states:
+on its age, so the group's future depends only on which units are left and
+which of them operate: a Markov chain. Of units that share a load a state is
+the units left, each with its rates while so many of them run.
+``StandbyModel``'s rules make its states:
 
 - the first ``k`` units left (in list order) operate, each failing at its
   rate; the others wait as spares, failing at ``dormancy`` times theirs
@@ -39,8 +41,8 @@ from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
 
-#: The most states a chain may have; an arrangement whose chain would have
-#: more (many spares of different lives, warm) is simulated.
+#: The most states a chain may have; a group whose chain would have more
+#: (many units of different lives) is worked out as one of other lives is.
 MAX_STATES = 200
 #: The Poisson terms of a step of at most one mean holding time: the
 #: weight left out is below 1e-30.
@@ -54,8 +56,12 @@ State = Tuple[Tuple[float, ...], Tuple[Spare, ...]]
 
 
 class TooManyStates(ValueError):
-    """The arrangement's chain would have more than ``MAX_STATES``
-    states."""
+    """The group's chain would have more than ``MAX_STATES`` states."""
+
+    def __init__(self):
+        super().__init__(
+            f"its Markov chain would have more than {MAX_STATES} states"
+        )
 
 
 def _chain(
@@ -81,10 +87,7 @@ def _chain(
             return
         if target not in index:
             if len(states) >= MAX_STATES:
-                raise TooManyStates(
-                    f"its Markov chain would have more than {MAX_STATES} "
-                    "states"
-                )
+                raise TooManyStates
             index[target] = len(states)
             states.append(target)
         key = (source, index[target])
@@ -128,42 +131,45 @@ def _chain(
     return states, moves
 
 
-class MarkovStandbySurvival:
-    """The exact lifetime distribution of a standby arrangement of
-    exponential units (see the module docstring).
+def _sharing(rates, k: int) -> Tuple[int, Dict[Tuple[int, int], float]]:
+    """How many transient states units that share a load have, the first
+    being the start, and the rates between them (``-1`` is failed): a state
+    is the units left, by their ``rates`` while 1, 2, ... are."""
+    states = [tuple(sorted(tuple(float(r) for r in row) for row in rates))]
+    index = {states[0]: 0}
+    moves: Dict[Tuple[int, int], float] = {}
+    i = 0
+    while i < len(states):
+        left = states[i]
+        for j, unit in enumerate(left):
+            target = left[:j] + left[j + 1 :]
+            if len(target) >= k and target not in index:
+                if len(states) >= MAX_STATES:
+                    raise TooManyStates
+                index[target] = len(states)
+                states.append(target)
+            key = (i, index.get(target, -1))
+            moves[key] = moves.get(key, 0.0) + unit[len(left) - 1]
+        i += 1
+    return len(states), moves
 
-    Parameters
-    ----------
-    rates : sequence of float
-        The units' failure rates while operating, in list order.
-    k : int
-        How many must operate.
-    dormancy : float
-        A waiting spare's failure rate as a fraction of its operating rate.
-    switching, starting : sequence of float
-        For each spare (``len(rates) - k``), the probability that its
-        switch works and that it starts.
 
-    Raises
-    ------
-    TooManyStates
-        If the chain would have more than ``MAX_STATES`` states.
+def _whole(rows: np.ndarray) -> np.ndarray:
+    """Chances of being in each state, with what rounding makes of a row's
+    sum taken out: what has surely failed has, whatever the time."""
+    return rows / rows.sum(axis=1, keepdims=True)
+
+
+class _MarkovSurvival:
+    """How long a chain lasts: one of so many transient states (``m``), the
+    first being the start, given the rates between them (``-1`` is failed).
     """
 
     route = "exact"
     how = "a Markov chain of its exponential units"
     never_fails = 0.0
 
-    def __init__(
-        self,
-        rates: Sequence[float],
-        k: int,
-        dormancy: float,
-        switching: Sequence[float],
-        starting: Sequence[float],
-    ):
-        states, moves = _chain(rates, k, dormancy, switching, starting)
-        m = len(states)
+    def __init__(self, m: int, moves: Dict[Tuple[int, int], float]):
         # The generator on the transient states and the failed one (last).
         Q = np.zeros((m + 1, m + 1))
         for (source, target), rate in moves.items():
@@ -205,7 +211,7 @@ class MarkovStandbySurvival:
         """``exp(Q 2**bit / L)``, by squaring."""
         while len(self._steps) <= bit:
             last = self._steps[-1]
-            self._steps.append(last @ last)
+            self._steps.append(_whole(last @ last))
         return self._steps[bit]
 
     def _distribution(self, t: np.ndarray) -> np.ndarray:
@@ -225,7 +231,7 @@ class MarkovStandbySurvival:
                 out[odd] = out[odd] @ self._step(bit)
             whole = np.floor(whole / 2.0)
             bit += 1
-        return out
+        return _whole(out)
 
     def states(self, x) -> np.ndarray:
         """The probability of each state (the failed one last) at ``x``,
@@ -257,3 +263,58 @@ class MarkovStandbySurvival:
             return 0.0
         times = np.linalg.solve(-self._Q[:m, :m], np.ones(m))
         return float(times[0])
+
+
+class MarkovStandbySurvival(_MarkovSurvival):
+    """The exact lifetime distribution of a standby arrangement of
+    exponential units (see the module docstring).
+
+    Parameters
+    ----------
+    rates : sequence of float
+        The units' failure rates while operating, in list order.
+    k : int
+        How many must operate.
+    dormancy : float
+        A waiting spare's failure rate as a fraction of its operating rate.
+    switching, starting : sequence of float
+        For each spare (``len(rates) - k``), the probability that its
+        switch works and that it starts.
+
+    Raises
+    ------
+    TooManyStates
+        If the chain would have more than ``MAX_STATES`` states.
+    """
+
+    def __init__(
+        self,
+        rates: Sequence[float],
+        k: int,
+        dormancy: float,
+        switching: Sequence[float],
+        starting: Sequence[float],
+    ):
+        states, moves = _chain(rates, k, dormancy, switching, starting)
+        super().__init__(len(states), moves)
+
+
+class MarkovLoadSurvival(_MarkovSurvival):
+    """The exact lifetime distribution of exponential units that share a
+    load, of which ``k`` are needed.
+
+    Parameters
+    ----------
+    rates : array_like
+        Each unit's failure rates (a row) while 1, 2, ... units are left.
+    k : int
+        How many units it needs.
+
+    Raises
+    ------
+    TooManyStates
+        If the chain would have more than ``MAX_STATES`` states.
+    """
+
+    def __init__(self, rates, k: int):
+        super().__init__(*_sharing(rates, k))

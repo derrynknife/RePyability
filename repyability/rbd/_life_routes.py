@@ -33,9 +33,9 @@ class LifeRoutes:
         >>> pair = StandbyModel([unit] * 2)
         >>> pair.analysis_routes()["sf"].route
         'numerical'
-        >>> units = [unit] * 4 + [surv.Weibull.from_params([80, 1.5])]
-        >>> five = StandbyModel(units, k=3, dormancy_factor=0.5)
-        >>> routes = five.analysis_routes()
+        >>> spares = [surv.Weibull.from_params([80 + i, 2]) for i in range(6)]
+        >>> nine = StandbyModel([unit] * 3 + spares, k=3, dormancy_factor=0.5)
+        >>> routes = nine.analysis_routes()
         >>> routes["sf"].route, routes["random"].route
         ('refused', 'simulated')
         """

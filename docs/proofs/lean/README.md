@@ -3,7 +3,7 @@
 [Lean](https://lean-lang.org) checks every step of the proofs in this folder. What is left to a reader is whether a
 theorem says what it should: its statement and the definitions in it.
 
-There are six things here:
+There are seven things here:
 
 1. **A proof of the method.** The reliability that RePyability works out for a diagram is always what adding up every
    combination of working and failed parts gives.
@@ -19,6 +19,9 @@ There are six things here:
    in. The failures and the repairs over time follow from three equations. See [A load that changes](#a-load-that-changes).
 6. **A proof about maintenance that restores only partly.** The chance that a unit lasts is a product, one factor for each task. See
    [Maintenance that restores only partly](#maintenance-that-restores-only-partly).
+7. **A proof about groups of units that all differ**: units that share a load, and units with spares. What the group does is an
+   integral over when its units fail, of a sum that can be taken one unit at a time. See
+   [Groups by when each unit has failed](#groups-by-when-each-unit-has-failed).
 
 ## What a diagram means
 
@@ -143,6 +146,46 @@ group of `RoundedEnds.lean`.
 `RoundedEndsSurvival` works out the two rounded groups in this way. What it gives is closer than either: each end shared between the
 two times beside it, on three grids, extrapolated. That it is as close as it is said to be is not proven, but tested. That the
 answer is between the two is a check that needs no other method, and the package's tests make it.
+
+## Groups by when each unit has failed
+
+Several units run at once, each with a life of its own. If they share a load they age faster the fewer are left, each by its own answer
+to the load. If there are spares, each failure calls on the next in line, which may have aged as it waited, whose switch may fail and
+which may not start. `RepyabilityProofs/ByFailures.lean` says this as the simulation draws it, and is the file to compare with the
+guide.
+
+Nothing here can be taken apart unit by unit, as how old each is depends on when the others failed. But it depends on nothing else. So
+fix the times at which the units fail, up to the last, which ends the group. At those times every age is known, and the units are
+independent again:
+
+> the chance that a group ends about a time `t` is the integral, over the times of the failures before it, of a sum over which unit
+> fails at which of them, of the product of the units' densities at the ages they have come to and of their chances of lasting beyond
+> `t`.
+
+With `r` failures that is a sum over every order in which units can fail. It need not be written out. Take the units one at a time, and
+keep only what they come to for each set of the failures that are theirs: the next unit lasts, or one of the failures in the set is its
+own. A spare is passed over, or answers a call and then lasts or fails.
+
+| In one sentence | For which units | Theorem |
+| --- | --- | --- |
+| Where units share a load, what the group comes to on average, as it is drawn, is that integral of that sum, taken a unit at a time. | Any number of them, each with a life and an answer to the load of its own; any number lost before the group ends | `shared_load` |
+| The same with spares. | Any number running and any number of spares, all different, ageing at any rate as they wait, with switches and starts that may fail | `standby` |
+
+Both are in `ByFailuresProof.lean`. "On average" is of any amount that goes by when the group ends, so it says all there is to say of
+that time: with 1 up to `t` and 0 after, it is the chance that the group has ended by `t`. The lives are any that have a density and
+end some time after 0.
+
+| Python (`repyability/rbd/`) | Lean |
+| --- | --- |
+| `StandbyModel`'s draws (`_played`) | `drawn`, with `call` |
+| `_by_failures.with_unit` | `withUnit` |
+| `UnlikeLoadSurvival.sums` | `withAll` with the ages `aged`, over all the failures |
+| `UnlikeSparesSurvival.sums` | `withSpares`; its `_called` is `passed` and `stuck` |
+| `ByFailuresSurvival`: the integral for a time | `times`, with the last of them held |
+
+The integral is worked out numerically, and that is not proven: the package's tests compare it with exact chains, with closed forms, with
+integrals worked out another way and with draws. Units that can be dead on arrival, or that never fail, are not in these theorems
+either. The Python counts the units that were dead at 0 beside the sets, and such units are among those the tests draw.
 
 ## Repairs that undo part of the wear
 
@@ -343,6 +386,7 @@ one moment, one number at a time, and diagrams that are valid.
 - **Lean itself**: its kernel, which checks the proofs, and its compiler and its library of whole numbers, on which the calculator runs.
 - **Everything else RePyability does with a diagram**: path and cut sets as answers of their own, importances, lifetimes, common-cause
   failures, capacities, and anything over time but [spares that wait](#spares-that-wait),
+  [groups by when each unit has failed](#groups-by-when-each-unit-has-failed),
   [repairs that undo part of the wear](#repairs-that-undo-part-of-the-wear), [a load that changes](#a-load-that-changes) and
   [one unit's partial maintenance](#maintenance-that-restores-only-partly). Any other dependence between parts is outside these
   theorems.
@@ -365,6 +409,8 @@ one moment, one number at a time, and diagrams that are valid.
 - `RepyabilityProofs/WarmSpares.lean`: what spares that wait mean. `WarmSparesProof.lean`: that the places can be taken one at a time.
 - `RepyabilityProofs/RoundedEnds.lean`: spares that differ, their ends rounded. `RoundedEndsProof.lean`: that the answer is between
   the two ways to round.
+- `RepyabilityProofs/ByFailures.lean`: units that differ and share a load, or have spares, and what is integrated for them.
+  `ByFailuresProof.lean`: that it is what the group does.
 - `RepyabilityProofs/ImperfectRepair.lean`: what repairs that undo part of the wear mean. `ImperfectRepairProof.lean`: how such a unit
   can be followed, and its mean times.
 - `RepyabilityProofs/ClockLives.lean`: units run one after another under a load that changes, and the equations for them.

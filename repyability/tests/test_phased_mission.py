@@ -841,7 +841,7 @@ def test_a_component_with_no_reliability_refuses_the_exact_analyses():
     from repyability import StandbyModel
 
     warm = StandbyModel(
-        [W([100, 2]), W([120, 1.5]), W([110, 2]), W([90, 3]), W([80, 2])],
+        [W([100 + i, 2]) for i in range(9)],
         k=3,
         dormancy_factor=0.3,
     )
