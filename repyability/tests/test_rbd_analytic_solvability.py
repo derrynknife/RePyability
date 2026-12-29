@@ -3,7 +3,7 @@ Tests NonRepairableRBD.is_analytically_solvable() and get_non_analytic_nodes().
 
 An RBD is solvable without simulation iff every node has a reliability of
 its own and the diagram is not too meshed to work out. A standby or
-load-sharing arrangement has none only when nothing works it out (three
+load-sharing arrangement has none only when nothing works it out (four
 units operating with six warm spares that differ, say); a cold spare for one
 unit is worked out by integrals, and does not count.
 
@@ -72,14 +72,14 @@ def test_a_cold_standby_is_analytic_under_k_out_of_n(
 
 
 def simulated_standby_rbd() -> NonRepairableRBD:
-    # Three units operating with six warm spares that differ: no closed form
+    # Four units operating with six warm spares that differ: no closed form
     # or numerical method, so only the simulations take the node.
     unit = surv.Weibull.from_params([5, 1.1])
     others = [surv.Weibull.from_params([4 + i / 10, 1.5]) for i in range(6)]
-    units = [unit, unit, unit, *others]
+    units = [unit] * 4 + others
     return NonRepairableRBD(
         [(1, 7), (7, 8)],
-        {7: StandbyModel(units, k=3, dormancy_factor=0.5)},
+        {7: StandbyModel(units, k=4, dormancy_factor=0.5)},
     )
 
 

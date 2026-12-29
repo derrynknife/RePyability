@@ -2200,6 +2200,97 @@ def many_spares_alike(rng):
     )
 
 
+@drawn("every state followed (chain.Chain), its rules from the docstring")
+def many_spares_that_differ(rng):
+    """Two or three units running and three to six spares, each unit's life
+    its own: cold, warm or hot, whose switches may fail and which may not
+    start."""
+    needed = int(rng.integers(2, 4))
+    count = 2 * needed + int(rng.integers(1, 5 - needed))
+    ageing = float(rng.choice([0.0, rng.uniform(0.01, 0.99), 1.0]))
+    # (Few stages where the spares' are followed too.)
+    most = [1] * count
+    for i in rng.choice(count, 3 if ageing and count > 5 else 5, False):
+        most[i] = 2 if ageing else 3
+    lives = [
+        stages_of_life(rng, mean, stages)
+        for mean, stages in zip(lengths(rng, count), most)
+    ]
+    sure = any(life.at_once for life in lives)
+    switches, starts = (
+        [1.0 if sure else sometimes(rng) for _ in range(count - needed)]
+        for _ in range(2)
+    )
+    model = StandbyModel(
+        [life.model() for life in lives],
+        k=needed,
+        switching_probability=switches,
+        dormancy_factor=ageing,
+        start_probability=starts,
+    )
+    chain, moves = taking_over(
+        lives, range(count), needed, switches, starts, ageing
+    )
+    steps = steps_for(rng)
+    at = chain.follow(steps, step=1e-3)
+    ever = sum(life.never > 0 for life in lives) >= needed
+    yield from compared(
+        "StandbyModel",
+        model,
+        steps * 1e-3,
+        at.probability(lambda state: state is not None),
+        at.probability(lambda state: state is None),
+        ending(at, moves),
+        math.inf if ever else ended(chain),
+    )
+
+
+@drawn("the chance that enough are left, each unit lasting by itself")
+def many_units_that_fail_apart(rng):
+    """Two or three units running, and three to eight spares that run all along
+    but may not start (one that does not is as good as dead on arrival): each
+    unit of any kind of life that is not all but fixed, now and then with some
+    dead on arrival or that never fail."""
+    needed = int(rng.integers(2, 4))
+    more = int(rng.integers(needed + 1, 9 if needed == 2 else 7))
+    lives = []
+    for mean in lengths(rng, needed + more):
+        life = a_life(rng, mean, plain=True)
+        # (Not one of which some fail sooner than a float tells from now.)
+        while (
+            life.kind == "mixture"
+            or life.fails(1e-14 * mean) > 1e-6
+            or life.fails(life.mean / 2) < 0.1
+        ):
+            life = a_life(rng, mean, plain=True)
+        lives.append(replace(life, offset=0.0, **some_shares(rng)))
+    starts = [sometimes(rng) for _ in range(more)]
+    model = StandbyModel(
+        [life.model() for life in lives],
+        k=needed,
+        dormancy_factor=1.0,
+        start_probability=starts,
+    )
+    for i, chance in enumerate(starts, needed):
+        never = lives[i].never * chance
+        later = chance * (1 - lives[i].at_once) - never
+        lives[i] = replace(lives[i], at_once=1 - never - later, never=never)
+
+    def at(t):
+        lasts, fails = (
+            np.array([getattr(life, which)(t) for life in lives])
+            for which in ("lasts", "fails")
+        )
+        return enough_left(lasts, fails, needed)
+
+    t = min(life.mean for life in lives) * 10 ** rng.uniform(-2, 2, 6)
+    works, fails, *without = at(t)
+    density = sum(life.density(t) * rest for life, rest in zip(lives, without))
+    ever = sum(life.never > 0 for life in lives) >= needed
+    mean = math.inf if ever else area(lambda u: at(u)[0], pieces(*lives))
+    yield from compared("StandbyModel", model, t, works, fails, density, mean)
+
+
 def begun(life: Stages):
     """``(chance, stage)`` for a new unit of a ``life``: None for one dead on
     arrival."""

@@ -37,22 +37,39 @@ release between minors that only adds (0.19.1).
   refuses, as any exact mean does; `method="simulate"` still takes them).
 - **Several units operating with spares that differ.** The spares of a
   `StandbyModel` need no longer be alike to have a reliability, a mean life and
-  a density: with up to five that differ, cold, warm or hot, of any lives, each
-  with its own chances of switching in and starting, and however many units
-  operate, they are worked out. Given when each unit that has failed did, the
-  units are independent, so the lifetime's distribution is an integral over
-  those times. That is proven in Lean, for the arrangement as the simulation
-  draws it (`docs/proofs/lean`). It takes about a second for up to three
-  spares, some ten seconds for four and some minutes for five, and longer where
-  units have guaranteed periods (a minute or two for three spares and six such
-  units). With two units operating there may be more than five. Until now only
-  two units operating with cold spares had one. What is still simulated: three
-  or more operating with more than five spares that differ; with units whose
-  life has steps or starts or stops all at once (a fixed length, a Uniform); or
-  with so many guaranteed periods that it would take hours (four spares and
-  more than about three such units, five and more than about one). Units that
-  differ and whose lives are all but fixed (a spread of a fifth or less) may
-  warn: their least likely values are then off by more than the standard.
+  a density, cold, warm or hot, each with its own chances of switching in and
+  starting. Until now only two units operating with cold spares had one. They
+  are worked out in one of two ways, by the units' lives:
+  - With two or three units operating, each unit's life is written as a sum of
+    some 15 to 45 exponentials of its own. Exponentials have no memory, so
+    linear equations then follow the arrangement. It takes up to 43 spares
+    behind two units and 16 behind three: some five seconds for five spares, ten
+    for twelve behind two units, and half a minute for ten behind three. The
+    lives may be of any kind without a guaranteed period, a step or an end that
+    isn't all but fixed (a Weibull's shape up to about 3, or up to 5 for one
+    unit). That such sums come as close to the lives, and to the answer, as is
+    wanted is proven in Lean (`docs/proofs/lean`); how close they came is
+    checked each time by working it out again with closer ones, and a warning
+    says so if it isn't close enough.
+  - Otherwise, and with any number of units operating, with up to five spares:
+    given when each unit that has failed did, the units are independent, so the
+    lifetime's distribution is an integral over those times. That is proven in
+    Lean, for the arrangement as the simulation draws it. It takes about a second
+    for up to three spares, some ten seconds for four and some minutes for five,
+    and longer where units have guaranteed periods (a minute or two for three
+    spares and six such units). With two units operating there may be more than
+    five.
+
+  What is still simulated: four or more operating with more than five spares
+  that differ, or three where a life has a guaranteed period, a step or an end,
+  or is all but fixed; three or more operating with units whose life has steps
+  or starts or stops all at once (a fixed length, a Uniform); or with so many
+  guaranteed periods that it would take hours (four spares and more than about
+  three such units, five and more than about one). Units that differ and whose
+  lives are all but fixed (a spread of a fifth or less) may warn: their least
+  likely values are then off by more than the standard. So may about one group
+  in eight with three operating where every life is nearly fixed (Weibulls of
+  shapes between 2.2 and 3.3).
 - **Units that differ and share a load.** A `LoadSharingModel` of units that
   are not alike has a reliability, a mean life and a density where it can lose
   up to five of them, of any lives, worked out in the same way and as proven:

@@ -24,8 +24,8 @@ class LifeRoutes:
 
         Examples
         --------
-        One unit running and one waiting is worked out numerically. Three
-        running with two warm spares that differ is only simulated:
+        One unit running and one waiting is worked out numerically. Four
+        running with six warm spares that differ are only simulated:
 
         >>> import surpyval as surv
         >>> from repyability import StandbyModel
@@ -34,8 +34,8 @@ class LifeRoutes:
         >>> pair.analysis_routes()["sf"].route
         'numerical'
         >>> spares = [surv.Weibull.from_params([80 + i, 2]) for i in range(6)]
-        >>> nine = StandbyModel([unit] * 3 + spares, k=3, dormancy_factor=0.5)
-        >>> routes = nine.analysis_routes()
+        >>> ten = StandbyModel([unit] * 4 + spares, k=4, dormancy_factor=0.5)
+        >>> routes = ten.analysis_routes()
         >>> routes["sf"].route, routes["random"].route
         ('refused', 'simulated')
         """

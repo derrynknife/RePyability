@@ -172,18 +172,18 @@ def test_a_standalone_non_repairable_keeps_its_fit():
 
 # -- models with no exact or numerical reliability ---------------------------
 
-#: More spares that differ than are worked out, with three running.
+#: More spares that differ than are worked out, with four running.
 SPARES = [W([80 + i, 1.5]) for i in range(6)]
 NO_RELIABILITY = [
     (
         lambda: StandbyModel(
-            [W([100, 2])] * 3 + SPARES, k=3, dormancy_factor=0.5
+            [W([100, 2])] * 4 + SPARES, k=4, dormancy_factor=0.5
         ),
-        "warm standby with 3 units operating and different spares",
+        "warm standby with 4 units operating and different spares",
     ),
     (
-        lambda: StandbyModel([W([100, 2])] * 3 + SPARES, k=3),
-        "cold standby with 3 units operating and different spares",
+        lambda: StandbyModel([W([100, 2])] * 4 + SPARES, k=4),
+        "cold standby with 4 units operating and different spares",
     ),
     (
         lambda: LoadSharingModel(

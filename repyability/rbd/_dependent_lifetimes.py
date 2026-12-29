@@ -16,8 +16,9 @@ through stages and units that share a load, worked out without simulation
   spares all alike, cold, warm or hot.
 
 Units that share a load are ``_two_way_tables.LoadSharingSurvival``'s, alike.
-Those that differ, and spares that do, are ``_unlike_groups``', and with two
-units running ``_rounded_ends.RoundedEndsSurvival``'s.
+Those that differ, and spares that do, are ``_unlike_groups``', and with two or
+three units running ``_by_exponentials.ByExponentialsSurvival``'s, or with two
+``_rounded_ends.RoundedEndsSurvival``'s.
 
 The numerical ones are tables of when things happen, each worked out from
 the ones before (``_tabulated``). Each has ``sf``, ``ff``, ``df`` and

@@ -20,6 +20,7 @@ from repyability import (
     PerfectReliability,
     StandbyModel,
 )
+from repyability.rbd._by_exponentials import ByExponentialsSurvival
 from repyability.rbd._dependent_lifetimes import (
     AlikeSparesSurvival,
     InTurnSurvival,
@@ -615,14 +616,23 @@ def test_which_way_spares_that_differ_go():
         spares = len(units) - k
         return type(unlike_spares(units, k, [1] * spares, [1] * spares, 0.5))
 
-    many = [W([80.0 + i, 1.5]) for i in range(9)]
-    assert way(many[:5], 2) is way(many[:8], 3) is UnlikeSparesSurvival
-    # More than three are sooner worked out by when each is to fail, but where
-    # some start to fail late; and more than five only so.
-    assert way(many[:6], 2) is way(many, 2) is RoundedEndsSurvival
+    many = [W([80.0 + i, 1.5]) for i in range(12)]
+    # Two or three running, with more spares than that, by exponentials.
+    for units, k in (many[:5], 2), (many, 2), (many[:7], 3), (many, 3):
+        assert way(units, k) is ByExponentialsSurvival
+    # With fewer, or more running, by when each has failed: up to five spares.
+    for units, k in (many[:4], 2), (many[:6], 3), (many[:9], 4):
+        assert way(units, k) is UnlikeSparesSurvival
+    assert way(many[:10], 4) is type(None)
+    # And where lives all but end at an age: with two running, those with more
+    # than three spares are sooner worked out by when each is to fail, but
+    # where some start to fail late.
+    steep = [W([80.0 + i, 6.0]) for i in range(9)]
+    assert way(steep[:5], 2) is way(steep[:8], 3) is UnlikeSparesSurvival
+    assert way(steep[:6], 2) is way(steep, 2) is RoundedEndsSurvival
     late = W([100.0, 2.0], gamma=30.0)
     assert way([*many[:5], late], 2) is UnlikeSparesSurvival
-    assert way(many, 3) is type(None)
+    assert way(steep, 3) is way([*many[:8], late], 3) is type(None)
 
 
 @pytest.mark.parametrize(
@@ -630,11 +640,11 @@ def test_which_way_spares_that_differ_go():
     [
         (
             lambda: StandbyModel(
-                [W([80.0 + i, 1.5]) for i in range(9)],
-                k=3,
+                [W([80.0 + i, 1.5]) for i in range(10)],
+                k=4,
                 dormancy_factor=0.5,
             ),
-            "warm standby with 3 units operating and different spares",
+            "warm standby with 4 units operating and different spares",
             "up to 5",
         ),
         (

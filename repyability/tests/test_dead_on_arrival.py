@@ -291,7 +291,7 @@ def test_the_counts_of_a_standby_pair_some_dead_on_arrival():
 
 
 def test_a_standby_arrangement_only_simulated_is_refused():
-    lives = [surv.Weibull.from_params([1000.0 / k, 1.5]) for k in range(1, 10)]
-    part = NonRepairable(StandbyModel(lives, k=3))
+    lives = [surv.Weibull.from_params([1000.0 / k, 1.5]) for k in range(1, 11)]
+    part = NonRepairable(StandbyModel(lives, k=4))
     with pytest.raises(NotImplementedError, match="Only simulations"):
         part.counts_by_window([1000.0])

@@ -527,8 +527,9 @@ left out here.
   exponential in a repairable diagram** (but cold and warm pairs, which
   are numerical): their values over time and in the long run come from a
   Markov chain of exponential units. In a non-repairable diagram, more than
-  five spares that differ behind three or more units operating (or fewer,
-  where many units have guaranteed periods or a life has steps), and load
+  five spares that differ behind four or more units operating (or behind
+  three, where a life has a guaranteed period, a step or an end, or is all
+  but fixed; or fewer, where many have guaranteed periods), and load
   sharing of different units of which more than five can be lost, have no
   exact or numerical reliability.
 - **Common-cause groups** whose members are not exponential (repairable),

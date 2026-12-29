@@ -760,10 +760,15 @@ and tested against).
   (`_dependent_lifetimes.InTurnSurvival`), spares all alike, cold or
   warm (`AlikeSparesSurvival`: one place at a time, which
   `docs/proofs/lean`'s `WarmSpares` proves; `served_probabilities` for
-  cold spares of different chances), spares that differ
-  (`_unlike_groups.UnlikeSparesSurvival`, by when each unit has failed), and
-  two operating with many of them (`_rounded_ends.RoundedEndsSurvival`: when
-  the running units end, rounded to a grid; `RoundedEnds` proves the truth
+  cold spares of different chances), and spares that differ: two or three
+  operating, of lives that end evenly
+  (`_by_exponentials.ByExponentialsSurvival`, each unit's life as a sum of
+  exponentials of its own, which `Formula` proves can come as near as is
+  wanted; how near it came is told by the next closer level, and
+  `test_by_exponentials.py` holds it to the others), any others with up to
+  five spares (`_unlike_groups.UnlikeSparesSurvival`, by when each unit has
+  failed), and two operating with more (`_rounded_ends.RoundedEndsSurvival`:
+  when the running units end, rounded to a grid; `RoundedEnds` proves the truth
   lies between the ends rounded down and up, which its test holds it to). A
   change to one goes into the others (and the draws' rules into
   `WarmSpares.lean`, `RoundedEnds.lean` and `ByFailures.lean`):

@@ -8,6 +8,7 @@ from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
+from ._by_exponentials import ByExponentialsSurvival
 from ._dependent_lifetimes import (
     AlikeSparesSurvival,
     InTurnSurvival,
@@ -250,26 +251,35 @@ class StandbyModel(LifeRoutes):
          each operating position runs its first unit and then spares,
          whatever happens at the others, and the arrangement fails when
          they have needed more spares between them than there are;
-       - ``k >= 2`` and up to five spares that differ: given when each unit
-         that has failed did, the units are independent, so the
-         distribution is an integral over those times;
-       - ``k = 2`` and spares that differ, however many: when each of the
-         two operating units is to fail, from one spare to the next.
+       - ``k`` of 2 or 3 and spares that differ (up to 43, or 16), of lives
+         with no guaranteed period, step or end that are not all but fixed
+         (a Weibull's shape up to about 3, or up to 5 for one unit): each
+         life is written as a sum of exponentials, which have no memory, so
+         that linear equations follow the arrangement;
+       - ``k >= 2`` and up to five spares that differ, otherwise: given
+         when each unit that has failed did, the units are independent, so
+         the distribution is an integral over those times;
+       - ``k = 2`` and more than three spares that differ, otherwise: when
+         each of the two operating units is to fail, from one spare to the
+         next.
 
-       It is worked out the first time it is asked for, and kept: in about
-       a second for up to three spares that differ, some ten seconds for
-       four and some minutes for five (with three or more operating), and
-       longer where units have guaranteed periods, up to some ten minutes. Each
-       integral is refined until it agrees with itself, and where it does
-       not come to (a life with steps or noise in it) a warning says so:
-       see the guide on
+       It is worked out the first time it is asked for, and kept: in some
+       seconds with ``k`` of 2 or 3 (a minute or more for ten spares that
+       differ); by the integral in about a second for up to three spares
+       that differ, some ten seconds for four and some minutes for five,
+       and longer where units have guaranteed periods, up to some ten
+       minutes. Each is refined until it agrees with itself, and where it
+       does not come to (a life with steps or noise in it) a warning says
+       so: see the guide on
        [accuracy](https://derrynknife.github.io/RePyability/accuracy/).
-    5. **None** otherwise: ``k >= 3``, units not all Exponential, and
-       spares that differ, where there are more than five of them, a
-       unit's life has steps, or starts or stops all at once (a fixed
-       length, a Uniform), or so many units have guaranteed periods that it
-       would take hours (four spares and more than about three such units,
-       five and more than about one). ``sf``, ``ff``, ``cs`` and ``mean()``
+    5. **None** otherwise: units not all Exponential, and spares that
+       differ, with ``k >= 4`` and more than five of them; with ``k = 3``
+       and more than five where a life has a guaranteed period, a step or an
+       end, or is all but fixed; and with ``k >= 3`` where a unit's life has
+       steps, or starts or stops all at once (a fixed length, a Uniform), or
+       so many units have guaranteed periods that it would take hours (four
+       spares and more than about three such units, five and more than about
+       one). ``sf``, ``ff``, ``cs`` and ``mean()``
        refuse, saying why, and ``is_simulated`` is True. Its lifetimes are
        still drawn by ``random``, so a diagram with it is simulated:
        ``random``, ``mean(method="simulate")`` and
@@ -502,9 +512,16 @@ class StandbyModel(LifeRoutes):
             most = UnlikeSparesSurvival.most
             if len(spares) > most:
                 why = (
-                    f"It has {len(spares)} spares, and is worked out with up "
-                    f"to {most} that differ"
+                    f"It has {len(spares)} spares, and with {k} operating it "
+                    f"is worked out with up to {most} that differ"
                 )
+                if k == 3:
+                    why += (
+                        f" (up to {ByExponentialsSurvival.most(k)} if no life "
+                        "has a guaranteed period, a step or an end, and none "
+                        "is all but fixed: a Weibull shape of no more than "
+                        "about 3, or 5 for one of them)"
+                    )
             elif UnlikeSparesSurvival.takes(reliabilities, k):
                 why = (
                     "So many of its units have a guaranteed period that to "
@@ -1032,17 +1049,17 @@ class StandbyModel(LifeRoutes):
         >>> round(float(StandbyModel([w, w, w], k=2).mean()), 2)
         104.44
 
-        Three operating, with more than five spares that differ, have no
+        Four operating, with more than five spares that differ, have no
         mean but what draws estimate:
 
         >>> spares = [
         ...     surv.Weibull.from_params([80.0 + 5 * i, 1.5]) for i in range(6)
         ... ]
-        >>> sim = StandbyModel([w, w, w, *spares], k=3, dormancy_factor=0.5)
+        >>> sim = StandbyModel([w] * 4 + spares, k=4, dormancy_factor=0.5)
         >>> sim.is_simulated
         True
         >>> round(sim.mean(method="simulate", mc_samples=20_000, seed=1), 1)
-        142.4
+        122.3
 
         The exact mean, checked against draws:
 

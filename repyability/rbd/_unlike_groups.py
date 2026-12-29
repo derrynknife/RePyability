@@ -9,6 +9,7 @@ from typing import Dict, Hashable, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from ._by_exponentials import ByExponentialsSurvival
 from ._by_failures import (
     ANY,
     LATER,
@@ -478,10 +479,16 @@ def unlike_spares(
     spares that differ (``UnlikeSparesSurvival``'s parameters), or None where
     there is none.
 
-    With two running it may also be worked out by when each of them is to
-    fail (``_rounded_ends``): that takes any number of spares, and lives with
-    steps in them, but is slower to follow a life that starts to end late."""
+    With two or three running and more spares than that it is worked out from
+    each unit's life as a sum of exponentials (``_by_exponentials``), if each
+    may fail from new on, and evenly; and else by when each that has failed
+    did, with few enough spares. With two running it may also be worked out by
+    when each of them is to fail (``_rounded_ends``): that takes any number of
+    spares, and lives with steps in them, but is slower to follow a life that
+    starts to end late."""
     given = (models, k, switching, starting, dormancy)
+    if ByExponentialsSurvival.takes(models, k):
+        return ByExponentialsSurvival(*given)
     by_ends = RoundedEndsSurvival.takes(k, len(models) - k)
     if by_ends and len(models) - k > _AS_QUICK:
         if all(may_end_from(tabulated_life(model)) <= 0.0 for model in models):

@@ -166,7 +166,7 @@ def test_a_chain_too_large_is_simulated_saying_why():
     rates = [0.01 * (1 + j / 10) for j in range(12)]
     with pytest.raises(TooManyStates, match=f"more than {MAX_STATES}"):
         MarkovStandbySurvival(rates, 2, 0.5, [1.0] * 10, [1.0] * 10)
-    model = StandbyModel([E([r]) for r in rates], k=3, dormancy_factor=0.5)
+    model = StandbyModel([E([r]) for r in rates], k=4, dormancy_factor=0.5)
     assert model.is_simulated
     with pytest.raises(NotImplementedError, match="200 states"):
         model.sf(10.0)
@@ -312,7 +312,7 @@ def test_exact_and_numerical_agree_with_simulation(name):
 # -- simulated, saying why -------------------------------------------------
 
 
-#: More spares that differ than are worked out, with three running.
+#: More spares that differ than are worked out, with four running.
 SPARES = [W([80 + 5 * i, 1.5]) for i in range(6)]
 
 
@@ -320,33 +320,38 @@ SPARES = [W([80 + 5 * i, 1.5]) for i in range(6)]
     "model, case, why",
     [
         (
-            lambda: StandbyModel([PUMP] * 3 + SPARES, 3, dormancy_factor=0.5),
-            "warm standby with 3 units operating and different spares",
+            lambda: StandbyModel([PUMP] * 4 + SPARES, 4, dormancy_factor=0.5),
+            "warm standby with 4 units operating and different spares",
             "worked out with up to 5 that differ",
+        ),
+        (  # (three running, but of lives that all but end at an age)
+            lambda: StandbyModel([W([90.0, 8.0])] * 3 + SPARES, k=3),
+            "cold standby with 3 units operating and different spares",
+            "(up to 16 if no life has a guaranteed period, a step or an end",
         ),
         (  # (alike but for how surely each starts)
             lambda: StandbyModel(
-                [PUMP] * 9,
-                k=3,
+                [PUMP] * 10,
+                k=4,
                 dormancy_factor=0.5,
                 start_probability=[0.9, 0.8, 0.9, 0.8, 0.9, 0.8],
             ),
-            "warm standby with 3 units operating and different spares",
+            "warm standby with 4 units operating and different spares",
             "the same chances of switching in and starting",
         ),
         (
             lambda: StandbyModel(
-                [PUMP] * 3 + SPARES,
-                k=3,
+                [PUMP] * 4 + SPARES,
+                k=4,
                 dormancy_factor=1.0,
                 start_probability=0.9,
             ),
-            "hot standby with 3 units operating and different spares",
+            "hot standby with 4 units operating and different spares",
             "always switch in and start",
         ),
         (
-            lambda: StandbyModel([PUMP] * 3 + SPARES, k=3),
-            "cold standby with 3 units operating and different spares",
+            lambda: StandbyModel([PUMP] * 4 + SPARES, k=4),
+            "cold standby with 4 units operating and different spares",
             "with spares all alike",
         ),
     ],

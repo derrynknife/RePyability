@@ -381,13 +381,26 @@ failed at which of them, each term a product of the units' densities and
 chances of lasting
 ([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean)).
 It is one integral more for each spare, and is worked out for up to five that
-differ, cold, warm or hot, however many units operate. With two operating
-there is a second way, taken for more than three spares: when the two running
-units are to fail is followed from one spare to the next, rounded to a grid of
-times, and the right answer lies between the two that rounding down and
-rounding up give (proven too). Three or more operating with more than five
-spares that differ are simulated, and so are those with four or five and
-several guaranteed periods, which
+differ, cold, warm or hot, however many units operate.
+
+With two or three operating there is a quicker way, for lives without a
+guaranteed period, a step or an end. An exponential life has no memory, so
+units of exponential lives are followed by numbers alone, however old they
+are. Any other life is written as a sum of some 15 to 45 exponentials,
+close enough to it over the ages that matter, and the arrangement is then
+followed through time by linear equations, with a number for each way of
+taking one exponential from each running unit. That such sums come as close as is wanted, and the answer with them,
+is proven too; how close they came is checked each time, by working it out
+again with closer ones. It takes more than 40 spares behind two units, and up
+to 16 behind three.
+
+For the other lives, with two operating and more than three spares, when the
+two running units are to fail is followed from one spare to the next, rounded
+to a grid of times, and the right answer lies between the two that rounding
+down and rounding up give (proven too). What is left is simulated: four or more
+operating with more than five spares that differ, or three where a life is of
+those the quicker way leaves out, and some with four or five spares and several
+guaranteed periods, which
 [would take hours](guide/redundancy-models.md#how-long-spares-that-differ-take).
 
 ## Dependent failures: load sharing
