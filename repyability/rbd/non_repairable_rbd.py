@@ -764,14 +764,13 @@ class NonRepairableRBD(RBD):
         )
         self.structure_check["all_distributions_fixed"] = self._fixed_probs
 
-        # Record whether the system reliability can be solved analytically
-        # (equivalently with the BDD), or whether it requires simulation
-        # because one or more nodes are simulation-based (e.g. standby nodes).
-        non_analytic_nodes = self.get_non_analytic_nodes()
+        # Whether the system reliability is worked out, or only simulated.
         self.structure_check["is_analytically_solvable"] = (
-            len(non_analytic_nodes) == 0
+            self.is_analytically_solvable()
         )
-        self.structure_check["non_analytic_nodes"] = non_analytic_nodes
+        self.structure_check["non_analytic_nodes"] = (
+            self.get_non_analytic_nodes()
+        )
 
     _SIMULATE_INSTEAD = (
         "random, mean(method='simulate'), mean_time_to_failure_interval and "
@@ -5089,10 +5088,11 @@ class NonRepairableRBD(RBD):
 
         Such a node is a [`StandbyModel`][repyability.StandbyModel] or
         [`LoadSharingModel`][repyability.LoadSharingModel] with no closed
-        form or numerical method (see their ``is_simulated``), or a repeated
-        node or nested RBD of one: only the simulations take it, and the
-        analyses that need its reliability refuse. ``analysis_routes`` says
-        how each analysis of the RBD is computed.
+        form or numerical method (see their ``is_simulated``), a repeated
+        node or nested RBD of one, or a nested RBD too meshed to work out:
+        only the simulations take it, and the analyses that need its
+        reliability refuse. ``analysis_routes`` says how each analysis of
+        the RBD is computed.
 
         Returns
         -------
@@ -5107,7 +5107,11 @@ class NonRepairableRBD(RBD):
         return non_analytic
 
     def is_analytically_solvable(self) -> bool:
-        """Whether every node has an exact or numerical reliability.
+        """Whether the system reliability is worked out, not only simulated.
+
+        It is where every node has an exact or numerical reliability and the
+        diagram itself is not too meshed to work out (its
+        ``structure_check["is_too_meshed"]``).
 
         The exact system reliability (``sf`` and the methods built on it)
         is worked out from each node's own ``sf(t)``: a closed form for
@@ -5125,8 +5129,9 @@ class NonRepairableRBD(RBD):
         Returns
         -------
         bool
-            True if no node's reliability is simulated; False otherwise
-            (``get_non_analytic_nodes`` lists which).
+            True if the system reliability is worked out; False if only the
+            simulations take the diagram, for its nodes
+            (``get_non_analytic_nodes`` lists which) or for its structure.
 
         Examples
         --------
@@ -5153,7 +5158,10 @@ class NonRepairableRBD(RBD):
         >>> nine.get_non_analytic_nodes()
         {'a': 'StandbyModel'}
         """
-        return len(self.get_non_analytic_nodes()) == 0
+        return not (
+            self.structure_check["is_too_meshed"]
+            or self.get_non_analytic_nodes()
+        )
 
     def analysis_routes(self) -> Dict[str, "AnalysisRoute"]:
         """How each analysis of this RBD is computed, found without running

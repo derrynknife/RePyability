@@ -250,6 +250,8 @@ def model_route(model) -> Tuple[str, str]:
     if isinstance(model, RepeatedNode):
         return model_route(model.model)
     if isinstance(model, NonRepairableRBD):
+        if model.structure_check["is_too_meshed"]:
+            return REFUSED, str(model._too_meshed())
         inner = {n: model_route(m) for n, m in model.reliabilities.items()}
         refusals = [how for route, how in inner.values() if route == REFUSED]
         if refusals:
