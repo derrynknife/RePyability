@@ -272,10 +272,12 @@ line = NonRepairableRBD(
     {"pumps": cold, "filters": three_in_parallel},
 )
 line.sf(50)   # -> 0.9798
-line.is_analytically_solvable()   # True: no node's reliability is simulated
+line.is_analytically_solvable()   # True: worked out, not simulated
 ```
 
-`is_analytically_solvable()` is `False` only when some node has no exact or
-numerical reliability, and `get_non_analytic_nodes()` names those nodes; `analysis_routes()` says how each analysis is computed (see
+`is_analytically_solvable()` is `False` when some node has no exact or
+numerical reliability, which `get_non_analytic_nodes()` names, or when the
+diagram is too meshed to work out; `analysis_routes()` says how each analysis
+is computed (see
 [Is the system time-dependent, and is it exact?](building.md#is-the-system-time-dependent-and-is-it-exact)).
 All of these models save with the RBD.
