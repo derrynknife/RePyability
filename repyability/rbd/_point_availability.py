@@ -3005,7 +3005,9 @@ class _Fine:
         """How far from a power of the time since its start its first steps
         go, as a part of what they add to the value there (0 if they start
         from nothing and add none at first, and without end if what they add
-        to more than that is lost in its rounding)."""
+        to more than that is lost in its rounding). No less than the rounding
+        of what the first adds, which may be the same in each: they then look
+        even, and are all off by it."""
         steps = np.array([1, 2, 3, 4, 6, 8, 12, _CHAIN_FIRST])
         steps = steps[steps < len(self)]
         at_once = self._values[1]
@@ -3014,7 +3016,8 @@ class _Fine:
             return 0.0 if at_once == 0.0 else np.inf
         by, rise = np.log(steps), np.log(added)
         line = rise[0] + (rise[-1] - rise[0]) * by / by[-1]
-        return float(np.max(np.abs(rise - line)))
+        rounding = 0.5 * np.spacing(at_once) / added[0]
+        return float(max(np.max(np.abs(rise - line)), rounding))
 
     def _position(self, y: np.ndarray) -> np.ndarray:
         """Where each time ``y`` falls on the grid, in steps."""

@@ -317,6 +317,11 @@ Both warned in 0.22, and raise a `ValueError` that says what to give:
   offset of 30 hours, and still by half ten hours past it. The chance of having
   failed by then, itself next to nothing, was too high for the first half hour
   too. The reliability was right.
+- **How fast a unit's availability changes, in its first instants.** Of a unit
+  that may be dead on arrival, `availability_rate()` could be 0.2% off in the
+  first billionth of an hour or so, on processors without AVX-512: which of its
+  tables are fine enough to be blurred by rounding was told from how even their
+  first steps are, and rounding may come out even.
 - **Failures still to come from an age of a life that may never end.** Of a
   life with a share of units that never fail (`lfp_p` below 1), at an age that
   all but few of the others have failed by, the chance of failing soon after
