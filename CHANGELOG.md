@@ -322,6 +322,10 @@ Both warned in 0.22, and raise a `ValueError` that says what to give:
   first billionth of an hour or so, on processors without AVX-512: which of its
   tables are fine enough to be blurred by rounding was told from how even their
   first steps are, and rounding may come out even.
+- **Slopes long before the last time asked for.** `parameter_sensitivity()` at
+  several times gave the slope of a chance a billionth of the largest asked for
+  with it or less the rounding of that one: 0.02% of the slope, in the case
+  found. Such times are now worked out by themselves.
 - **Failures still to come from an age of a life that may never end.** Of a
   life with a share of units that never fail (`lfp_p` below 1), at an age that
   all but few of the others have failed by, the chance of failing soon after

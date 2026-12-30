@@ -148,28 +148,46 @@ def test_a_grid_s_own_error_is_not_differenced():
     assert found[0] == pytest.approx(-math.exp(-1.0), rel=5e-4)
 
 
-def beside_each_other(values, asked):
-    """``at(v, which)`` of ``values(v)``, each with the rounding of the
-    largest of those asked for together, which goes up and down with ``v``;
-    ``asked`` has how many each time."""
+def beside_each_other(values, asked, roundings=1.0):
+    """``at(v, which)`` of ``values(v)``, each off by the rounding of the
+    largest of those asked for together (or so many ``roundings``), which
+    goes up and down with ``v``; ``asked`` has how many each time."""
 
     def at(v, which):
         found = values(v)[which]
         asked.append(len(found))
-        return found + np.spacing(found.max()) * math.sin(1e9 * v)
+        off = roundings * np.spacing(found.max())
+        return found + off * math.sin(1e9 * v)
 
     return at
 
 
-def test_a_small_value_is_asked_for_again_without_the_larger():
+def test_a_far_smaller_value_is_asked_for_without_the_larger():
     # Beside the third the first has two digits and the second four, too few
-    # to show a slope; together they have enough.
-    size, rate = np.array([1e-14, 1e-12, 1.0]), np.array([3.0, 2.0, 1.0])
+    # to show a slope, and the fourth eight, enough for one to 2e-4 of itself:
+    # the three together have enough for any.
+    size = np.array([1e-14, 1e-12, 1.0, 5e-10])
+    rate = np.array([3.0, 2.0, 1.0, 2.0])
     asked: list = []
     at = beside_each_other(lambda v: size * np.exp(-rate * v), asked)
-    found = slopes_at(at, 0.5, 0.5, at(0.5, ...))
+    base = at(0.5, ...)
+    found = slopes_at(at, 0.5, 0.5, base)
     right = -rate * size * np.exp(-rate / 2.0)
     np.testing.assert_allclose(found, right, rtol=1e-6)
+    assert set(asked[1:]) == {1, 3} and asked[1:] == sorted(asked[1:])
+
+
+def test_a_small_value_is_asked_for_again_without_the_larger():
+    # Of a curve that is off by far more than its rounding: beside the third
+    # the first has two digits and the second four, too few to show a slope;
+    # together they have enough. (The first then moves by 5e-17 with the error
+    # of the second: 4e-14 in its slope, by the second step.)
+    size, rate = np.array([1e-8, 1e-6, 1.0]), np.array([3.0, 2.0, 1.0])
+    asked: list = []
+    at = beside_each_other(lambda v: size * np.exp(-rate * v), asked, 1e6)
+    found = slopes_at(at, 0.5, 0.5, at(0.5, ...))
+    right = -rate * size * np.exp(-rate / 2.0)
+    np.testing.assert_allclose(found, right, rtol=1e-6, atol=4e-14)
     assert set(asked) == {3, 2} and asked == sorted(asked, reverse=True)
     beside = settled_slope(lambda v: at(v, ...), 0.5, 0.5, at(0.5, ...))
     assert not np.isclose(beside[:2], right[:2], rtol=1e-3, atol=0.0).any()
