@@ -140,18 +140,16 @@ Needs = Callable[[np.ndarray], np.ndarray]
 
 class Sum(NamedTuple):
     """A chance of lasting, as ``sum(shares * exp(-rates * age))``, and how
-    far ``off`` it is, as a part of what matters. (``others`` is where each
-    term's conjugate is, which two rates all but the same can't tell.)"""
+    far ``off`` it is, as a part of what matters."""
 
     rates: np.ndarray
     shares: np.ndarray
-    others: np.ndarray
     off: float
 
 
 def _never(off: float) -> Sum:
     """The sum of a unit that never fails."""
-    return Sum(np.zeros(1), np.ones(1), np.zeros(1, dtype=int), off)
+    return Sum(np.zeros(1), np.ones(1), off)
 
 
 class Life:
@@ -389,40 +387,35 @@ class _Fit:
         found = found / size
         shares = found[: len(rates)].astype(complex)
         shares[twice] += 1j * found[len(rates) :]
-        others = np.arange(len(rates))
-        others[twice] = len(rates) + np.arange(np.sum(twice))
-        others = np.append(others, np.flatnonzero(twice))
         rates = np.append(rates, rates[twice].conj())
         shares = np.append(shares, shares[twice].conj())
         flat = 1.0 - shares.sum() if self._early else self._life.never
         if flat != 0.0:
-            others = np.append(others, len(rates))
             rates, shares = np.append(rates, 0.0), np.append(shares, flat)
-        return Sum(rates, shares, others, off)
+        return Sum(rates, shares, off)
 
 
 class _Rule(NamedTuple):
     """A step in time by Radau's points (the last at its end): the
     ``points``, as parts of it; the ``whole`` of a rate from its start to
-    each, by its values there; and that matrix by its own directions, in
-    which each point's is a number of its own (its ``speeds``): from them
-    ``out`` to the points and ``into`` them.
-
-    Of two directions that are one another's conjugates one is kept, twice in
-    ``out``: what is real is the real part of what comes out. The directions
-    are all but alike, so ``into`` and ``out`` again rounding is a ``gain`` of
-    times as large: a thousand of 7 points, and ten thousand of 9."""
+    each, by its values there; and that matrix as ``out @ within @ out.T``,
+    by directions at right angles to one another, in which it has next to
+    nothing under its diagonal: only within the ``blocks``, of one direction
+    or two. (Its own directions, in which it would have nothing off it, are
+    all but alike: into them and out again rounding is thousands of times as
+    large.)"""
 
     points: np.ndarray
     whole: np.ndarray
-    speeds: np.ndarray
     out: np.ndarray
-    into: np.ndarray
-    gain: float
+    within: np.ndarray
+    blocks: List[slice]
 
 
 @functools.lru_cache(maxsize=None)
 def _rule(count: int) -> _Rule:
+    from scipy import linalg
+
     points = radau(count)[0]
     at = 2.0 * points - 1.0
     whole = np.stack(
@@ -433,12 +426,41 @@ def _rule(count: int) -> _Rule:
         axis=1,
     )
     whole = whole @ np.linalg.inv(legendre.legvander(at, count - 1))
-    speeds, out = np.linalg.eig(whole)
-    into, some = np.linalg.inv(out), speeds.imag >= 0.0
-    out = np.where(speeds.imag > 0.0, 2.0, 1.0) * out
-    out, into = out[:, some], into[some]
-    gain = float((np.abs(out) @ np.abs(into)).sum(axis=1).max())
-    return _Rule(points, whole, speeds[some], out, into, gain)
+    within, out = linalg.schur(whole)
+    blocks, start = [], 0
+    while start < count:
+        two = start + 1 < count and within[start + 1, start] != 0.0
+        blocks.append(slice(start, start + 1 + two))
+        start = blocks[-1].stop
+    return _Rule(points, whole, out, within, blocks)
+
+
+def _by(matrix: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """A real ``matrix`` times a complex one."""
+    x = np.ascontiguousarray(x, dtype=complex)
+    return (matrix @ x.view(float)).view(complex)
+
+
+def _solved(rule: _Rule, z: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """What comes to ``x`` with ``z`` times the whole of it over a step added
+    to it, each column by its own ``z``: in the rule's directions, from the
+    last block to the first. (``x`` is written over.)"""
+    for block in rule.blocks[::-1]:
+        after = slice(block.stop, None)
+        mine, here = x[block], rule.within[block, block]
+        if block.stop < len(x):
+            mine -= z * _by(rule.within[block, after], x[after])
+        if len(here) == 1:
+            mine /= 1.0 + here[0, 0] * z
+        else:
+            # (LAPACK leaves the two on its diagonal alike.)
+            (a, b), (c, _) = here
+            own, up, down = 1.0 + a * z, b * z, c * z
+            over = 1.0 / (own * own - up * down)
+            first = (own * mine[0] - up * mine[1]) * over
+            mine[1] = (own * mine[1] - down * mine[0]) * over
+            mine[0] = first
+    return x
 
 
 #: The units that run, by their lives' places in ``Spares.lives``, in order.
@@ -499,8 +521,8 @@ class _March:
     With so many spares called on and a set of units running, it is a number
     to each way of taking a term from each of them: a row for a time, whose
     units' axes are laid out one within another. Over a step such rows are
-    kept in the rule's own directions, in which the equations of the numbers
-    are divisions.
+    kept in the rule's directions, in which the equations of the numbers are
+    solved one after another.
     """
 
     def __init__(self, given: Spares, sums: Sequence[Sum], points: int):
@@ -513,7 +535,6 @@ class _March:
             for level in begins
         ]
         self._rates: Dict[Units, np.ndarray] = {}
-        self._others: Dict[Units, np.ndarray] = {}
 
     def _outer(self, some: Units) -> np.ndarray:
         """The numbers of units that are all new."""
@@ -530,19 +551,6 @@ class _March:
                 out = np.add.outer(out, self.sums[unit].rates).ravel()
             self._rates[some] = out
         return self._rates[some]
-
-    def _out(self, some: Units, out: np.ndarray, x: np.ndarray) -> np.ndarray:
-        """A set's numbers, taken ``out`` of the rule's directions: with
-        those of the directions left out, each the conjugate of the number
-        that has its terms' conjugates."""
-        if some not in self._others:
-            place = np.zeros(1, dtype=int)
-            for unit in some:
-                others = self.sums[unit].others
-                place = np.add.outer(place * len(others), others).ravel()
-            self._others[some] = place
-        x = out @ x
-        return 0.5 * (x + x[..., self._others[some]].conj())
 
     def step(self, start: float, end: float) -> Tuple[np.ndarray, ...]:
         """The points of a step, the chance that it works at each, and how
@@ -564,37 +572,35 @@ class _March:
             row = (self._new * lives[unit].dense(t))[:, None]
             for other in each[:p] + each[p + 1 :]:
                 row = (row[:, :, None] * other[:, None]).reshape(len(t), -1)
-            _add(ended, first[:p] + first[p + 1 :], rule.into @ row)
+            _add(ended, first[:p] + first[p + 1 :], _by(rule.out.T, row))
         # Then with one spare called on after another.
-        lost = np.zeros(len(t))
-        speeds = ((end - start) * rule.speeds)[:, None]
-        begins = rule.into.sum(axis=1)[:, None]
+        lost, long = np.zeros(len(t)), end - start
+        begins = rule.out.sum(axis=0)[:, None]
+        turned = long * rule.within @ rule.out.T
         for i, unit in enumerate(self.given.spares):
             runs, passes, stuck = self._called(i, t)
             waits = len(runs) > 1
             before, ended, now = ended, {}, self._now[i + 1]
-            up = np.zeros(len(speeds), dtype=complex)
+            up = np.zeros(len(t))
             for some, x in before.items():
                 if np.any(stuck > 0.0):
-                    lost = lost + stuck * (rule.out @ x.sum(axis=1)).real
+                    lost = lost + stuck * (rule.out @ x.sum(axis=1).real)
                 if waits:
-                    x = self._out(some, rule.out, x)
+                    x = _by(rule.out, x)
                 if np.any(passes > 0.0):
                     rest = passes[:, None] * x
-                    _add(ended, some, rule.into @ rest if waits else rest)
+                    _add(ended, some, _by(rule.out.T, rest) if waits else rest)
                 some, x = self._joined(some, unit, x, runs)
-                if waits:
-                    x = rule.into @ x
-                x *= speeds
+                x = _by(turned if waits else long * rule.within, x)
                 if some in now:
                     x += begins * now[some]
-                x /= 1.0 + speeds * self._rate(some)
-                now[some] = self._out(some, rule.out[-1], x)
-                up += x.sum(axis=1)
+                x = _solved(rule, long * self._rate(some), x)
+                now[some] = _by(rule.out[-1:], x)[0]
+                up += x.sum(axis=1).real
                 self._fail(some, x, ended)
-            works = works + (rule.out @ up).real
+            works = works + rule.out @ up
         for x in ended.values():
-            lost = lost + (rule.out @ x.sum(axis=1)).real
+            lost = lost + rule.out @ x.sum(axis=1).real
         return t, works, lost
 
     def _fail(self, some: Units, x: np.ndarray, ended: dict) -> None:
@@ -700,7 +706,10 @@ class _Band:
         self.since, self.end = since, end
         self.floor = floor = float(needs(np.array([since, end])).min())
         share = len(given.running) / (len(given.running) + len(given.spares))
+        # (Late, the large ones are of what has died down by then.)
         told = max(floor, _SMALL) / float(np.finfo(float).eps)
+        much = _MUCH if late else min(_MUCH, told)
+        much **= 1.0 / len(given.running)
         fits = [
             _Fit(life, since, end, share, needs, late) for life in given.lives
         ]
@@ -718,10 +727,6 @@ class _Band:
         self.apart, self.log = math.inf, []
         before: Optional[_Read] = None
         for level in _LEVELS:
-            # (Late, the large ones are of what has died down by then.)
-            much = told / _rule(level.points).gain
-            much = _MUCH if late else min(_MUCH, much)
-            much **= 1.0 / len(given.running)
             sums = [fit.sum(level.off, much) for fit in fits]
             march = _March(given, sums, level.points)
             grows = max(float(np.max(-x.rates.real)) for x in sums)
@@ -973,24 +978,25 @@ class _Curve:
                 by = ever - left
             chances.append(np.log(np.maximum((by, left, pace), 1e-300)))
         gap = np.exp(first.read.logs[1]) - lefts[i] - self.never
-        # What two stretches come to where they meet is taken evenly.
         reads = [
             band.read._replace(logs=logs)
             for band, logs in zip(self.bands, chances)
         ]
-        ends = [np.zeros((3, 1))]
-        for one, two, band in zip(reads, reads[1:], self.bands):
-            both = [np.log(read(np.array([band.end]))) for read in (one, two)]
-            ends.append((both[1] - both[0]) / 2.0)
-        ends.append(np.zeros((3, 1)))
-        self._reads = []
-        for band, read, start, stop in zip(self.bands, reads, ends, ends[1:]):
-            long = math.log(band.end / band.since)
-            along = (read.places - math.log(band.since)) / long
-            more = (
-                -start[:, :, None] * (1.0 - along) + stop[:, :, None] * along
-            )
-            self._reads.append(read._replace(logs=read.logs + more))
+        # Where two stretches meet, the one further from the first comes to
+        # what the other has. Its chances there are its largest, so however
+        # far apart the two are (below ``_SMALL`` they may be), no larger
+        # chance is moved by it.
+        for j in (*range(i - 1, -1, -1), *range(i + 1, len(reads))):
+            band, nearer = self.bands[j], reads[j + 1 if j < i else j - 1]
+            meet, far = band.end, band.since
+            if j > i:
+                meet, far = far, meet
+            at = np.array([meet])
+            more = np.log(nearer(at) / reads[j](at))[:, :, None]
+            along = reads[j].places - math.log(far)
+            more = more * along / math.log(meet / far)
+            reads[j] = reads[j]._replace(logs=reads[j].logs + more)
+        self._reads = reads
         return float(np.abs(gap).max())
 
     def chances(self, t) -> np.ndarray:

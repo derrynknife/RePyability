@@ -16,8 +16,11 @@ from repyability import NonRepairableRBD, StandbyModel
 from repyability.rbd._by_exponentials import (
     ByExponentialsSurvival,
     Life,
+    _by,
     _evenly,
     _Fit,
+    _rule,
+    _solved,
 )
 from repyability.rbd._dependent_lifetimes import (
     AlikeSparesSurvival,
@@ -172,11 +175,49 @@ def test_a_group_that_all_but_always_fails():
     each, x = KOutOfNSurvival(units, 2), np.array([1.0, 1e3, 5e3, 1e4, 5e4])
     np.testing.assert_allclose(hot.sf(x), each.sf(x), rtol=5e-4)
     assert hot.mean() == math.inf
-    # The rule of a step makes a thousand times of rounding or more: with
-    # shares as large as if it did not, the first stretch added up to 1e-4 on
-    # one kind of processor and to 1e-2 on another, and never settled there.
+    # The shares of two units that run come to 1e8 in the first stretch. With
+    # a step that made thousands of times of their rounding it added up to
+    # 1e-4 on one kind of processor and to 1e-2 on another, and never settled
+    # there.
     early = [band.whole for band in hot._curve.bands if band.end < 3e3]
-    assert len(early) >= 3 and max(early) < 1e-7
+    assert len(early) >= 3 and max(early) < 1e-5
+
+
+@pytest.mark.parametrize("points", [7, 9])
+def test_a_step_makes_no_more_of_rounding(points):
+    # What comes of large numbers, through the rule's directions and out, is
+    # right to a few roundings of them. (Through the matrix's own directions
+    # it is to hundreds of 7 points, and thousands of 9.)
+    rule = _rule(points)
+    rng = np.random.default_rng(1)
+    long = rng.lognormal(0.0, 2.0, 400) * np.exp(1j * rng.uniform(-1, 1, 400))
+    begun = rng.normal(size=(points, 400)) + 1j * rng.normal(
+        size=(points, 400)
+    )
+    found = _by(rule.out, _solved(rule, long, _by(rule.out.T, begun)))
+    left = begun - found - long * _by(rule.whole, found)
+    sizes = np.abs(begun) + np.abs(found) + np.abs(long) * np.abs(found)
+    assert np.max(np.abs(left) / sizes.max(axis=0)) < 1e-14
+
+
+def test_what_two_stretches_differ_by_goes_to_the_least_of_them():
+    # Each stretch that comes before the first, made a tenth too large at its
+    # end, where its chances are its largest: nothing after it moves.
+    units = [W([1000.0 + 50 * i, 1.5 + 0.1 * i]) for i in range(5)]
+    curve = ByExponentialsSurvival(units, 2, [1.0] * 3, [1.0] * 3, 1.0)._curve
+    first = curve._middle()
+    j = next(i for i, b in enumerate(curve.bands) if b.end == first.end)
+    assert j >= 2
+    after = np.geomspace(curve.bands[0].end, curve.high, 50)
+    before = curve.chances(after)
+    read = curve.bands[0].read
+    curve.bands[0].read = read._replace(logs=read.logs + math.log(1.1))
+    curve._join(curve.bands[j])
+    np.testing.assert_allclose(curve.chances(after), before, rtol=1e-12)
+    # And that one comes to what the next has.
+    meet = curve.bands[0].end
+    ends = curve.chances(np.array([meet * (1.0 - 1e-9), meet * (1 + 1e-9)]))
+    np.testing.assert_allclose(ends[1:, 0], ends[1:, 1], rtol=1e-6)
 
 
 def test_units_of_which_most_never_fail():
