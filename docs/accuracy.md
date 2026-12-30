@@ -242,9 +242,7 @@ correction never lets a result be further off.
 ## The latest check
 
 <!-- accuracy:start -->
-RePyability 0.22 against version 1 of the standard: 86,969 results of 687 problems, the drawn ones for 20 seeds each.
-
-Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 140 results of one problem. And `Repairable.cost`, `cost_rate`, `find_optimal_overhaul_interval` and `optimal_overhaul_policy` of units under imperfect repair, worked out since: 332 results of one problem, none off by more than 0.00001%. And a `StandbyModel` with several units operating and warm spares all alike, on its own and in a diagram, worked out since: 264 results of one problem for 30 seeds, none off by more than 0.0001%, and its draws within 2.9 standard errors. And a `StandbyModel` with several units operating and spares that differ, cold, warm or hot, on its own and in a diagram, worked out since: 2,332 results of two problems for 200 seeds, none off by more than 0.04%, and its draws within 2.6 standard errors. And units whose repairs undo a part of their wear (Kijima I over time, and replaced in the long run; Kijima II in the long run), worked out since: 772 results of two problems for 32 and 42 seeds, none off by more than 0.04%. And the values over time of units under a load or on a duty that changes: 600 results of one problem, none off by more than 0.05%. And units that a service by age restores only partly, worked out since: 1,583 results of 5 problems, none off by more than 0.02%. And units that differ and share a load, worked out since: 2,071 results of two problems for 120 seeds, none off by more than 0.02%, and its draws within 3.0 standard errors. And groups whose units each fail by themselves (hot spares, half of them with a guaranteed period and some dead on arrival or never to fail, and units that a load does nothing to): 508 results of one problem for 60 seeds, none off by more than 0.01%, and their draws within 2.5 standard errors. And two or three units operating with three to eight spares that differ, each life written as a sum of exponentials, worked out since: 4,448 results of two problems for 400 and 120 seeds, none off by more than 0.01%, none that warned, and their draws within 2.9 standard errors.
+RePyability 0.23 against version 2 of the standard: 90,813 results of 716 problems, the drawn ones for 20 seeds each.
 
 | Result | Checks | Refused | Warned | Worst error |
 | --- | ---: | ---: | ---: | ---: |
@@ -359,12 +357,12 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `JointNode.qf` | 20 |  |  | 0.000004% |
 | `JointNode.random` (simulated) | 20 |  |  | 1.6 standard errors |
 | `JointNode.sf` | 21 |  |  | 0.000001% |
-| `LoadSharingModel.cs` | 27 |  |  | 0.002% |
-| `LoadSharingModel.df` | 34 |  |  | 0.002% |
-| `LoadSharingModel.ff` | 33 |  |  | 0.00003% |
-| `LoadSharingModel.mean` | 34 |  |  | 0.000006% |
-| `LoadSharingModel.random` (simulated) | 33 |  |  | 1.9 standard errors |
-| `LoadSharingModel.sf` | 34 |  |  | 0.002% |
+| `LoadSharingModel.cs` | 61 |  |  | 0.007% |
+| `LoadSharingModel.df` | 87 |  |  | 0.009% |
+| `LoadSharingModel.ff` | 86 |  |  | 0.009% |
+| `LoadSharingModel.mean` | 87 |  |  | 0.004% |
+| `LoadSharingModel.random` (simulated) | 86 |  |  | 2.6 standard errors |
+| `LoadSharingModel.sf` | 87 |  |  | 0.007% |
 | `MGL.decompose` | 18 |  |  | none |
 | `MarkovComponent.Hf` | 41 |  |  | 0.00002% |
 | `MarkovComponent.capacity_distribution` | 40 |  |  | none |
@@ -482,7 +480,7 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `NonRepairable.counts_by_window` | 361 |  |  | 0.004% |
 | `NonRepairable.delay_effect` | 160 |  |  | none |
 | `NonRepairable.failure_frequency` | 20 |  |  | none |
-| `NonRepairable.failures` | 129 |  |  | 0.00005% |
+| `NonRepairable.failures` | 140 |  |  | 0.002% |
 | `NonRepairable.failures,` | 20 |  |  | 0.003% |
 | `NonRepairable.find_optimal_replacement` | 2 |  |  | 0.01% |
 | `NonRepairable.mean_availability` | 20 |  |  | none |
@@ -515,7 +513,7 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `NonRepairableRBD.differential_importance` | 160 |  |  | 0.000001% |
 | `NonRepairableRBD.equal_allocation` | 21 |  |  | none |
 | `NonRepairableRBD.feasibility_allocation` | 370 |  |  | none |
-| `NonRepairableRBD.ff` | 391 |  |  | 0.0001% |
+| `NonRepairableRBD.ff` | 543 |  |  | 0.009% |
 | `NonRepairableRBD.fussell_vesely` | 180 |  |  | none |
 | `NonRepairableRBD.held_probabilities` | 20 |  |  | none |
 | `NonRepairableRBD.hf` | 102 |  |  | none |
@@ -525,12 +523,12 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `NonRepairableRBD.improvement_potential` | 60 |  |  | 0.00009% |
 | `NonRepairableRBD.is_system_working` | 40 |  |  | none |
 | `NonRepairableRBD.joint_importance` | 60 |  |  | 0.007% |
-| `NonRepairableRBD.mean` | 221 |  |  | 0.000006% |
+| `NonRepairableRBD.mean` | 373 |  |  | 0.004% |
 | `NonRepairableRBD.mean` (simulated) | 20 |  |  | 1.5 standard errors |
 | `NonRepairableRBD.mean_residual_life` | 47 |  |  | none |
 | `NonRepairableRBD.mean_time_to_failure` | 20 |  |  | 0.00001% |
 | `NonRepairableRBD.mean_time_to_failure_interval` | 5 |  |  | none |
-| `NonRepairableRBD.mean_time_to_failure_interval` (simulated) | 36 |  |  | 3.9 standard errors |
+| `NonRepairableRBD.mean_time_to_failure_interval` (simulated) | 24 |  |  | 2.7 standard errors |
 | `NonRepairableRBD.mean_uncertainty` | 35 |  |  | none |
 | `NonRepairableRBD.minimal_cut_sets` | 20 |  |  | none |
 | `NonRepairableRBD.minimal_path_sets` | 20 |  |  | none |
@@ -540,7 +538,7 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `NonRepairableRBD.node_sf` | 20 |  |  | none |
 | `NonRepairableRBD.parameter_sensitivity` | 60 |  |  | 0.0000007% |
 | `NonRepairableRBD.path_set_probabilities` | 20 |  |  | none |
-| `NonRepairableRBD.qf` | 65 |  | 1 | 0.00006% |
+| `NonRepairableRBD.qf` | 65 |  | 1 | 0.00007% |
 | `NonRepairableRBD.random` | 4 |  |  | none |
 | `NonRepairableRBD.random` (simulated) | 46 |  |  | 2.7 standard errors |
 | `NonRepairableRBD.random_block` (simulated) | 13 |  |  | 1.9 standard errors |
@@ -550,7 +548,7 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `NonRepairableRBD.remaining_life` | 39 |  | 1 | 0.0008% |
 | `NonRepairableRBD.risk_achievement_worth` | 114 |  |  | none |
 | `NonRepairableRBD.risk_reduction_worth` | 80 |  |  | none |
-| `NonRepairableRBD.sf` | 370 |  |  | 0.01% |
+| `NonRepairableRBD.sf` | 522 |  |  | 0.01% |
 | `NonRepairableRBD.sf_given_state` | 45 |  |  | none |
 | `NonRepairableRBD.sf_uncertainty` | 41 |  |  | none |
 | `NonRepairableRBD.sf_uncertainty` (simulated) | 36 |  |  | 0.8 standard errors |
@@ -570,7 +568,7 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `Opportunity.from_recurrence` | 80 |  |  | none |
 | `PhasedMission.barlow_proschan_importance` | 39 |  |  | none |
 | `PhasedMission.birnbaum_importance` | 118 |  |  | 0.04% |
-| `PhasedMission.bx_life` | 79 |  |  | 0.0000001% |
+| `PhasedMission.bx_life` | 79 |  |  | none |
 | `PhasedMission.bx_life_uncertainty` | 21 |  |  | 0.07% |
 | `PhasedMission.compare` | 20 |  |  | 0.0000006% |
 | `PhasedMission.compare` (simulated) | 6 |  |  | 1.6 standard errors |
@@ -586,8 +584,8 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `PhasedMission.fussell_vesely` | 116 |  |  | none |
 | `PhasedMission.importances` | 14 |  |  | 0.00001% |
 | `PhasedMission.improvement_potential` | 98 |  |  | 0.003% |
-| `PhasedMission.joint_importance` | 39 |  |  | 0.003% |
-| `PhasedMission.mean_time_to_failure` | 90 |  |  | 0.0000005% |
+| `PhasedMission.joint_importance` | 39 |  |  | 0.001% |
+| `PhasedMission.mean_time_to_failure` | 90 |  |  | none |
 | `PhasedMission.mean_time_to_failure_uncertainty` | 21 |  |  | 0.004% |
 | `PhasedMission.minimal_cut_sets` | 20 |  |  | none |
 | `PhasedMission.parameter_sensitivity` | 19 |  | 1 | 0.0000002% |
@@ -609,7 +607,7 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `PhasedMission.summary` | 79 |  |  | 0.0001% |
 | `PhasedMission.tornado` | 57 |  |  | none |
 | `PhasedMission.uncertainty_importance` | 40 |  |  | none |
-| `PhasedMission.unreliability` | 194 |  |  | 0.000001% |
+| `PhasedMission.unreliability` | 194 |  |  | 0.0000005% |
 | `PhasedMission.unreliability` (simulated) | 40 |  |  | 2.4 standard errors |
 | `PhasedMission.with_levers` | 60 |  |  | none |
 | `PosteriorPredictive.Hf` | 41 |  |  | 0.00003% |
@@ -634,13 +632,13 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `RepairOrReplace.fleet_policy` | 160 |  |  | 0.00007% |
 | `RepairOrReplace.unit_decision` | 111 |  |  | 0.001% |
 | `RepairOrReplace.unit_decisions` | 240 |  |  | none |
-| `Repairable.cost` | 20 |  |  | none |
-| `Repairable.cost_rate` | 40 |  |  | none |
+| `Repairable.cost` | 140 |  |  | 0.000007% |
+| `Repairable.cost_rate` | 160 |  |  | 0.000007% |
 | `Repairable.expected_time_to_nth_failure` | 41 |  |  | none |
-| `Repairable.find_optimal_overhaul_interval` | 21 |  |  | 0.0000007% |
+| `Repairable.find_optimal_overhaul_interval` | 67 |  |  | 0.0000007% |
 | `Repairable.find_optimal_replacement_failure_count` | 40 |  |  | none |
 | `Repairable.optimal_failure_limit_policy` | 40 |  |  | none |
-| `Repairable.optimal_overhaul_policy` | 81 |  |  | none |
+| `Repairable.optimal_overhaul_policy` | 127 |  |  | none |
 | `Repairable.optimal_overhaul_replace_policy` | 100 |  |  | none |
 | `Repairable.overhaul_replace_cost_rate` | 20 |  |  | none |
 | `RepairableRBD.agree_allocation` | 367 |  |  | none |
@@ -651,7 +649,7 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `RepairableRBD.availability_from_chunks` | 60 |  |  | 0.00002% |
 | `RepairableRBD.availability_from_chunks` (simulated) | 34 |  |  | 1.9 standard errors |
 | `RepairableRBD.availability_kinds` | 882 |  |  | 0.00002% |
-| `RepairableRBD.availability_rate` | 983 | 24 |  | 0.01% |
+| `RepairableRBD.availability_rate` | 1,023 | 24 |  | 0.008% |
 | `RepairableRBD.barlow_proschan_importance` | 462 |  |  | 0.00002% |
 | `RepairableRBD.best_switch_time` (simulated) | 140 |  |  | 3.1 standard errors |
 | `RepairableRBD.birnbaum_importance` | 139 |  |  | 0.02% |
@@ -671,21 +669,21 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `RepairableRBD.delivery` (simulated) | 148 |  |  | 2.6 standard errors |
 | `RepairableRBD.differential_importance` | 120 |  |  | 0.0000003% |
 | `RepairableRBD.equal_allocation` | 41 |  |  | none |
-| `RepairableRBD.expected_cost` | 252 |  |  | 0.00005% |
-| `RepairableRBD.expected_cost_rate` | 62 |  |  | 0.000001% |
+| `RepairableRBD.expected_cost` | 426 |  |  | 0.00005% |
+| `RepairableRBD.expected_cost_rate` | 163 |  |  | 0.04% |
 | `RepairableRBD.expected_cost_rate_uncertainty` | 35 |  |  | 0.05% |
 | `RepairableRBD.expected_cost_rate_uncertainty` (simulated) | 19 |  |  | 1.9 standard errors |
-| `RepairableRBD.expected_events` | 13,260 | 580 | 3 | 0.09% |
+| `RepairableRBD.expected_events` | 13,766 | 481 | 9 | 0.09% |
 | `RepairableRBD.expected_events` (simulated) | 220 | 60 | 2 | 2.8 standard errors |
 | `RepairableRBD.expected_events_by_window` | 193 |  |  | 0.00003% |
-| `RepairableRBD.expected_failures` | 120 |  |  | 0.00002% |
+| `RepairableRBD.expected_failures` | 122 |  |  | 0.00002% |
 | `RepairableRBD.expected_npv` | 270 |  |  | 0.00008% |
 | `RepairableRBD.expected_npv_uncertainty` | 22 |  |  | 0.00001% |
 | `RepairableRBD.expected_npv_uncertainty` (simulated) | 18 |  |  | 2.4 standard errors |
-| `RepairableRBD.failure_frequency` | 521 | 60 |  | 0.07% |
+| `RepairableRBD.failure_frequency` | 561 | 60 |  | 0.07% |
 | `RepairableRBD.feasibility_allocation` | 370 |  |  | none |
-| `RepairableRBD.first_failure_bounds` | 490 |  |  | 0.00005% |
-| `RepairableRBD.first_failure_sf` | 385 | 44 |  | 0.09% |
+| `RepairableRBD.first_failure_bounds` | 590 |  |  | 0.0003% |
+| `RepairableRBD.first_failure_sf` | 506 | 44 |  | 0.09% |
 | `RepairableRBD.first_failure_sf` (simulated) | 24 |  |  | 2.4 standard errors |
 | `RepairableRBD.fussell_vesely` | 264 |  |  | 0.0000004% |
 | `RepairableRBD.importances` | 338 |  |  | 0.0000001% |
@@ -695,23 +693,23 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `RepairableRBD.least_spend_for_downtime` | 332 |  |  | none |
 | `RepairableRBD.least_spend_for_downtime` (simulated) | 675 |  |  | 3.5 standard errors |
 | `RepairableRBD.maintenance_effect` | 267 |  |  | 0.0005% |
-| `RepairableRBD.mean_availability` | 625 | 28 | 1 | 0.0004% |
+| `RepairableRBD.mean_availability` | 648 | 23 | 1 | 0.0004% |
 | `RepairableRBD.mean_availability_uncertainty` | 38 |  |  | 0.0005% |
 | `RepairableRBD.mean_availability_uncertainty` (simulated) | 10 |  |  | 1.8 standard errors |
-| `RepairableRBD.mean_down_time` | 593 | 27 | 1 | 0.009% |
-| `RepairableRBD.mean_time_between_failures` | 565 | 27 | 1 | 0.007% |
-| `RepairableRBD.mean_time_to_first_failure` | 195 | 19 |  | 0.009% |
+| `RepairableRBD.mean_down_time` | 630 | 22 | 1 | 0.009% |
+| `RepairableRBD.mean_time_between_failures` | 582 | 22 | 1 | 0.007% |
+| `RepairableRBD.mean_time_to_first_failure` | 217 | 19 |  | 0.01% |
 | `RepairableRBD.mean_time_to_first_failure` (simulated) | 12 |  |  | 2.2 standard errors |
 | `RepairableRBD.mean_time_to_first_failure_bound` | 40 |  |  | 0.000004% |
 | `RepairableRBD.mean_time_to_first_failure_bound,` | 20 |  |  | 0.00001% |
-| `RepairableRBD.mean_unavailability` | 839 | 29 | 4 | 0.006% |
-| `RepairableRBD.mean_up_time` | 613 | 27 | 1 | 0.003% |
+| `RepairableRBD.mean_unavailability` | 1,021 | 24 | 17 | 0.04% |
+| `RepairableRBD.mean_up_time` | 650 | 22 | 1 | 0.003% |
 | `RepairableRBD.minimum_effort_allocation` | 23 |  |  | none |
-| `RepairableRBD.mission_availability` | 696 | 38 |  | 0.0002% |
+| `RepairableRBD.mission_availability` | 716 | 27 |  | 0.0002% |
 | `RepairableRBD.mission_availability_uncertainty` | 20 |  |  | none |
 | `RepairableRBD.mission_availability_uncertainty` (simulated) | 7 |  |  | 2.1 standard errors |
 | `RepairableRBD.mission_capacity` | 146 |  |  | 0.00004% |
-| `RepairableRBD.mission_unavailability` | 905 | 38 | 3 | 0.05% |
+| `RepairableRBD.mission_unavailability` | 965 | 27 | 4 | 0.05% |
 | `RepairableRBD.mttf_mttr_allocation` | 54 |  |  | 0.0000005% |
 | `RepairableRBD.next_actions` | 44 |  |  | 0.000008% |
 | `RepairableRBD.node_action_rates` | 236 |  |  | 0.0002% |
@@ -723,11 +721,11 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `RepairableRBD.path_set_probabilities` | 20 |  |  | none |
 | `RepairableRBD.pfd_breakdown` | 170 | 9 |  | 0.0000008% |
 | `RepairableRBD.plan_vs_actual` | 180 |  |  | 0.000001% |
-| `RepairableRBD.point_availability` | 936 | 57 |  | 0.0005% |
+| `RepairableRBD.point_availability` | 956 | 46 |  | 0.0005% |
 | `RepairableRBD.point_availability_uncertainty` | 16 |  |  | 0.00009% |
 | `RepairableRBD.point_availability_uncertainty` (simulated) | 10 |  |  | 1.7 standard errors |
 | `RepairableRBD.point_capacity` | 326 |  |  | 0.0006% |
-| `RepairableRBD.point_unavailability` | 2,018 | 57 | 3 | 0.07% |
+| `RepairableRBD.point_unavailability` | 2,129 | 46 | 8 | 0.07% |
 | `RepairableRBD.repair_levels` | 95 |  |  | 0.007% |
 | `RepairableRBD.replacement_cycle` | 20 |  |  | 0.000002% |
 | `RepairableRBD.risk_achievement_worth` | 79 |  |  | 0.0000004% |
@@ -735,13 +733,13 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `RepairableRBD.simple_allocation` | 60 |  |  | 0.000001% |
 | `RepairableRBD.simulate_timelines` (simulated) | 40 |  |  | 2.0 standard errors |
 | `RepairableRBD.simulation_samples` (simulated) | 8 |  |  | 2.5 standard errors |
-| `RepairableRBD.spares_allocation` | 454 |  |  | 0.09% |
-| `RepairableRBD.spares_demand` | 573 |  |  | 0.007% |
-| `RepairableRBD.spares_front` | 564 |  |  | 0.07% |
+| `RepairableRBD.spares_allocation` | 534 |  |  | 0.09% |
+| `RepairableRBD.spares_demand` | 588 |  | 2 | 0.008% |
+| `RepairableRBD.spares_front` | 675 |  |  | 0.07% |
 | `RepairableRBD.spares_stock` | 468 |  | 32 | 0.02% |
 | `RepairableRBD.structural_importance` | 40 |  |  | none |
 | `RepairableRBD.system_capacity` | 20 |  |  | none |
-| `RepairableRBD.system_failure_frequency` | 841 | 34 | 4 | 0.007% |
+| `RepairableRBD.system_failure_frequency` | 1,002 | 29 | 17 | 0.04% |
 | `RepairableRBD.tornado` | 935 | 1 |  | 0.000003% |
 | `RepairableRBD.total_cost` | 21 |  |  | 0.000001% |
 | `RepairableRBD.uncertainty_importance` | 36 |  |  | 0.000003% |
@@ -767,12 +765,12 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `SafetyFunction.simplified_formulas` | 504 |  |  | none |
 | `SafetyFunction.spurious_trip_rate` | 100 |  |  | none |
 | `Shocks.causes` | 20 |  |  | none |
-| `StandbyModel.cs` | 47 |  |  | 0.002% |
-| `StandbyModel.df` | 76 |  |  | 0.00003% |
-| `StandbyModel.ff` | 247 |  | 1 | 0.002% |
-| `StandbyModel.mean` | 109 |  |  | 0.0003% |
-| `StandbyModel.random` (simulated) | 38 |  |  | 3.0 standard errors |
-| `StandbyModel.sf` | 272 |  | 1 | 0.004% |
+| `StandbyModel.cs` | 114 |  |  | 0.005% |
+| `StandbyModel.df` | 195 |  |  | 0.005% |
+| `StandbyModel.ff` | 386 |  |  | 0.004% |
+| `StandbyModel.mean` | 208 |  |  | 0.001% |
+| `StandbyModel.random` (simulated) | 137 |  |  | 3.0 standard errors |
+| `StandbyModel.sf` | 411 |  |  | 0.005% |
 | `Strategy.alignment` | 1,086 |  |  | none |
 | `Strategy.visits` | 891 |  |  | none |
 | `StrategyVisits.by_period` | 400 |  |  | none |
@@ -780,12 +778,12 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `Task.long_run_value` | 120 |  |  | 0.0008% |
 | `UnitPlan.cash_flows` | 520 | 88 |  | 0.002% |
 | `UnitPlan.events_by_period` | 39 |  |  | 0.0007% |
-| `UnitPlan.events_by_period` (simulated) | 117 |  |  | 3.9 standard errors |
+| `UnitPlan.events_by_period` (simulated) | 104 |  |  | 3.9 standard errors |
 | `UnitPlan.expected_cost` | 53 |  |  | 0.00003% |
 | `UnitPlan.expected_cost_rate` | 79 |  |  | none |
 | `UnitPlan.expected_npv` | 20 |  |  | 0.00003% |
 | `UnitPlan.failures_by_period` | 65 |  |  | 0.00003% |
-| `UnitPlan.failures_by_period` (simulated) | 39 |  |  | 1.5 standard errors |
+| `UnitPlan.failures_by_period` (simulated) | 52 |  |  | 1.5 standard errors |
 | `UnitPlan.least_spend_for_downtime` | 60 |  |  | none |
 | `UnitPlan.least_spend_for_downtime` (simulated) | 120 |  |  | 3.4 standard errors |
 | `UnitPlan.next_actions` | 42 | 8 |  | 0.00003% |
@@ -795,26 +793,26 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `UnitPlan.optimal_replacement_interval` | 64 |  |  | 0.0002% |
 | `UnitPlan.plan_vs_actual` | 380 | 36 |  | 0.00005% |
 | `UnitPlan.value_now` | 80 | 16 |  | 0.00002% |
-| `UsageForecast.at` | 84 |  |  | 0.0002% |
-| `UsageForecast.by_period` | 212 |  |  | 0.0001% |
+| `UsageForecast.at` | 82 |  |  | 0.0002% |
+| `UsageForecast.by_period` | 208 |  |  | 0.0001% |
 | `UsageForecast.due` | 160 |  |  | 0.0003% |
 | `UsageForecast.duty` | 20 |  |  | 0.00005% |
-| `UsageForecast.life_at_usage` | 56 |  |  | none |
+| `UsageForecast.life_at_usage` | 54 |  |  | none |
 | `UsageForecast.model_time` | 40 |  |  | 0.0001% |
-| `UsageForecast.moment` | 30 |  |  | 0.0006% |
-| `UsageForecast.rate` | 56 |  |  | 0.00001% |
+| `UsageForecast.moment` | 29 |  |  | 0.0006% |
+| `UsageForecast.rate` | 54 |  |  | 0.00001% |
 | `UsageForecast.reading` | 20 |  |  | none |
 | `UsageForecast.schedule` | 24 |  |  | 0.0002% |
-| `UsageForecast.when` | 260 |  |  | 0.0006% |
+| `UsageForecast.when` | 250 |  |  | 0.0006% |
 | `architectural_sil` | 66 |  |  | none |
 | `best_packages` | 122 |  |  | none |
 | `best_switch_time` | 20 |  |  | 0.001% |
 | `error_factor` | 42 |  |  | 0.06% |
-| `events_by_period` | 451 |  |  | 0.0001% |
+| `events_by_period` | 441 |  |  | 0.00005% |
 | `events_by_period` (simulated) | 40 |  |  | 2.5 standard errors |
 | `failure_finding` | 175 |  |  | 0.003% |
 | `failure_finding_window` | 457 |  |  | 0.0004% |
-| `failures_by_period` | 619 |  | 17 | 0.01% |
+| `failures_by_period` | 624 |  | 26 | 0.02% |
 | `failures_by_period` (simulated) | 80 |  |  | 1.2 standard errors |
 | `layered_cost_rate` | 40 |  |  | 0.00004% |
 | `minimal_repair_time_to_nth_failure` | 20 |  |  | none |
@@ -831,7 +829,7 @@ Added since, by the same check: `EventTree.expected_consequence_uncertainty`, 14
 | `stress_strength` | 71 |  |  | none |
 | `stress_strength` (simulated) | 20 |  |  | 2.4 standard errors |
 | `stress_strength_over_time` | 10 |  |  | none |
-| `task_value` | 1,426 |  |  | 0.008% |
+| `task_value` | 1,428 |  |  | 0.008% |
 | `task_value` (simulated) | 120 |  |  | 2.8 standard errors |
 | `total_cost_by_window` | 100 |  |  | 0.02% |
 | `value_plan` | 152 | 6 |  | 0.000001% |
