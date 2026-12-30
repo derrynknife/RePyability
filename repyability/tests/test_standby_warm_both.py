@@ -100,6 +100,46 @@ def test_a_hot_pair_is_two_units():
     )
 
 
+# Repairs of a few minutes or hours, a few of them far longer than the rest.
+REPAIRS = {
+    "log-normal": (LN([math.log(0.1) - 0.5, 1.0]), 0.1),
+    "log-normal of hours": (LN([math.log(5.0) - 0.125, 0.5]), 5.0),
+    "weibull": (W([0.05, 0.5]), 0.1),
+    "one in twenty is long": (
+        surv.MixtureModel.from_params(
+            surv.Gamma, [[1.0, 10.0], [2.0, 0.5]], [0.95, 0.05]
+        ),
+        0.95 * 0.1 + 0.05 * 4.0,
+    ),
+}
+
+
+@pytest.mark.parametrize("repair, mean", REPAIRS.values(), ids=REPAIRS)
+def test_repairs_of_which_a_few_are_long(repair, mean):
+    """Units of exponential lives with a crew each fail at a rate that goes
+    by how many work, so how long each number works goes by the repair's mean
+    alone, whatever its law (Sevastyanov's theorem, as for Erlang's loss
+    formula). Hot units of any life are each a life and a repair in turn."""
+    lam = 1e-3
+    for dormancy in (0.2, 1.0):
+        one = lam * (1.0 + dormancy) * mean
+        both = one * lam * mean / 2.0
+        all_ = 1.0 + one + both
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            found = _standby_warm_both.long_run(E([lam]), repair, dormancy)
+        assert found.unavailability == pytest.approx(both / all_, rel=2e-6)
+        assert found.failure_frequency == pytest.approx(
+            lam * one / all_, rel=2e-6
+        )
+    life = W([1000.0, 2.5])
+    up = 1000.0 * math.gamma(1 + 1 / 2.5)
+    found = _standby_warm_both.long_run(life, repair, 1.0)
+    assert found.unavailability == pytest.approx(
+        (mean / (up + mean)) ** 2, rel=2e-6
+    )
+
+
 def test_the_unit_of_time_does_not_matter():
     hours = _standby_warm_both.long_run(W([1000.0, 2.5]), W([300.0, 1.5]), 0.5)
     scale = 1e-6

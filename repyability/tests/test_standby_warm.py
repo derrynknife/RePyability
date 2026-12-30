@@ -87,6 +87,32 @@ def test_exponential_lives_by_hand(repair, dormancy):
     assert found.availability == pytest.approx(1 - unavailability, rel=1e-9)
 
 
+# Repairs of about six minutes, a few of them far longer than the rest.
+SHORT = {
+    "log-normal": LN([math.log(0.1) - 0.5, 1.0]),
+    "log-normal, wide": LN([math.log(0.1) - 0.8, 1.27]),
+    "weibull": W([0.05, 0.5]),
+    "one in twenty is long": surv.MixtureModel.from_params(
+        surv.Gamma, [[1.0, 10.0], [2.0, 0.5]], [0.95, 0.05]
+    ),
+}
+
+
+@pytest.mark.parametrize("dormancy", [0.2, 1.0])
+@pytest.mark.parametrize("repair", SHORT.values(), ids=SHORT)
+def test_short_repairs_of_which_a_few_are_long(repair, dormancy):
+    # The integral over the repair was cut at its 0.9 quantile and then not
+    # again, away from the life's start: up to a quarter was lost.
+    lam = 1e-3
+    unavailability, fails, units = by_hand(lam, repair, dormancy)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = _standby_warm.long_run(E([lam]), repair, dormancy)
+    assert found.unavailability == pytest.approx(unavailability, rel=1e-6)
+    assert found.failure_frequency == pytest.approx(fails, rel=1e-6)
+    assert found.unit_failure_frequency == pytest.approx(units, rel=1e-6)
+
+
 def test_a_small_unavailability_keeps_its_digits():
     # Repairs of half an hour beside lives of 10,000 h: the pair is down
     # about a billionth of the time, and the grid's step is longer than

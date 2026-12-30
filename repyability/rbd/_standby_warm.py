@@ -46,7 +46,9 @@ is all but surely over (``TAIL``).
   ``int (1 - G(s)) phi(x + s) ds`` with ``phi`` the life's density (the
   system's failures), ``F(x + s) - F(x)`` (the down time) and ``1 - F(x
   + s)`` (the time up before ``R``), on pieces between the repair's
-  quantiles, steps of the life's spread and a geometric run-in to 0: a
+  quantiles, steps of the life's spread and a geometric run-in to 0,
+  each halved until it gives its part of ``int (1 - G(s)) ds`` (a repair
+  may be of several scales, a few of them far longer than the rest): a
   repair far shorter than a step of the grid costs nothing. The time up
   after ``R`` is the trapezoid rule on the grid. The grids are nested,
   so a finer one works out only the points between the coarser's, and
@@ -163,6 +165,9 @@ _DECADES = 13
 SPREAD_STEPS = 4
 MAX_SPREAD = 256
 RUN_IN = 50
+#: How closely the rule gives the integral of the repair's survival function
+#: over each piece: a share of it, or of the whole.
+PIECE_RTOL, PIECE_ATOL = 1e-10, 1e-13
 #: The points that ``_Halved`` reads a value from, and how closely it has to
 #: have read them on the grid before (relative).
 NEAR, READ_RTOL = 8, 1e-12
@@ -193,11 +198,11 @@ def _of(model, name: str, x) -> np.ndarray:
     )
 
 
-def _edges(life, repair, end: float) -> Tuple[np.ndarray, float]:
+def _edges(life, repair, end: float) -> Tuple[np.ndarray, np.ndarray]:
     """The ends of the quadrature's pieces over the repair's time (see
-    the module's notes), from 0 to where a repair is all but surely
-    over; and how far the run-in to 0 reaches, the last of those that halve
-    towards it."""
+    the module's notes), from 0 to where a repair is all but surely over;
+    and the run-in to 0, from the longest: the lengths that halve towards
+    it."""
     tail = 1.0 - 10.0 ** -np.arange(2, _DECADES + 1)
     with np.errstate(all="ignore"):
         cuts = _of(repair, "qf", np.concatenate([_QUANTILES, tail]))
@@ -210,9 +215,28 @@ def _edges(life, repair, end: float) -> Tuple[np.ndarray, float]:
         spread = reach
     spread = max(spread, reach / MAX_SPREAD)
     steps = spread * np.arange(1, int(np.ceil(reach / spread)) + 1)
+    edges = np.unique(np.concatenate([[0.0], cuts, steps]))
     run_in = spread * 0.5 ** np.arange(1, RUN_IN + 1)
-    edges = np.unique(np.concatenate([[0.0], cuts, steps, run_in]))
-    return edges[edges <= top], float(spread)
+    return edges[edges <= top], run_in
+
+
+def _resolved(sf: Callable, edges: np.ndarray) -> np.ndarray:
+    """The ``edges``, and between them those of the pieces halved until the
+    rule gives the integral of ``sf`` over each as it does over its halves: a
+    piece may hold times of several scales, as where a few repairs take far
+    longer than the rest."""
+    while True:
+        middle = 0.5 * (edges[:-1] + edges[1:])
+        s, w = _points(edges)
+        whole = (w * sf(s)).reshape(-1, POINTS).sum(axis=1)
+        s, w = _points(np.sort(np.append(edges, middle)))
+        halves = (w * sf(s)).reshape(-1, 2 * POINTS).sum(axis=1)
+        allowed = np.maximum(PIECE_RTOL * halves, PIECE_ATOL * halves.sum())
+        split = np.abs(whole - halves) > allowed
+        split &= (edges[:-1] < middle) & (middle < edges[1:])
+        if not split.any():
+            return edges
+        edges = np.sort(np.append(edges, middle[split]))
 
 
 def _points(edges: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -231,20 +255,22 @@ class _Quadrature:
     ds`` over the repair's time. The life's functions are asked for at ``x +
     s``: the run-in to 0 is for those ``x`` under its ``reach`` alone, near
     which a density may have no bound; from there on they are smooth over
-    it, and the rest of the pieces do."""
+    it, and the rest of the pieces do. All of those are needed for the
+    repair's own sake, at every ``x``."""
 
     def __init__(self, life, repair, end: float):
         self.life = life
-        edges, self.reach = _edges(life, repair, end)
-        rest = np.append(0.0, edges[edges >= self.reach])
-        if len(rest) == 1:  # a repair far shorter than that
-            rest = edges[[0, -1]]
-        rest = np.union1d(
-            rest, _of(repair, "qf", np.array(_QUANTILES)).clip(0, edges[-1])
-        )
+        edges, run_in = _edges(life, repair, end)
+        self.reach = 2.0 * run_in[0]
         self.near, self.far = (
             (s, w * _of(repair, "sf", s))
-            for s, w in (_points(edges), _points(rest[np.isfinite(rest)]))
+            for s, w in (
+                _points(_resolved(lambda s: _of(repair, "sf", s), pieces))
+                for pieces in (
+                    np.union1d(edges, run_in[run_in < edges[-1]]),
+                    edges,
+                )
+            )
         )
 
     def pieces(self, x: np.ndarray, pace: float = 1.0):
@@ -291,7 +317,8 @@ class _Waiting:
 
     def __init__(self, life, dormancy: float, end: float):
         self.life, self.dormancy = life, dormancy
-        self.s, w = _points(_edges(life, life, end)[0])
+        edges, run_in = _edges(life, life, end)
+        self.s, w = _points(np.union1d(edges, run_in[run_in < edges[-1]]))
         with np.errstate(all="ignore"):
             self.fails = w * np.nan_to_num(_of(life, "df", self.s))
         # The operating unit may be dead on arrival.

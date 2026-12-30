@@ -432,6 +432,20 @@ release between minors that only adds (0.19.1).
   0, in place of 0.98 until 50 h.
 - A `StandbyModel` with another one among its units could have a reliability
   that was not a number.
+- **The long run of a warm or hot standby pair whose repairs are short beside
+  its lives, a few of them far longer than the rest** (a log-normal repair
+  time, say), with one crew or a crew each: its unavailability, its failure
+  frequency and what is priced from them were off, mostly too low, a fault
+  that came in with 0.22. Two hot units of 1,000 h (exponential) and repairs
+  of 0.1 h (log-normal, of a standard deviation 1.3 times their mean) with a
+  crew each were given an unavailability 10% too low, and with one crew 17%;
+  with a standard deviation of twice their mean, 17% and 26%. It mostly warned
+  that it had not settled, but of a difference far smaller than that, and not
+  always. The part of the integral over the repair past its 0.9 quantile was
+  not cut again. Values over time, and pairs of cold units, were right.
+- The same values of a warm or hot pair with a crew each were some 0.02% off,
+  with a warning, for repairs that are not exponential and short beside the
+  lives: what is left of a life was read at half its density at its start.
 
 ## [0.22] - 2026-12-26
 
