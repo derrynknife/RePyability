@@ -26,7 +26,6 @@ import numpy as np
 from repyability.maintenance._calendar import ANYTIME, _common_multiple
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
-from repyability.utils.deprecation import NEXT_REMOVAL, refuses_from
 
 #: Hours in a plain period's units: a month is a twelfth of a year of
 #: 365.25 days. A plain period (``every="30 days"``) is a fixed length of
@@ -1385,24 +1384,8 @@ class _Layout:
                     "part's units, which has no dates: give every as text "
                     "('30 days') to use it with now=."
                 )
-        if self.now is not None and self.unplaced():
-            refuses_from(
-                (
-                    "The part's life names no unit"
-                    if self.unit is None
-                    else f"The part's life is in {self.unit}, which no plan "
-                    "turns into dates"
-                )
-                + ", so its times are taken as hours.",
-                "give unit= (the unit it was fitted in, such as 'days' or "
-                "'hours'), or a model that carries it (surpyval's unit=)"
-                + (
-                    "."
-                    if self.unit is None
-                    else "; or plan=, how the equipment runs."
-                ),
-                NEXT_REMOVAL,
-            )
+        if self.now is not None:
+            self.require_calendar(f"The dates count from now={self.now}")
         if part is not None and plan is not None and self.unit is None:
             self.notes.append(
                 "The part's life names no unit: its ages are taken as hours "
@@ -1729,11 +1712,6 @@ class _Layout:
         years = (end - self.origin).total_seconds() / 3600.0 / (24.0 * 365.25)
         return float(self.model_at([end])[0]) / years
 
-    def pace_on_dates(self) -> float:
-        """``pace``, a clock that has none taken as hours (which warns, and
-        0.23 refuses)."""
-        return self.pace() or 24.0 * 365.25
-
     def years_at(self, model_times: np.ndarray) -> np.ndarray:
         """Calendar years from now at which model time reaches each of
         ``model_times`` (for discounting)."""
@@ -1741,7 +1719,9 @@ class _Layout:
 
         model_times = np.asarray(model_times, float)
         if self.plan is None:
-            return model_times / self.pace_on_dates()
+            pace = self.pace()
+            assert pace is not None  # (its clock is on the calendar)
+            return model_times / pace
         forecast = self._forecast(self.span_end())
         top = float(np.max(model_times)) if model_times.size else 0.0
         # model_at looks a day past what it is asked, so ask a day short
