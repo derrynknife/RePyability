@@ -202,8 +202,9 @@ class FirstCells:
         )
         some = each.coefficients > 0.0
         failed = _Powers(*(part[some] for part in each)).times(first.transform)
-        ended = [(-by, power) for by, power in repair.transform]
-        return failed, failed.times([(1.0, 0.0), *ended])
+        # (Exactly none, where a repair never takes any time.)
+        lasts = [(1.0 - repair.at_once, 0.0), (-over, b)]
+        return failed, failed.times(lasts)
 
     @cached_property
     def _grid(self):

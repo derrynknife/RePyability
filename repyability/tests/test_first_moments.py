@@ -103,6 +103,24 @@ def test_a_used_unit_replaced_at_once_by_ones_that_soon_fail(
     np.testing.assert_allclose(failing, right.failing, 3e-4)
 
 
+@pytest.mark.parametrize("shape, dead", [(0.4, 0.2), (1.7, 0.0), (3.0, 0.2)])
+@pytest.mark.parametrize("age", [0.0, 50.0])
+def test_a_unit_repaired_at_once_is_never_down(shape, dead, age):
+    """Not even by what rounding leaves: whoever works a value out to a share
+    of itself would never be done with that."""
+    life = surv.Weibull.from_params([100.0, shape], f0=dead)
+    at_once = surv.InstantlyOccurs
+    plant = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {"a": {"reliability": life, "repairability": at_once}},
+    )
+    state = {"a": NodeState(age=age)} if age else None
+    t = np.geomspace(1e-7, 2000.0, 60)
+    assert np.all(plant.point_unavailability(t, state=state) == 0.0)
+    for end in (1e-3, 1.0, 100.0):
+        assert plant.mission_unavailability(end, state=state) == 0.0
+
+
 @pytest.mark.parametrize(
     "shape, mends, sure, dead",
     [
