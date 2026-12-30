@@ -10,6 +10,38 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+## [0.23] - 2026-12-30
+
+A fault in 0.22 to know of, and exact answers for more systems. **If you used
+0.22 for a standby pair whose spare runs, or ages, while it waits, ask for its
+long-run values again.** Where repairs are short beside the lives and a few of
+them take far longer than the rest, as log-normal repair times do, its
+unavailability and failure frequency were up to a quarter too low, with a
+warning that named a far smaller error, or none. 0.21 was right, and so is
+0.23. A diagram drawn with two components in parallel was never affected.
+
+The accuracy standard is now version 2: where a warning says how far off a
+result may be, the result is held to that. `python -m
+repyability.tests.accuracy` checks the package against it before every release:
+for this one, NNN results of MMM problems, none of them missed.
+
+A diagram whose parts are not repaired is now worked out in nearly every case
+that was simulated: standby with several units operating and spares that
+differ, and units that differ and share a load. So are, for repaired systems,
+repairs and maintenance that undo only part of the wear, loads that change with
+the calendar, the first failure of systems with tests, planned replacements and
+standby groups, and standby groups of three units or more. For spares over
+several bases: how hard each works its systems, demand that falls while they
+wait, and sub-systems. Several of the methods are proven in Lean
+(`docs/proofs/lean`).
+
+A model changed in place after a diagram was built no longer gives a mixture of
+old and new answers: a diagram holds a copy of each model that it is given.
+
+0.23 refuses the two things that 0.22 warned of: stops on dates for a life that
+names no unit, and a forecast given a site's policy that was timed from another
+day. It deprecates nothing. surpyval 0.36 is the minimum (it was 0.35).
+
 ### Added
 
 - **Maintenance by age that restores a unit only partly, worked out.** A
@@ -184,9 +216,10 @@ release between minors that only adds (0.19.1).
   every warning says how far off the result may be ("the last two solutions
   agree to 5e-05"), the result is now never more than ten times as far off as
   that, or it is a fault. The warning about the standby pairs below named less
-  than a thousandth of the real error. The check has two new problems, of standby pairs
-  whose repairs are log-normal, Weibull, gamma or a mixture, against closed
-  forms: it had such pairs with repairs in exponential stages alone.
+  than a thousandth of the real error. The check has two new problems, of
+  standby pairs whose repairs are log-normal, Weibull, gamma or a mixture,
+  against closed forms: it had such pairs with repairs in exponential stages
+  alone.
 - **The cost and the best overhaul of a unit under imperfect repair are worked
   out, not simulated.** `Repairable`'s `cost`, `cost_rate`,
   `find_optimal_overhaul_interval` and `optimal_overhaul_policy`, of a surpyval
