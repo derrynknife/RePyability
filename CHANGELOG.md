@@ -502,6 +502,15 @@ Both warned in 0.22, and raise a `ValueError` that says what to give:
 - The same values of a warm or hot pair with a crew each were some 0.02% off,
   with a warning, for repairs that are not exponential and short beside the
   lives: what is left of a life was read at half its density at its start.
+- **The failures of a used part soon after it starts, replaced at once by ones
+  likeliest to fail when new** (a life of shape under 1): `failures` from an
+  `age`, `expected_events` from a state, and the costs, spares and present
+  values made of them. How many of the new ones fail within the first moments
+  was read on too coarse a grid, one that went by the last time asked for. Asked
+  for beside a time 0.6 of a mean life on, a part half a mean life old had 0.3%
+  too many a millionth of a life on, and 5% a billionth on, with a gamma life of
+  shape 0.6; and of shape 0.2, 1.4% too few a ten-thousandth on, and 10% too many
+  a hundred-thousandth on. Later counts, and those from new, were right.
 
 ## [0.22] - 2026-12-26
 

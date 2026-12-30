@@ -261,7 +261,8 @@ _MAX_ATOMS = 16
 #: ``_EARLY_ERROR`` across a step as a repair starts and ends (``_fine``;
 #: for a fixed repair time, until that is ``_FIXED_STEPS`` steps, on the
 #: grid's points), and the first unit's failure time is linear across
-#: each of the first ``_BEND_CELLS`` cells to ``_EARLY_BEND``; at most
+#: each of the first ``_BEND_CELLS`` cells to ``_EARLY_BEND``, and so is
+#: that of those put in at once as it fails (``_bend_again``); at most
 #: ``_EARLY_GRIDS`` of them. A unit down at 0 has them (at most
 #: ``_EARLY_GRIDS_DOWN``) until what it may do once back is under
 #: ``_EARLY_CHANCE`` (``_failing_again``).
@@ -583,6 +584,21 @@ def _bend(cdf: Optional[Callable], step: float) -> float:
     at = np.asarray(cdf(edges), dtype=float)
     middle = np.asarray(cdf(edges[:-1] + 0.5 * step), dtype=float)
     return float(np.max(np.abs(middle - 0.5 * (at[:-1] + at[1:]))))
+
+
+def _bend_again(
+    first: "First", cdf: Callable, repair_sf: Callable, step: float
+) -> float:
+    """``_bend`` of the units put in at once as the first fails, whose life
+    has the ``cdf``: by the chance that it fails in as many cells and that a
+    repair takes no time (those that take some are ``_fine``'s)."""
+    if first.cdf is None:
+        return 0.0
+    reach = np.array([0.0, _BEND_CELLS * step])
+    before, failed = np.asarray(first.cdf(reach), dtype=float)
+    at_once = 1.0 - float(np.asarray(repair_sf(np.zeros(1)), dtype=float)[0])
+    chance = float(failed - before) * at_once
+    return chance * _bend(cdf, step) if chance > 0.0 else 0.0
 
 
 def _failing_again(first: "First", cdf: Callable, step: float) -> float:
@@ -1765,6 +1781,7 @@ def unit_curve(
         if (
             not coarse
             and _bend(first.cdf, step) <= _EARLY_BEND
+            and _bend_again(first, up_cdf, repair_sf, step) <= _EARLY_BEND
             and not (
                 again and _failing_again(first, up_cdf, step) > _EARLY_CHANCE
             )

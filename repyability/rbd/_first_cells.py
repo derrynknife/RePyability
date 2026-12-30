@@ -375,6 +375,7 @@ def first_cells(
     cells = min(time.holds(cdf, step) for time, cdf in zip(times, laws))
     if cells < 1.0:
         return None
-    cells = cells if repair.by_one > 0.0 else 0.0
+    if repair.at_once == repair.by_one == 0.0:
+        cells = 0.0
     begun = own[0] if own else None
     return FirstCells(begun, life, repair, step, alone, by_itself, cells)

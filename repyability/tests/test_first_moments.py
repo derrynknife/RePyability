@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NodeState, RepairableRBD
+from repyability import NodeState, NonRepairable, RepairableRBD
 from repyability.rbd import _point_availability as grid
 from repyability.rbd._first_cells import first_cells
 from repyability.rbd._on_schedule import Late, Tables
@@ -78,6 +78,29 @@ def test_a_unit_from_its_first_moments_on(start, shape, mends, dead, age):
     )
     t = np.geomspace(1e-9, 5.0, 120) / unit.rate
     against_the_closed_form(unit, t, 3e-4)
+
+
+@pytest.mark.parametrize(
+    "shape, spent, dead",
+    [(0.2, 0.01, 0.0), (0.2, 0.7, 0.3), (0.6, 0.5, 0.0), (2.0, 1.4, 0.1)],
+)
+def test_a_used_unit_replaced_at_once_by_ones_that_soon_fail(
+    shape, spent, dead
+):
+    """Its own life ends at a rate, all but the same in each moment, and those
+    put in after it are likeliest to fail as they are: how many do within a
+    step of any grid is no less of all that fail so soon. A time asked for
+    later changes none of them."""
+    unit = OfOneRate(shape, 0.0, 0.01, dead=dead, start="used", spent=spent)
+    t = np.geomspace(1e-7, 1.0, 10) / unit.rate
+    right = right_at(unit, t)
+    part = NonRepairable(unit.life())
+    for later in (2.0, 60.0):
+        asked, age = np.append(t, later / unit.rate), spent / unit.rate
+        found = part.failures(asked, age=age).expected_failures[:-1]
+        np.testing.assert_allclose(found, right.failures, 3e-4)
+    failing = unit.diagram().failure_frequency(t, state=unit.state)
+    np.testing.assert_allclose(failing, right.failing, 3e-4)
 
 
 @pytest.mark.parametrize(
