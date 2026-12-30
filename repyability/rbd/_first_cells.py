@@ -202,8 +202,9 @@ class FirstCells:
         )
         some = each.coefficients > 0.0
         failed = _Powers(*(part[some] for part in each)).times(first.transform)
-        ended = [(-by, power) for by, power in repair.transform]
-        return failed, failed.times([(1.0, 0.0), *ended])
+        # (Exactly none, where a repair never takes any time.)
+        lasts = [(1.0 - repair.at_once, 0.0), (-over, b)]
+        return failed, failed.times(lasts)
 
     @cached_property
     def _grid(self):
@@ -375,6 +376,7 @@ def first_cells(
     cells = min(time.holds(cdf, step) for time, cdf in zip(times, laws))
     if cells < 1.0:
         return None
-    cells = cells if repair.by_one > 0.0 else 0.0
+    if repair.at_once == repair.by_one == 0.0:
+        cells = 0.0
     begun = own[0] if own else None
     return FirstCells(begun, life, repair, step, alone, by_itself, cells)

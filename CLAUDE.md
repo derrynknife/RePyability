@@ -1133,6 +1133,13 @@ and tested against).
   every public method is in a row (or in `NOT_ANALYSES`): a new method
   goes into a row of `CAPABILITIES`, and a new catalogue kind worth a
   row of its own into `NODES`.
+- **The tables of `docs/nodes.md`** (every kind of node: exact, numerical or
+  simulated) are generated too, by `python -m repyability.tests.node_table`,
+  from `analysis_routes()` on the catalogue's diagrams; only the words of the
+  "How" column are written by hand, there. A row speaks for the diagrams it
+  names, which must agree. `test_node_table.py` checks that they are current,
+  that every node class is named and that every kind of the README's matrices
+  has a row.
 - **`MODEL_ATLAS.md` maps the landscape** (axes, every public class
   placed on them, gaps, out of scope; a reference, not a plan). Its
   counts of exact, numerical, simulated and refused cells are made by
@@ -1718,12 +1725,13 @@ and tested against).
   `test_exact_or_horizon.py`). Tests written in the removed forms
   check the solvers' numbers through `tests/_priced.py`, which lays them
   on the public forms. 0.21 deprecated nothing, so 0.22 removes
-  nothing. 0.22 deprecates, for 0.23 to refuse (`NEXT_REMOVAL`, which
-  `test_what_0_22_deprecates_goes_in_0_23` in `test_api_consistency.py`
-  reminds), a life's times taken as hours at stops on dates where it
-  names no unit of time and no plan runs it (`_shutdowns._Layout`), and
-  a forecast's `calendar=` timed from another day or plan than the
-  forecast (`_site_policy.on_a_forecast`). A new deprecation warns
+  nothing. 0.22 deprecated, and 0.23 refuses (`test_removed_in_0_23.py`),
+  a life's times taken as hours at stops on dates where it names no unit
+  of time and no plan runs it (`_shutdowns._Layout`), and a forecast's
+  `calendar=` timed from another day or plan than the forecast
+  (`_site_policy.on_a_forecast`). 0.23 deprecates nothing, so 0.24
+  removes nothing (`test_nothing_is_deprecated_for_0_24_to_remove` in
+  `test_api_consistency.py`). A new deprecation warns
   through `deprecation.renamed`, `renamed_attribute`, `called`,
   `ignored`, `moved`, `replaced` or `refuses_from`, with a test that
   fails once the version reaches its removal.

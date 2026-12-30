@@ -1,7 +1,7 @@
 """Deprecated names, arguments and calls.
 
-A deprecation gives one minor release's notice: what 0.22 deprecates goes
-in 0.23 (``NEXT_REMOVAL``). Each warns with a ``FutureWarning``, which
+A deprecation gives one minor release's notice: what 0.23 deprecates goes
+in 0.24 (``NEXT_REMOVAL``). Each warns with a ``FutureWarning``, which
 Python always shows, as the notice is short: an argument renamed
 (``renamed``; an attribute, ``renamed_attribute``), a result's value
 called that is now a property (``called``), arguments a method ignores
@@ -9,10 +9,11 @@ called that is now a property (``called``), arguments a method ignores
 replaced by another (``replaced``), or a choice made for the caller that
 it should make itself (``refuses_from``).
 
-0.22 deprecates, for 0.23 to refuse, a life's times taken as hours where
-stops on dates (``now=``) are given for one that names no unit, or one in a
-unit that is no time with no ``plan=``; and a forecast's ``calendar=`` whose
-stops are timed from another day, or on another plan, than the forecast.
+0.23 deprecates nothing. What 0.22 deprecated went in 0.23
+(``test_removed_in_0_23.py``): a life's times taken as hours where stops on
+dates (``now=``) are given for one that names no unit, or one in a unit that
+is no time with no ``plan=``; and a forecast's ``calendar=`` whose stops are
+timed from another day, or on another plan, than the forecast.
 
 0.21 deprecated nothing, so 0.22 removed nothing.
 What 0.20 deprecated went in 0.21 (``test_removed_in_0_21.py``): a price
@@ -54,9 +55,9 @@ import numpy as np
 
 from repyability.utils.wrappers import outside_level
 
-#: The release that removes what 0.22 deprecates: one minor release's
+#: The release that removes what 0.23 deprecates: one minor release's
 #: notice from the release that first warns of it.
-NEXT_REMOVAL = "0.23"
+NEXT_REMOVAL = "0.24"
 
 
 def _called_warning(name: str, removal: str) -> None:
