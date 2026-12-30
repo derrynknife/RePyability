@@ -77,6 +77,7 @@ from ._overrides import unit_life
 from ._sampling import (
     RowSampler,
     column,
+    drawn_lives,
     inverse_sampler,
     replayed_sampler,
     row_sampler,
@@ -6111,17 +6112,7 @@ class NonRepairableRBD(RBD):
                             NodeFailure(float(lives[0, j]), member)
                         )
                     continue
-                # .random(1) returns a 1-element array; take the scalar so
-                # the event time orders the PriorityQueue and assigns into
-                # ``out`` (NumPy >= 2 rejects assigning a 1-element array to
-                # a scalar).
-                model = self.reliabilities[drawn]
-                one = np.asarray(model.random(1))
-                time = float(one.reshape(-1)[0])
-                if is_fixed_probability(model):
-                    # surpyval draws an event indicator: the node fails at
-                    # the start (a lifetime of 0) or never, as sf takes it.
-                    time = 0.0 if time else np.inf
+                time = drawn_lives(self.reliabilities[drawn], 1).item()
                 event_queue.put(NodeFailure(time, drawn))
 
             working_nodes = {k: True for k in self._components()}

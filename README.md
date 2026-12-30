@@ -506,13 +506,13 @@ places, nested diagrams):
   (`JointNode`, from now); repeated nodes; a component given as a Markov chain
   (`MarkovComponent`: its states, the rates between them and the states
   it works in, with a lifetime or restored by its own transitions);
-  standby of Exponential units
-  (any number operating, any dormancy); cold standby with one or two
-  units operating (any units) or more (spares all alike); warm standby
-  with one unit operating (any units) or more (spares all alike), and hot
-  standby (any units); spares that may fail to switch in or to start, in
-  each of these; load sharing of
-  identical units, or of different ones of which one or two can be lost;
+  standby, cold, warm or hot, with spares that may fail to switch in or to
+  start: with any number of units operating where every unit is Exponential,
+  where the spares are all alike, or where up to five that differ wait; with
+  one or two operating, whatever the spares; and with three, up to 16 that
+  differ (for a few kinds of lives fewer: the table below); load sharing of
+  Exponential units, of identical ones, or of different ones of which up to
+  five can be lost;
   common-cause groups, for the system's reliability,
   importance, sensitivity and redundancy allocation (and, splitting the
   failure rate, its MTTF and the analyses given its members' one age:

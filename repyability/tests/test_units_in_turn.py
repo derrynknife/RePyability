@@ -16,7 +16,15 @@ import pytest
 from scipy.integrate import quad
 from scipy.special import betainc, exprel
 from scipy.stats import norm
-from surpyval import Exponential, Gamma, LogNormal, Uniform, Weibull
+from surpyval import (
+    ExactEventTime,
+    Exponential,
+    FixedEventProbability,
+    Gamma,
+    LogNormal,
+    Uniform,
+    Weibull,
+)
 
 from repyability.rbd import _tabulated
 from repyability.rbd._dependent_lifetimes import InTurnSurvival
@@ -580,3 +588,52 @@ def test_a_life_that_is_not_smooth_warns(monkeypatch):
             value(50.0)
     with pytest.warns(RuntimeWarning, match="did not settle"):
         model.mean()
+
+
+def test_a_failure_at_the_last_instant_of_all_is_seen():
+    # Units dead on arrival or for ever, two needed, and a spare that lasts
+    # 50 h: with one dead it fails as the spare does, and with both at once.
+    a, b = 0.1, 0.2
+    units = [FixedEventProbability.from_params(p) for p in (a, b)]
+    group = StandbyModel([*units, ExactEventTime.from_params(50.0)], k=2)
+    t = np.array([0.0, 1.0, 49.0, 50.0, 1000.0])
+    right = np.where(t < 50.0, 1.0 - a * b, (1.0 - a) * (1.0 - b))
+    np.testing.assert_allclose(group.sf(t), right, rtol=1e-12)
+    np.testing.assert_allclose(group.ff(t), 1.0 - right, rtol=1e-12)
+
+
+@pytest.mark.parametrize("spares, k", [(2, 2), (3, 3), (2, 5)])
+def test_the_density_before_a_table_starts_goes_as_the_lives_do(spares, k):
+    # Spares that may not start: soonest it fails as the first unit does and
+    # no spare starts, long before the first time that is worked out.
+    scales, shape, lost = (
+        [71.0187, 60.0, 80.0, 66.0, 75.0, 90.0, 55.0],
+        2.4,
+        0.1,
+    )
+    units = [W([scale, shape]) for scale in scales[: k + spares]]
+    group = StandbyModel(
+        units, k=k, dormancy_factor=1.0, start_probability=1.0 - lost
+    )
+    t = np.array([1e-9, 1e-7, 1e-6])
+    rates = sum(shape / x * (t / x) ** (shape - 1.0) for x in scales[:k])
+    density = tabulated_life(group).density(t)
+    np.testing.assert_allclose(density, lost**spares * rates, rtol=1e-3)
+
+
+def test_a_group_as_a_spare_of_units_that_fail_at_once_or_never():
+    # (Its value was once not a number.)
+    group = StandbyModel(
+        [W([scale, 2.4]) for scale in (71.0, 60.0, 80.0, 66.0, 75.0, 90.0)],
+        k=3,
+        dormancy_factor=1.0,
+        start_probability=0.9,
+    )
+    first, last = (FixedEventProbability.from_params(p) for p in (0.07, 0.2))
+    units = [first, ExactEventTime.from_params(53.0), group, W([57, 20]), last]
+    chances = {"switching_probability": 0.9, "start_probability": 0.9}
+    system = StandbyModel(units, dormancy_factor=1.0, **chances)
+    t, draws = np.array([10.0, 50.0, 60.0, 100.0]), system.random(10**5, 1)
+    seen = np.mean(draws[:, None] > t, axis=0)
+    error = np.sqrt(seen * (1.0 - seen) / len(draws))
+    assert np.all(np.abs(system.sf(t) - seen) < 5.0 * error)

@@ -416,6 +416,22 @@ release between minors that only adds (0.19.1).
   old and new. One model given to several nodes is still one model. Results do
   not change where no model is changed in place. [Concepts](https://derrynknife.github.io/RePyability/concepts/#the-models-a-diagram-is-given)
   says what is followed for each kind of model.
+- **Lifetimes drawn of a group with a unit of a fixed probability of
+  failing** (surpyval's `FixedEventProbability`) by a `StandbyModel`,
+  `RepeatedNode`, `RepeatedStandbyNode` or `DegradingNode` itself, by its
+  `random` or its simulated mean, or in a diagram with a mixture. The unit's
+  draws, 1 where it fails and 0 where it does not, were taken as lifetimes of
+  1 and 0. It now fails at the start or never, as it does in `sf` and in a
+  diagram's own draws, which were right. One that fails 1 time in 10, with a
+  spare of 50 h (Weibull, shape 2), was drawn as working past 100 h 2% of the
+  time, and is 90%.
+- **Standby with two or more units operating whose last chance to fail is at
+  a fixed time** (every unit of a fixed life or probability) left that failure
+  out, or put it at the start: two units that fail 1 time in 10 and 1 time in
+  5, with a spare that lasts 50 h, had a reliability of 0.72 from just after
+  0, in place of 0.98 until 50 h.
+- A `StandbyModel` with another one among its units could have a reliability
+  that was not a number.
 
 ## [0.22] - 2026-12-26
 

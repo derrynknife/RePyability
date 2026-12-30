@@ -312,7 +312,8 @@ class _Areas:
         curl = first + last - 2.0 * rise
         area = areas[:, i] + z * (first + z * (bend + z * curl))
         # (No more ends after the table's: that is all of them, or none.)
-        area[0] += slopes[0, -1] * (age - within)
+        with np.errstate(invalid="ignore"):  # (none, for ever)
+            area[0] += slopes[0, -1] * (age - within)
         return np.concatenate((self._chances(age), area))
 
 
