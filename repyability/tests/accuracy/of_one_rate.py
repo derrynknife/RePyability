@@ -130,19 +130,31 @@ class OfOneRate:
         that has just failed does, over when that is."""
         x, shape = self.rate * t, np.array([self.shape])
         lasts = over(shape, self.spent)[1][0]
-        nodes = 0.5 * (_NODES + 1.0)
-        own = x * nodes
-        dense = np.array([ending(shape, self.spent + u)[0] for u in own])
-        by = 0.5 * x * (_WEIGHTS @ dense) / lasts
+        nodes, share = 0.5 * (_NODES + 1.0), 0.5 * _WEIGHTS
+
+        def in_time(end: float) -> Tuple[np.ndarray, np.ndarray]:
+            """The rule's points from now until ``end``, and the chance that
+            it fails about each: evenly in the log of its age, as how likely
+            it is to fail goes as a power of that."""
+            most = np.log1p(end / self.spent)
+            own = self.spent * np.expm1(most * nodes)
+            ages = self.spent + own
+            dense = np.array([ending(shape, age)[0] for age in ages])
+            return own, share * most * ages * dense / lasts
+
+        by = in_time(x)[1].sum()
         # What it does soon after goes as powers of the time since: evenly,
-        # in a power of it as small.
+        # in a power of it as small, where it fails in the later half.
         power = 4.0 / min(1.0, self.shape, self.mends or 1.0)
-        since = x * nodes**power
-        weights = 0.5 * _WEIGHTS * power * x * nodes ** (power - 1.0)
-        fails = [ending(shape, self.spent + x - s)[0] / lasts for s in since]
+        since = 0.5 * x * nodes**power
+        dense = [ending(shape, self.spent + x - s)[0] for s in since]
+        later = share * power * 0.5 * x * nodes ** (power - 1.0)
+        later = later * dense / lasts
+        own, sooner = in_time(0.5 * x)
         failed = replace(self, start="failed")
+        since = np.append(since, x - own)
         after = np.array([failed.values(s / self.rate) for s in since])
-        then = (weights * fails) @ after
+        then = np.append(later, sooner) @ after
         rate = self.rate * ending(shape, self.spent + x)[0] / lasts
         # (Mended at once, the dead ones that follow it fail as it does, and
         # it is no sooner down than it is up.)
