@@ -172,6 +172,11 @@ def test_a_group_that_all_but_always_fails():
     each, x = KOutOfNSurvival(units, 2), np.array([1.0, 1e3, 5e3, 1e4, 5e4])
     np.testing.assert_allclose(hot.sf(x), each.sf(x), rtol=5e-4)
     assert hot.mean() == math.inf
+    # The rule of a step makes a thousand times of rounding or more: with
+    # shares as large as if it did not, the first stretch added up to 1e-4 on
+    # one kind of processor and to 1e-2 on another, and never settled there.
+    early = [band.whole for band in hot._curve.bands if band.end < 3e3]
+    assert len(early) >= 3 and max(early) < 1e-7
 
 
 def test_units_of_which_most_never_fail():

@@ -409,13 +409,16 @@ class _Rule(NamedTuple):
     ``out`` to the points and ``into`` them.
 
     Of two directions that are one another's conjugates one is kept, twice in
-    ``out``: what is real is the real part of what comes out."""
+    ``out``: what is real is the real part of what comes out. The directions
+    are all but alike, so ``into`` and ``out`` again rounding is a ``gain`` of
+    times as large: a thousand of 7 points, and ten thousand of 9."""
 
     points: np.ndarray
     whole: np.ndarray
     speeds: np.ndarray
     out: np.ndarray
     into: np.ndarray
+    gain: float
 
 
 @functools.lru_cache(maxsize=None)
@@ -433,7 +436,9 @@ def _rule(count: int) -> _Rule:
     speeds, out = np.linalg.eig(whole)
     into, some = np.linalg.inv(out), speeds.imag >= 0.0
     out = np.where(speeds.imag > 0.0, 2.0, 1.0) * out
-    return _Rule(points, whole, speeds[some], out[:, some], into[some])
+    out, into = out[:, some], into[some]
+    gain = float((np.abs(out) @ np.abs(into)).sum(axis=1).max())
+    return _Rule(points, whole, speeds[some], out, into, gain)
 
 
 #: The units that run, by their lives' places in ``Spares.lives``, in order.
@@ -695,10 +700,7 @@ class _Band:
         self.since, self.end = since, end
         self.floor = floor = float(needs(np.array([since, end])).min())
         share = len(given.running) / (len(given.running) + len(given.spares))
-        # (Late, the large ones are of what has died down by then.)
         told = max(floor, _SMALL) / float(np.finfo(float).eps)
-        much = _MUCH if late else min(_MUCH, told)
-        much **= 1.0 / len(given.running)
         fits = [
             _Fit(life, since, end, share, needs, late) for life in given.lives
         ]
@@ -716,6 +718,10 @@ class _Band:
         self.apart, self.log = math.inf, []
         before: Optional[_Read] = None
         for level in _LEVELS:
+            # (Late, the large ones are of what has died down by then.)
+            much = told / _rule(level.points).gain
+            much = _MUCH if late else min(_MUCH, much)
+            much **= 1.0 / len(given.running)
             sums = [fit.sum(level.off, much) for fit in fits]
             march = _March(given, sums, level.points)
             grows = max(float(np.max(-x.rates.real)) for x in sums)
