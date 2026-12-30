@@ -179,6 +179,14 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- **The accuracy standard is now version 2: a warning is held to what it
+  says.** Until now a result that came with a warning was held to nothing. Where
+  every warning says how far off the result may be ("the last two solutions
+  agree to 5e-05"), the result is now never more than ten times as far off as
+  that, or it is a fault. The warning about the standby pairs below named less
+  than a thousandth of the real error. The check has two new problems, of standby pairs
+  whose repairs are log-normal, Weibull, gamma or a mixture, against closed
+  forms: it had such pairs with repairs in exponential stages alone.
 - **The cost and the best overhaul of a unit under imperfect repair are worked
   out, not simulated.** `Repairable`'s `cost`, `cost_rate`,
   `find_optimal_overhaul_interval` and `optimal_overhaul_policy`, of a surpyval

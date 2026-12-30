@@ -3,6 +3,8 @@ fixed problems, one seed of each drawn one, and that no result is left out
 of the check without saying so. (A release is checked with twenty seeds of
 each, which writes the page's table: see CONTRIBUTING.)"""
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -88,8 +90,6 @@ def test_a_right_answer_that_was_wrong(name, seed):
 def test_a_miss_is_seen():
     # 0.2% off is a miss, and one that was warned of or refused is not.
     def warned():
-        import warnings
-
         warnings.warn("Only about right.")
         return 1.002
 
@@ -106,6 +106,48 @@ def test_a_miss_is_seen():
     # The page's worst error is of what was given with nothing said.
     said = [("", None, checks[k]) for k in (0, 3, 4)]
     assert table(said).endswith("| `it` | 3 | 1 | 1 | 0.05% |")
+
+
+def test_a_warning_is_held_to_the_figure_it_names():
+    def said(off, *texts, **how):
+        def given():
+            for text in texts:
+                warnings.warn(text)
+            return 1 + off
+
+        return standard.Answer("it", given, 1.0, **how).check()
+
+    # As the package's warnings say how far off a result may be.
+    for text, share in (
+        ("the last two solutions agree to 5.1e-05 (relative).", 5.1e-5),
+        ("may be out by up to 2.0e-03 (relative) just after", 2e-3),
+        ("it changed by 0.04 (relative) from the grid of half", 0.04),
+        ("are 3.1e-04 of the value apart. Estimate it", 3.1e-4),
+        ("The value for ever may be out by 0.004 of itself (npv", 0.004),
+        ("may be off by about 2.5% (two standard errors: 1.2", 0.025),
+        ("may be off by 0.3% of itself or more (3 of the times", 0.003),
+        ("is sure to 0.1% of itself: one may be 3.5% off.", 0.035),
+        ("a percentile may be up to 2.00% off (moved says", 0.02),
+        ("The cost has not settled: it moved by 1.5% as its", 0.015),
+    ):
+        assert standard.named(text) == pytest.approx(share), text
+    for text in (
+        "did not reach its target accuracy (1e-08, relative) within 90",
+        "about 3.5% off a rate-based split at Q = 0.1",
+        "with the 5th and 95th percentiles; 7% a year; Q = 0.3.",
+    ):
+        assert standard.named(text) is None, text
+    # Up to ten times the figure, and always up to the standard's 0.1%.
+    named = "The last two solutions agree to 1e-03 (relative)."
+    close = "The last two solutions agree to 1e-06 (relative)."
+    assert not said(0.009, named).missed and said(0.011, named).missed
+    assert not said(0.0009, close).missed and said(0.0011, close).missed
+    assert not said(0.009, close, named).missed
+    assert "warned The last two" in str(said(0.011, named))
+    # One that names none says that it may be off by anything, and so does
+    # any of a simulated result.
+    assert not said(0.5, close, "Only about right.").missed
+    assert not said(0.5, close, standard_error=0.01).missed
 
 
 def test_what_a_result_is_measured_by():

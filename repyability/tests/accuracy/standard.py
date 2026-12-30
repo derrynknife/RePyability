@@ -1,10 +1,11 @@
-"""The accuracy standard, version 1 (``docs/accuracy.md`` says it in full).
+"""The accuracy standard, version 2 (``docs/accuracy.md`` says it in full).
 
 The promise: a result RePyability works out (its route is exact or
 numerical), for a problem in the range below, is within 0.1% of the right
-answer, or RePyability warns or refuses. A simulated result comes with its
-standard error, and the right answer lies where that error says, if its
-simulations have seen what they count often enough.
+answer, or RePyability warns or refuses. Where every warning says how far off
+the result may be, it is no more than ten times that. A simulated result comes
+with its standard error, and the right answer lies where that error says, if
+its simulations have seen what they count often enough.
 
 The numbers here are the standard. They change only by the maintainer's
 decision, between releases, with a new version and its date: never to let
@@ -19,6 +20,7 @@ repyability.tests.accuracy`` runs them all.
 
 import inspect
 import math
+import re
 import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional
@@ -27,10 +29,14 @@ import numpy as np
 from scipy.integrate import IntegrationWarning
 from scipy.optimize import OptimizeWarning
 
-VERSION = 1
+VERSION = 2
 
 #: A result that is worked out is within this share of the right answer.
 TOLERANCE = 1e-3
+
+#: A result with a warning is off by at most this many times what the warning
+#: says that it may be.
+MISLED = 10.0
 
 #: A right answer smaller than this (a probability of 1e-12) is held to
 #: this size's share instead of its own: a time or an amount of money smaller
@@ -63,6 +69,29 @@ RANGE = {
     "discount rate, a year": (0.0, 0.2),
     "planned cost, as a share of a failure's": (1e-4, 0.99),
 }
+
+
+#: How a warning says how far off a result may be: "agree to 5.1e-05
+#: (relative)", "may be off by about 2%", "0.004 of itself".
+_NUMBER = r"(\d[\d.]*(?:e[-+]?\d+)?)"
+_FIGURES = re.compile(
+    rf"{_NUMBER}(%?) (?:\(relative\)|of itself|of the value apart)"
+    rf"|(?:moved by|off by about|may be|may be up to) {_NUMBER}%"
+)
+
+
+def named(warning: str) -> Optional[float]:
+    """How far off the ``warning`` says that a result may be, as a share of
+    itself (the largest it names), or None where it names no figure."""
+    shares = [
+        (
+            float(share) / (100 if of_100 else 1)
+            if share
+            else float(percent) / 100
+        )
+        for share, of_100, percent in _FIGURES.findall(warning)
+    ]
+    return max(shares, default=None)
 
 
 def often(count) -> bool:
@@ -182,12 +211,22 @@ class Check:
 
     @property
     def allowed(self) -> float:
-        return STANDARD_ERRORS if self.simulated else TOLERANCE
+        """How far off it may be. With a warning, that is as far as it is,
+        but for a result worked out whose every warning says how far off it
+        may be: then ``MISLED`` times the most they say."""
+        if not self.warned:
+            return STANDARD_ERRORS if self.simulated else TOLERANCE
+        said = [named(each) for each in self.warned]
+        figures = [each for each in said if each is not None]
+        if self.simulated or len(figures) < len(said):
+            return math.inf
+        return max(TOLERANCE, MISLED * max(figures))
 
     @property
     def missed(self) -> bool:
-        """Whether it breaks the promise: too far off, and nothing said."""
-        return self.off > self.allowed and not self.warned
+        """Whether it breaks the promise: too far off, and nothing said, or
+        far less than that."""
+        return self.off > self.allowed
 
     def __str__(self) -> str:
         unit = " standard errors" if self.simulated else " of itself"
@@ -195,6 +234,7 @@ class Check:
             f"{self.answer.result} is {self.off:.3g}{unit} off, where "
             f"{self.allowed:g} is allowed\n  given {self.given}\n"
             f"  right {self.answer.right}"
+            + "".join(f"\n  warned {each}" for each in self.warned)
         )
 
 

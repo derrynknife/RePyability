@@ -17,7 +17,9 @@ works out (its [route](guide/saving.md#what-is-exact-and-what-is-simulated) is
 *exact* or *numerical*) is **within 0.1% of the right answer**. Where it
 cannot be, RePyability tells you: it refuses, and says what to use instead, or
 it gives the number with a warning. A number that comes with a warning is
-outside the promise, so read the warning before you use it.
+outside the promise, so read the warning before you use it. Where the warning
+says how far off the number may be, that is held to as well: the number is
+never more than ten times as far off as it says.
 
 The right answer is the one for the model you gave: those lives, repairs and
 costs, laid out like that. The standard says nothing about how well they
@@ -202,7 +204,8 @@ It is a fault, and will be fixed, when all three of these are true:
 
 1. the problem is in the range,
 2. the result is further from the right answer than the standard allows, and
-3. RePyability said nothing.
+3. RePyability said nothing, or its warning named less than a tenth of the
+   real error.
 
 [Report it](https://github.com/derrynknife/RePyability/issues) with the model,
 the call you made, what RePyability gave, and the answer you believe is right
@@ -227,8 +230,9 @@ availability and the failures so far, is right there. The moments are:
 
 ## How the standard changes
 
-This is version 1, of December 2026. The numbers on this page change only
-between releases, by the maintainer's decision, and the
+This is version 2, of 30 December 2026. (Version 1, of earlier that month, held
+a result with a warning to nothing, whatever the warning said.) The numbers on
+this page change only between releases, by the maintainer's decision, and the
 [changelog](https://github.com/derrynknife/RePyability/blob/main/CHANGELOG.md)
 says so. A result that misses the standard is fixed, or refused, or warned
 about: the standard is never loosened to let it pass. Problems are added, and
