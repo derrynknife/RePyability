@@ -239,6 +239,21 @@ release between minors that only adds (0.19.1).
   the time: seconds, where a year of them took up to half a minute. The units
   first put in after the upgrade were followed in more groups than they need.
 
+### Removed
+
+Both warned in 0.22, and raise a `ValueError` that says what to give:
+
+- **Stops on dates for a life that names no unit.** Given `now=`,
+  `optimal_opportunity_policy`, `opportunity_policy_cost` and
+  `optimal_next_replacement` no longer take the times of a life with no unit
+  as hours. Give `unit=` (the unit the life was fitted in, such as `"days"`),
+  or a model that carries it (surpyval's `unit=`). A life in a unit that is no
+  time, such as km, needs a `plan=` to turn it into dates.
+- **A forecast given a policy timed from another day.** `failures_by_period`
+  refuses a site's policy (`calendar=`) that was worked out from another day
+  than the forecast's start, or on another plan. Work the policy out with
+  `now=` the forecast's start, and `plan=` its plan.
+
 ### Fixed
 
 - **`is_analytically_solvable()` for a diagram too meshed to work out.** It
