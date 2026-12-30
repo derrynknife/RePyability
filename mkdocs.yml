@@ -128,6 +128,7 @@ nav:
       - Simulation precision and speed: guide/simulation.md
       - Saving, reproducibility and performance: guide/saving.md
   - Concepts: concepts.md
+  - How each node is worked out: nodes.md
   - Accuracy: accuracy.md
   - API reference:
       - Overview: api/index.md

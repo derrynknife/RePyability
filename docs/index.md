@@ -145,4 +145,6 @@ result.criticalities.iou.up  # intersection-over-union importance (system up)
 - **[Concepts](concepts.md)**: the theory: path and cut sets, the exact engine,
   choosing an importance measure, conditioning, standby and load sharing,
   common cause, availability, cost, allocation and maintenance models.
+- **[How each node is worked out](nodes.md)**: one table of every kind of node,
+  and whether its values are exact, numerical or simulated.
 - **[API reference](api/index.md)**: every public class and method.

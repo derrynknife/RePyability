@@ -482,6 +482,9 @@ How each family of analyses is worked out on a diagram with each kind of node or
 
 ## When is a simulation needed?
 
+[How each node is worked out](docs/nodes.md) has one short table of every kind
+of node: exact, numerical or simulated. This section has the detail.
+
 RePyability computes exactly by default: by closed forms, or by
 deterministic numerical methods (quadrature, renewal equations, chains) that
 give the same answer every run, to a small stated error. It simulates only

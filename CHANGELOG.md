@@ -44,6 +44,10 @@ day. It deprecates nothing. surpyval 0.36 is the minimum (it was 0.35).
 
 ### Added
 
+- **One table of every kind of node, and how it is worked out**: exact,
+  numerical or simulated, for diagrams that are repaired and that are not
+  (`docs/nodes.md`, and "How each node is worked out" on the documentation
+  site). It is made from what `analysis_routes()` says, and a test keeps it so.
 - **Maintenance by age that restores a unit only partly, worked out.** A
   `"preventive"` spec with a `"restoration"` or a `"restore_to"`, under the
   `"age"` policy, with a `"replace_every"` or without, where a failure is

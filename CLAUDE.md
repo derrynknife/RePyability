@@ -1133,6 +1133,13 @@ and tested against).
   every public method is in a row (or in `NOT_ANALYSES`): a new method
   goes into a row of `CAPABILITIES`, and a new catalogue kind worth a
   row of its own into `NODES`.
+- **The tables of `docs/nodes.md`** (every kind of node: exact, numerical or
+  simulated) are generated too, by `python -m repyability.tests.node_table`,
+  from `analysis_routes()` on the catalogue's diagrams; only the words of the
+  "How" column are written by hand, there. A row speaks for the diagrams it
+  names, which must agree. `test_node_table.py` checks that they are current,
+  that every node class is named and that every kind of the README's matrices
+  has a row.
 - **`MODEL_ATLAS.md` maps the landscape** (axes, every public class
   placed on them, gaps, out of scope; a reference, not a plan). Its
   counts of exact, numerical, simulated and refused cells are made by
