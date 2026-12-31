@@ -2,6 +2,8 @@ import RepyabilityProofs.Examples
 import RepyabilityProofs.LifeChance
 import RepyabilityProofs.CutSetsProof
 import RepyabilityProofs.WrittenProof
+import RepyabilityProofs.CausesCalculator
+import RepyabilityProofs.ListSets
 import RepyabilityProofs.PartialMaintenance
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.RoundedEndsProof
@@ -308,3 +310,15 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.fold_written_out_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.fold_written_out_eq
+
+/-- info: 'Repyability.calculateWith_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.calculateWith_eq
+
+/-- info: 'Repyability.listSets_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.listSets_eq
+
+/-- info: 'Repyability.listSets_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.listSets_nodup

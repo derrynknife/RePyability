@@ -21,6 +21,8 @@ import RepyabilityProofs.CommonCause
 import RepyabilityProofs.CommonCauseProof
 import RepyabilityProofs.UnionsProof
 import RepyabilityProofs.WrittenProof
+import RepyabilityProofs.CausesCalculator
+import RepyabilityProofs.ListSets
 import RepyabilityProofs.WarmSpares
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.LifeChance

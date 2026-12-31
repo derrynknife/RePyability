@@ -57,8 +57,8 @@ theorem setTo_sum {S : Finset P} (hpq : ∀ i ∈ U, p i + q i = 1) :
   by_cases h : i ∈ S <;> simp [setTo, h, hpq i hi]
 
 /-- Parts that surely fail are parts that have been failed. -/
-theorem total_struck (S : Finset P) (hpq : ∀ i ∈ U, p i + q i = 1) :
-    ∀ E : (P → Prop) → Prop, total U (setTo S 0 p) (setTo S 1 q) E =
+theorem total_struck (S : Finset P) {one : K} (hpq : ∀ i ∈ U, p i + q i = one) :
+    ∀ E : (P → Prop) → Prop, total U (setTo S 0 p) (setTo S one q) E =
       total U p q fun works => E (struck S works) := by
   classical
   induction U using Finset.induction_on with
@@ -78,8 +78,8 @@ theorem total_struck (S : Finset P) (hpq : ∀ i ∈ U, p i + q i = 1) :
         by_cases hi : i = a
         · subst hi; simp [struck, given, h]
         · simp [struck, given, hi]
-      simp only [e, setTo, h, ite_true, zero_mul, one_mul, zero_add]
-      rw [← add_mul, hpa, one_mul]
+      simp only [e, setTo, h, ite_true, zero_mul, zero_add]
+      rw [← add_mul, hpa]
     · have e : ∀ on works, struck S (given a on works) = given a on (struck S works) := by
         intro on works
         funext i
