@@ -125,9 +125,9 @@ theorem Term.tidy_sound {t : Term P} (h : t.Sound) : t.tidy.Sound := by
   | group kind members ih =>
     rw [Term.sound_group] at h
     rw [Term.tidy, Term.sound_group, List.forall_mem_map, List.length_map]
-    refine ⟨fun k hk => ?_, fun t ht => ih t ht (h.2 t ht)⟩
+    refine ⟨⟨by simpa using h.1.1, fun k hk => ?_⟩, fun t ht => ih t ht (h.2 t ht)⟩
     split_ifs at hk
-    exact h.1 k hk
+    exact h.1.2 k hk
 
 variable {D : Diagram V (Term P)}
 
@@ -204,12 +204,13 @@ def Decomposition.Works (works : P → Prop) : Decomposition P → Prop
   | paths family => ∃ S ∈ family, ∀ t ∈ S, t.Works works
   | graph plan => plan.Decides fun t => t.Works works
 
-/-- Its parts are among `U`, and none is met twice. -/
+/-- Its parts are among `U`, and none is met twice. The terms of a core share no part. -/
 def Decomposition.Ready (U : Finset P) : Decomposition P → Prop
   | always => True
   | one t => t.Sound ∧ t.parts.Nodup ∧ ∀ i ∈ t.parts, i ∈ U
   | paths family => Distinct (family.biUnion id) ∧ ∀ t ∈ family.biUnion id, ∀ i ∈ t.parts, i ∈ U
-  | graph plan => ∃ used ⊆ U, OnceOnly plan.steps plan.root used
+  | graph plan => Distinct (plan.steps.map (·.1)).toFinset ∧
+      ∃ used ⊆ U, OnceOnly plan.steps plan.root used
 
 theorem Decomposition.values_eq {U : Finset P} {p q : P → K} (hpq : ∀ i ∈ U, p i + q i = 1)
     {pivot : Finset (Finset (Term P)) → Term P} (hp : Pivots pivot) {d : Decomposition P}
@@ -228,7 +229,7 @@ theorem Decomposition.values_eq {U : Finset P} {p q : P → K} (hpq : ∀ i ∈ 
     rw [values, Plan.values_eq hpq h2 hU]
     simp only [h1, Works]
   | graph plan =>
-    obtain ⟨used, hU, h⟩ := h
+    obtain ⟨-, used, hU, h⟩ := h
     exact Plan.values_eq hpq h hU
 
 omit [DecidableEq P] in
@@ -332,7 +333,10 @@ theorem decomposes_right {D : Diagram V P} (hD : D.Valid) {d : Decomposition P}
   | graph D' order hr ho =>
     obtain ⟨h1, h2, h3, h4⟩ := tidy D' hr
     obtain ⟨h5, used, h6, h7⟩ := planOfGraph_decides h3 h2 ho
-    refine ⟨fun works => (h5 works).trans (h1 works), used, h7.trans fun i hi => ?_, h6⟩
+    refine ⟨fun works => (h5 works).trans (h1 works), h3.distinct.mono fun t ht => ?_, used,
+      h7.trans fun i hi => ?_, h6⟩
+    · obtain ⟨step, hs, rfl⟩ := List.mem_map.1 (List.mem_toFinset.1 ht)
+      exact planOfGraph_terms ho step hs
     obtain ⟨v, hv, hi⟩ := Finset.mem_biUnion.1 hi
     exact h4 v hv i (by simpa using hi)
 

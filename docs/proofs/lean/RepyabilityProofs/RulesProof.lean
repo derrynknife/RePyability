@@ -575,6 +575,16 @@ theorem opened_sound {kind : Kind} {ts : List (Term P)} (h : ∀ t ∈ ts, t.Sou
       · simpa [opened, e] using (Term.sound_group.1 h.1).2
       · simpa [opened, e] using h.1
 
+theorem opened_ne_nil {kind : Kind} {ts : List (Term P)} (h : ∀ t ∈ ts, t.Sound) (hn : ts ≠ []) :
+    opened kind ts ≠ [] := by
+  obtain ⟨t, ts, rfl⟩ := List.exists_cons_of_ne_nil hn
+  rw [opened_cons]
+  refine List.append_ne_nil_of_left_ne_nil ?_ _
+  rcases t with i | ⟨kind', members⟩
+  · simp [opened]
+  · have := (Term.sound_group.1 (h (.group kind' members) (by simp))).1.1
+    by_cases e : kind' = kind <;> simp [opened, e, this]
+
 end Terms
 
 namespace Diagram
@@ -835,11 +845,13 @@ theorem rule_changes_nothing {D' : Diagram V (Term P)} (hD : D.Valid) (hS : D.Se
       fun x hx y hy => hS.apart x (Finset.mem_of_mem_erase hx) y (Finset.mem_of_mem_erase hy)⟩
   | series a rest m hm _ hn hg hc =>
     obtain ⟨h1, h2⟩ := series_rule hD hm hg hc
-    exact ⟨h1, h2, hS.put hn hg (Term.sound_group.2 ⟨by simp, opened_sound (sound _ hg)⟩)
+    exact ⟨h1, h2, hS.put hn hg (Term.sound_group.2
+      ⟨⟨opened_ne_nil (sound _ hg) (by simp), by simp⟩, opened_sound (sound _ hg)⟩)
       (by rw [Term.parts, opened_parts])⟩
   | parallel a rest m hm _ hn hg hs hk =>
     obtain ⟨h1, h2⟩ := parallel_rule hD hm hg hs hk
-    exact ⟨h1, h2, hS.put hn hg (Term.sound_group.2 ⟨by simp, opened_sound (sound _ hg)⟩)
+    exact ⟨h1, h2, hS.put hn hg (Term.sound_group.2
+      ⟨⟨opened_ne_nil (sound _ hg) (by simp), by simp⟩, opened_sound (sound _ hg)⟩)
       (by rw [Term.parts, opened_parts])⟩
   | koon a rest m w hm hw _ hn hg hp hs =>
     have e : ((D.replace (a :: rest) m a
@@ -856,7 +868,8 @@ theorem rule_changes_nothing {D' : Diagram V (Term P)} (hD : D.Valid) (hS : D.Se
       · simp [h]
     rw [e]
     obtain ⟨h1, h2⟩ := koon_rule hD hm hw hn hg hp hs
-    refine ⟨h1, h2, hS.put hn hg (Term.sound_group.2 ⟨?_, sound _ hg⟩) (by rw [Term.parts])⟩
+    refine ⟨h1, h2, hS.put hn hg (Term.sound_group.2 ⟨⟨by simp, ?_⟩, sound _ hg⟩)
+      (by rw [Term.parts])⟩
     rintro k h
     obtain rfl := Kind.koon.inj h
     refine ⟨hD.one_le_k w hw, (hD.k_le w hw).trans ?_⟩

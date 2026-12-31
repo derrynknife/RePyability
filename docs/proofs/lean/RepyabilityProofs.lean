@@ -12,8 +12,11 @@ import RepyabilityProofs.FromGraph
 import RepyabilityProofs.Method
 import RepyabilityProofs.MethodProof
 import RepyabilityProofs.FoldProof
+import RepyabilityProofs.Coherent
+import RepyabilityProofs.LifeOverTime
 import RepyabilityProofs.WarmSpares
 import RepyabilityProofs.WarmSparesProof
+import RepyabilityProofs.LifeChance
 import RepyabilityProofs.RoundedEnds
 import RepyabilityProofs.RoundedEndsProof
 import RepyabilityProofs.ImperfectRepair

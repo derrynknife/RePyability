@@ -257,6 +257,24 @@ theorem planOfSets_right {pivot : Finset (Finset (Term P)) → Term P} (hp : Piv
         used ⊆ (family.biUnion id).biUnion fun t => t.parts.toFinset :=
   planOf_right (lookAtSets_faithful hp ht) false (Finset.Subset.refl _) le_rfl
 
+/-- The terms of the steps are those of the sets. -/
+theorem planOfSets_terms {pivot : Finset (Finset X) → X} (hp : Pivots pivot)
+    {family : Finset (Finset X)} :
+    ∀ step ∈ (planOfSets pivot family).steps, step.1 ∈ family.biUnion id := by
+  refine planOf_terms (Inv := fun f : Finset (Finset X) => f.biUnion id ⊆ family.biUnion id)
+    (fun f x a b h hl => ?_) false _ (Finset.Subset.refl _)
+  rw [lookAtSets] at hl
+  split_ifs at hl with h1 h2
+  obtain ⟨rfl, rfl, rfl⟩ := Look.branch.inj hl
+  refine ⟨h (hp f (Finset.ne_empty_iff_nonempty.1 h1) h2), fun t ht => h ?_, fun t ht => h ?_⟩
+  · simp only [Finset.mem_biUnion, Finset.mem_image, id, exists_exists_and_eq_and,
+      Finset.mem_erase] at ht ⊢
+    obtain ⟨S, hS, -, h2⟩ := ht
+    exact ⟨S, hS, h2⟩
+  · simp only [Finset.mem_biUnion, Finset.mem_filter, id] at ht ⊢
+    obtain ⟨S, ⟨hS, -⟩, h2⟩ := ht
+    exact ⟨S, hS, h2⟩
+
 omit [DecidableEq V] [DecidableEq P] in
 theorem Diagram.Separate.distinct {D : Diagram V (Term P)} (hs : D.Separate) :
     Distinct (D.vertices.image D.part) := by

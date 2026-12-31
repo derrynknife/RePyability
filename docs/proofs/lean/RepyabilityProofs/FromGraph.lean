@@ -390,6 +390,21 @@ theorem look_faithful (hs : D.Separate) (hD : D.Valid) :
     exact ⟨sub _, sub _, fun i hi =>
       ⟨mem_openParts.2 ⟨D.part v, ⟨by simp [ht], hh⟩, hi⟩, apart _ i hi, apart _ i hi⟩⟩
 
+omit [DecidableEq P] in
+/-- The terms of the steps are those of the diagram's vertices. -/
+theorem planOfGraph_terms {D : Diagram V (Term P)} {order : List V} (ho : D.Topological order) :
+    ∀ step ∈ (planOfGraph D order).steps, step.1 ∈ D.vertices.image D.part := by
+  have hin : ∀ v ∈ order, v ∈ D.vertices := fun v hv => by rw [← ho.all]; simpa using hv
+  refine planOf_terms (Inv := fun state : Search V (Term P) => ∀ v ∈ state.todo, v ∈ D.vertices)
+    (fun state x a b h hl => ?_) true order.length
+    (fun v hv => hin v ((Search.settled_right (D := D) (Search.start D order)).2.2.1.subset hv))
+  rw [Search.look] at hl
+  split_ifs at hl
+  rcases ht : state.todo with _ | ⟨v, later⟩ <;> rw [ht] at hl <;> cases hl
+  rw [ht, List.forall_mem_cons] at h
+  exact ⟨Finset.mem_image_of_mem _ h.1, fun u hu => h.2 u ((Search.settled_right _).2.2.1.subset hu),
+    fun u hu => h.2 u ((Search.settled_right _).2.2.1.subset hu)⟩
+
 end Look
 
 /-- **The steps from the graph decide the diagram**, for any topological order, and no route

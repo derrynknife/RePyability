@@ -76,10 +76,12 @@ def Term.values (p q : P → K) : Term P → K × K
   | part i => (p i, q i)
   | group kind members => kind.values (members.map (values p q))
 
-/-- Every `k` in the term is from 1 to the number of members. -/
+/-- Every group in the term has a member, and every `k` is from 1 to the number of members. -/
 def Term.Sound {P : Type*} : Term P → Prop
   | part _ => True
-  | group kind members => (∀ k, kind = .koon k → 1 ≤ k ∧ k ≤ members.length) ∧ ∀ a ∈ members.map Sound, a
+  | group kind members =>
+    (members ≠ [] ∧ ∀ k, kind = .koon k → 1 ≤ k ∧ k ≤ members.length) ∧
+      ∀ a ∈ members.map Sound, a
 
 end Values
 
@@ -142,7 +144,8 @@ theorem Term.mem_parts_group {kind : Kind} {members : List (Term P)} {i : P} :
 
 theorem Term.sound_group {kind : Kind} {members : List (Term P)} :
     (Term.group kind members).Sound ↔
-      (∀ k, kind = .koon k → 1 ≤ k ∧ k ≤ members.length) ∧ ∀ t ∈ members, t.Sound := by
+      (members ≠ [] ∧ ∀ k, kind = .koon k → 1 ≤ k ∧ k ≤ members.length) ∧
+        ∀ t ∈ members, t.Sound := by
   rw [Term.Sound, List.forall_mem_map]
 
 /-- Whether a term works depends on its parts alone. -/
@@ -369,6 +372,6 @@ theorem Term.values_eq {P K : Type*} [CommSemiring K] [DecidableEq P] {U : Finse
     rcases kind with _ | _ | k
     · simp only [Kind.need, length_le_howMany, series_values hpq ind]
     · simp only [Kind.need, one_le_howMany, parallel_values hpq ind]
-    · simp only [Kind.need, koon_values hpq ind (ht.1 k rfl).1]
+    · simp only [Kind.need, koon_values hpq ind (ht.1.2 k rfl).1]
 
 end Repyability

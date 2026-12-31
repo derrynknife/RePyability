@@ -1,4 +1,5 @@
 import RepyabilityProofs.Examples
+import RepyabilityProofs.LifeChance
 import RepyabilityProofs.PartialMaintenance
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.RoundedEndsProof
@@ -225,3 +226,35 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Formula.converges' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Formula.converges
+
+/-- info: 'Repyability.life_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.life_eq
+
+/-- info: 'Repyability.values_over_time' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.values_over_time
+
+/-- info: 'Repyability.mean_life' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.mean_life
+
+/-- info: 'Repyability.density_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.density_eq
+
+/-- info: 'Repyability.failure_rate_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.failure_rate_eq
+
+/-- info: 'Repyability.groups_in_a_diagram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.groups_in_a_diagram
+
+/-- info: 'Repyability.diagram_in_a_diagram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.diagram_in_a_diagram
+
+/-- info: 'Repyability.spares_in_a_diagram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.spares_in_a_diagram
