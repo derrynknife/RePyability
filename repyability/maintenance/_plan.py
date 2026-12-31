@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Callable, ClassVar, Dict, Hashable, Optional, Tuple
 
+from repyability.utils.own_models import owns_models
+
 #: A task that takes no time.
 INSTANT = "instant"
 
@@ -54,6 +56,7 @@ def _all_read(what: str, spec: dict, used: set) -> None:
         )
 
 
+@owns_models
 @dataclass(frozen=True)
 class Restoration:
     """How much of its age a preventive task takes away (a task that
@@ -180,6 +183,7 @@ class _Task:
 _COMMON = ("cost", "duration", "basis")
 
 
+@owns_models
 @dataclass(frozen=True)
 class AgePolicy(_Task):
     """Replace (or restore) the unit at age ``interval`` since it was
@@ -231,6 +235,7 @@ class AgePolicy(_Task):
     _PLAIN: ClassVar[Tuple[str, ...]] = ("interval", "opportunity") + _COMMON
 
 
+@owns_models
 @dataclass(frozen=True)
 class BlockPolicy(_Task):
     """Replace (or restore) the unit every ``interval`` whatever its age,
@@ -294,6 +299,7 @@ class BlockPolicy(_Task):
         return replace(task, times=times)
 
 
+@owns_models
 @dataclass(frozen=True)
 class ConditionPolicy(_Task):
     """Inspect the unit every ``interval`` and replace (or restore) it
@@ -356,6 +362,7 @@ class ConditionPolicy(_Task):
     ) + _COMMON
 
 
+@owns_models
 @dataclass(frozen=True)
 class CalendarReplacement(_Task):
     """Replace the unit on a calendar ``policy``'s thresholds: a
@@ -406,6 +413,7 @@ class CalendarReplacement(_Task):
         return replace(task, policy=_take(spec, used, "calendar"))
 
 
+@owns_models
 @dataclass(frozen=True)
 class AtShutdown(_Task):
     """Renew the unit at each of the site's shutdowns named ``shutdown``
@@ -483,6 +491,7 @@ class AtShutdown(_Task):
         return replace(task, policy=_take(spec, used, "policy", "block"))
 
 
+@owns_models
 @dataclass(frozen=True)
 class OnRule(_Task):
     """Renew (or restore) the unit on each date of a recurrence ``rule``
@@ -540,6 +549,7 @@ class OnRule(_Task):
             clock(self.at, "at")  # checked where it is given
 
 
+@owns_models
 @dataclass(frozen=True)
 class Inspection:
     """Test the unit every ``interval`` (or at the site's ``shutdown``),
@@ -614,6 +624,7 @@ class Inspection:
         )
 
 
+@owns_models
 @dataclass(frozen=True)
 class Upgrade:
     """From time ``at`` (from 0) the unit has another ``life``: the unit
@@ -659,6 +670,7 @@ class Upgrade:
         )
 
 
+@owns_models
 @dataclass(frozen=True)
 class ImperfectRepair:
     """A repair that restores the unit only partly: Kijima's ``model``
@@ -701,6 +713,7 @@ class ImperfectRepair:
         return out
 
 
+@owns_models
 @dataclass(frozen=True)
 class Prices:
     """The unit's own prices: each ``repair``, each ``replace`` (a
@@ -825,6 +838,7 @@ def _asks_its_diagram(method: Callable) -> Callable:
     return asked
 
 
+@owns_models
 @dataclass(frozen=True)
 class UnitPlan:
     """One unit's maintenance plan: its ``life`` and ``repair`` (time to

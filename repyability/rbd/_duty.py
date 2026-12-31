@@ -11,13 +11,14 @@ fitted in calendar time.
 """
 
 import math
-from typing import Any, Callable, Union
+from typing import Any, Callable, Optional, Union
 
 import numpy as np
 
 from repyability.utils.checks import number_or_nan
 from repyability.utils.vectors import ROUNDED, WITHIN, running
 
+from ._common import _cdf_values
 from ._covariate_schedule import ClockLife
 from ._model_utils import distribution_name, is_fixed_probability
 
@@ -253,8 +254,49 @@ class PlannedLife(ClockLife):
     def run_on(self, t0: float, life: float) -> float:
         """The time on the diagram's clock from ``t0`` until the plan has
         run ``life`` of operating time on from ``D(t0)``: none for a life of
-        none, though ``D`` stands still then and got there before."""
+        none, though ``D`` stands still then and got there before, or
+        rounding would put it just after."""
+        if life == 0.0:
+            return 0.0
         return max(self.inverse(self.operating(t0) + life) - t0, 0.0)
+
+    # -- What its values over time are worked out from (_clock_renewal) -----
+
+    def failed(self, since: np.ndarray, to: np.ndarray) -> np.ndarray:
+        """``F(D(t) - D(s))`` for a unit new at each time ``s`` of ``since``
+        (a row each) by each time ``t`` of ``to``."""
+        ran = self.operating(to) - self.operating(since)[:, None]
+        return _cdf_values(self.model, np.maximum(ran, 0.0))
+
+    def changes(self, stop: float) -> np.ndarray:
+        """The plan's times in ``(0, stop)``."""
+        return self._times[(self._times > 0.0) & (self._times < stop)]
+
+    def laws(self, at: np.ndarray):
+        """See ``ClockLife.laws``: one, and the plan's share at each time."""
+        which = np.zeros(at.size, dtype=int)
+        return [self.model], which, self.share_after(at)
+
+    def unfollowed(self, stop: Optional[float] = None) -> Optional[str]:
+        """See ``ClockLife.unfollowed``: it is not where units fail in
+        numbers at one age, or start or stop to."""
+        from ._mean_lifetime import model_breaks
+        from ._point_availability import _atoms, knots
+
+        def cdf(x: np.ndarray) -> np.ndarray:
+            return _cdf_values(self.model, x)
+
+        if is_fixed_probability(self.model):
+            return "its life is a probability, not a time"
+        if float(cdf(np.zeros(1))[0]) > 1e-15:
+            return "its life may end at 0 (dead on arrival)"
+        ages = [at for at, _ in _atoms(cdf, knots(self.model), math.inf)]
+        if ages or np.any(model_breaks(self.model) > 0.0):
+            return (
+                "its life may end at an exact age, or cannot before one or "
+                "after one"
+            )
+        return None
 
     def next_due(self, due: Callable[[float], float], t: float) -> float:
         """When what falls due in operating time, ``due(y)`` the first of it
@@ -278,7 +320,8 @@ class PlannedLife(ClockLife):
     def back_by(self, t: float, x: float) -> float:
         """The time from which the plan has run ``x`` of operating time
         by ``t``: ``D⁻¹(D(t) - x)``, the first such (0 for ``x`` at least
-        ``D(t)``)."""
+        ``D(t)``). Where ``D`` stands still that is as it stops: a time to
+        count operating time from, and no other."""
         return self.inverse(float(self.operating(t)) - x)
 
     def sf(self, x):

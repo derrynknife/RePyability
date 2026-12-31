@@ -665,7 +665,7 @@ def test_it_scales_with_the_unit_of_time(c):
         ),
         (
             {"repair": {"model": "kijima1", "q": 1.0}},
-            "repaired as bad as old in repairs that take time",
+            "repaired but not renewed, in repairs that take time",
         ),
     ],
 )

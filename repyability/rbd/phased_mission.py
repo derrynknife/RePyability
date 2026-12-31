@@ -115,6 +115,7 @@ from repyability.rbd.shannon import (
 from repyability.utils.checks import one_of, real_array, simulation_options
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
+from repyability.utils.own_models import owns_models
 from repyability.utils.vectors import on_dates
 from repyability.utils.wrappers import numpy_seed
 
@@ -328,6 +329,7 @@ def _weaker(one: Dict[Hashable, int], other: Dict[Hashable, int]) -> bool:
     )
 
 
+@owns_models
 @refuse_removed_names
 class PhasedMission:
     """A mission through phases, each with its own duration and diagram over

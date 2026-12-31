@@ -155,6 +155,7 @@ from repyability.utils.checks import (
 )
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import numpy_seed
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -312,6 +313,7 @@ class _TooLarge(NotImplementedError):
         self.limit = limit
 
 
+@owns_models
 @refuse_removed_names
 class Network:
     """A network whose links, and optionally nodes, fail, and the
@@ -3153,7 +3155,7 @@ class Network:
         are left as they are, is warned about."""
         given = uncertainty is not None
         if uncertainty is None:
-            uncertainty = fitted_together(self.models)
+            uncertainty = fitted_together(self.models, kind="element")
             if not uncertainty:
                 raise ValueError(
                     "No link's or node's model is a surpyval fit with a "
@@ -5841,19 +5843,14 @@ class Network:
                 ),
             )
         )
-        exact = r.refusal(
-            functools.partial(_first_failure._require_exact, diagram)
-        )
-        for name in ("first_failure_sf", "mean_time_to_first_failure"):
-            out[name] = (
-                r.refused(exact)
-                if exact
-                else AnalysisRoute(
-                    r.NUMERICAL,
-                    _first_failure.exact_route(diagram),
-                    may_refuse=_first_failure.may_refuse(diagram),
-                )
+        try:
+            exact = _first_failure.exact_route(
+                diagram, _first_failure._bracketed(diagram)
             )
+        except (NotImplementedError, r.Refused) as error:
+            exact = r.refused(str(error))
+        for name in ("first_failure_sf", "mean_time_to_first_failure"):
+            out[name] = exact
 
     def _capacity_routes(self, out: dict, built) -> None:
         """The routes of the capacity's analyses, in ``out``: refused

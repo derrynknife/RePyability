@@ -47,6 +47,7 @@ from typing import (
 )
 
 from repyability.utils import checks
+from repyability.utils.own_models import owns_models
 
 from . import _windows
 from ._does import Finds, Inspects, Replaces
@@ -82,6 +83,7 @@ MOST_SETS = 2**10
 _ROUNDING = 1e-9
 
 
+@owns_models
 @dataclass(frozen=True)
 class TaskChoice:
     """A task to put in one of an asset's packages, and what is known of it:

@@ -87,6 +87,32 @@ def test_exponential_lives_by_hand(repair, dormancy):
     assert found.availability == pytest.approx(1 - unavailability, rel=1e-9)
 
 
+# Repairs of about six minutes, a few of them far longer than the rest.
+SHORT = {
+    "log-normal": LN([math.log(0.1) - 0.5, 1.0]),
+    "log-normal, wide": LN([math.log(0.1) - 0.8, 1.27]),
+    "weibull": W([0.05, 0.5]),
+    "one in twenty is long": surv.MixtureModel.from_params(
+        surv.Gamma, [[1.0, 10.0], [2.0, 0.5]], [0.95, 0.05]
+    ),
+}
+
+
+@pytest.mark.parametrize("dormancy", [0.2, 1.0])
+@pytest.mark.parametrize("repair", SHORT.values(), ids=SHORT)
+def test_short_repairs_of_which_a_few_are_long(repair, dormancy):
+    # The integral over the repair was cut at its 0.9 quantile and then not
+    # again, away from the life's start: up to a quarter was lost.
+    lam = 1e-3
+    unavailability, fails, units = by_hand(lam, repair, dormancy)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = _standby_warm.long_run(E([lam]), repair, dormancy)
+    assert found.unavailability == pytest.approx(unavailability, rel=1e-6)
+    assert found.failure_frequency == pytest.approx(fails, rel=1e-6)
+    assert found.unit_failure_frequency == pytest.approx(units, rel=1e-6)
+
+
 def test_a_small_unavailability_keeps_its_digits():
     # Repairs of half an hour beside lives of 10,000 h: the pair is down
     # about a billionth of the time, and the grid's step is longer than
@@ -220,13 +246,15 @@ def test_a_grid_that_does_not_settle_warns(monkeypatch):
     assert rough.unavailability == pytest.approx(fine.unavailability, rel=1e-4)
 
 
+# (Some dead on arrival: others are followed in stages, see
+# test_standby_stages.py.)
 @pytest.mark.parametrize(
     "words, rbd",
     [
         (
             "2 needed",
             pair(
-                W([1000.0, 2.5]),
+                W([1000.0, 2.5], f0=0.1),
                 E([0.01]),
                 units=3,
                 k=2,
@@ -235,7 +263,12 @@ def test_a_grid_that_does_not_settle_warns(monkeypatch):
         ),
         (
             "3 units",
-            pair(W([1000.0, 2.5]), E([0.01]), units=3, dormancy_factor=0.5),
+            pair(
+                W([1000.0, 2.5], f0=0.1),
+                E([0.01]),
+                units=3,
+                dormancy_factor=0.5,
+            ),
         ),
     ],
 )
@@ -247,9 +280,9 @@ def test_what_is_not_taken_is_refused(words, rbd):
     assert "simulate it with availability()" in route.reason
 
 
-def test_over_time_a_warm_pair_whose_switch_can_fail_is_refused():
+def test_over_time_such_a_pair_with_some_dead_on_arrival_is_refused():
     rbd = pair(
-        W([1000.0, 2.5]),
+        W([1000.0, 2.5], f0=0.1),
         W([300.0, 1.5]),
         dormancy_factor=0.5,
         switching_probability=0.9,

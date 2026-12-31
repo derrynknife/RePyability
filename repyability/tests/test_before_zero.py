@@ -30,6 +30,7 @@ from repyability.rbd._from_zero import from_zero
 from repyability.rbd._measures import density
 from repyability.rbd._model_utils import model_mean
 from repyability.tests import catalogue
+from repyability.utils.own_models import own
 
 ONE = [("s", "a"), ("a", "t")]
 
@@ -161,7 +162,7 @@ def test_a_model_that_starts_at_zero_is_left_as_it_is():
         # None of it is below 0, to the last digit.
         surv.Normal.from_params([1000.0, 1.0]),
     ):
-        assert from_zero(model) is model
+        assert from_zero(model) is own(model)
     early = surv.Weibull.from_params([1000.0, 2.0], gamma=-300.0)
     assert from_zero(early) is from_zero(early)
     assert from_zero(from_zero(early)) is from_zero(early)

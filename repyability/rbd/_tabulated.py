@@ -197,7 +197,7 @@ class Tabulated:
             )
             # The pace is kept to an e-fold of the place, not of the time.
             per = since * (1.0 - bend * since) / t
-            pace = np.log(per * parts[3:] + _NOTHING)
+            pace = np.log(np.maximum(per * parts[3:], 0.0) + _NOTHING)
             logs = np.stack((np.log(by) - np.log(later), *pace))
             # Where nothing is left that can be told a cell is flat.
             over = np.max(later, axis=1, keepdims=True) <= told[1]
@@ -297,9 +297,15 @@ class Tabulated:
         np.minimum.at(soon, stretch.ravel(), first.min(axis=1))
         soon = np.where(np.isfinite(soon), soon, breaks)
         self._soon = soon[stretch.ravel()]
-        at = np.reshape(soon[0], (1, 1))
-        power = self._logs(-1, at, self.cell(at[0]), True)[1][0, 0] - 1.0
-        self._power = power if abs(power) > 1e-4 else 0.0
+        self._power = 0.0
+        begins, bend = self._cells[2:4, 0]
+        if soon[0] > begins:
+            # (Between two places: a cell may be too narrow for its slope.)
+            place = _place(soon[0] - begins, bend) + np.array([0.0, _RISING])
+            at = begins + _since(place, bend)
+            logs = self._logs(-1, at[:, None], self.cell(at))[0]
+            power = max(float(np.diff(logs[:, 0])[0]) / _RISING, 0.0) - 1.0
+            self._power = power if abs(power) > 1e-4 else 0.0
 
     @property
     def jumps(self) -> np.ndarray:
@@ -446,6 +452,8 @@ def _first_cells(breaks, low, high) -> np.ndarray:
     breaks = np.unique(breaks)
     apart = np.diff(breaks) > 8.0 * INSTANT * breaks[1:]
     breaks = breaks[np.concatenate(([True], apart))]
+    # What happens at the last of them has cells after it to be seen in.
+    high = max(high, 2.0 * np.max(breaks, where=breaks <= high, initial=0.0))
     ends = np.append(breaks[1:], np.inf)
     first = np.maximum(breaks * (1.0 + INSTANT), low)
     last = np.minimum(ends * (1.0 - 2.0 * INSTANT), high)

@@ -44,6 +44,7 @@ from repyability.tests.catalogue import (
     fault_tree_kinds,
     mission_kinds,
     nonrepairable_kinds,
+    only_simulated,
     programme_kinds,
     repairable_kinds,
 )
@@ -253,6 +254,16 @@ def replaced(rbd):
     return next(iter(rbd.components))
 
 
+def drawn_components(rbd):
+    """Every component, those of a sub-system each as ``(node,
+    component)``."""
+    for node, component in rbd.components.items():
+        if isinstance(component, RepairableRBD):
+            yield from ((node, c) for c in drawn_components(component))
+        else:
+            yield node
+
+
 def echelon_parts(rbd):
     """Every component a part repaired at its base or at a depot."""
     return {
@@ -263,7 +274,7 @@ def echelon_parts(rbd):
             "depot_repair_time": 40.0,
             "ship_time": 8.0,
         }
-        for i, node in enumerate(rbd.components)
+        for i, node in enumerate(drawn_components(rbd))
     }
 
 
@@ -1165,7 +1176,8 @@ def test_nodes_are_routed_by_how_their_reliability_is_found():
         (StandbyModel([unit] * 3, k=2), routes.NUMERICAL),
         (StandbyModel([unit] * 2, dormancy_factor=0.5), routes.NUMERICAL),
         (StandbyModel([unit] * 3, k=2, dormancy_factor=1.0), routes.EXACT),
-        (StandbyModel([unit] * 3, k=2, dormancy_factor=0.5), routes.REFUSED),
+        (StandbyModel([unit] * 3, k=2, dormancy_factor=0.5), routes.NUMERICAL),
+        (only_simulated(), routes.REFUSED),
         (RepeatedStandbyNode(unit, 3), routes.NUMERICAL),
         (RepeatedNode(unit, 3, "series"), routes.EXACT),
         (DegradingNode([(1.0, unit), (0.5, unit)]), routes.NUMERICAL),
@@ -1264,7 +1276,7 @@ def test_the_engine_is_the_one_auto_would_run(monkeypatch):
     assert priced.analysis_routes()["cost"].engine == "numba"
 
 
-def test_a_load_sharing_group_is_simulated_only_with_different_units():
+def test_a_load_sharing_group_is_simulated_only_where_many_may_be_lost():
     rng = np.random.default_rng(0)
     load = rng.uniform(0.5, 2.0, size=400)
     x = rng.exponential(scale=100.0 / np.exp(0.6 * (load - 1.0)), size=400)
@@ -1275,10 +1287,17 @@ def test_a_load_sharing_group_is_simulated_only_with_different_units():
     )
     closed = LoadSharingModel([exponential] * 2, load=2.0)
     identical = LoadSharingModel([weibull] * 2, load=2.0)
+    unlike = exponential.with_params([0.005, 1.0])
+    chain = LoadSharingModel([exponential] * 4 + [unlike], load=2.0)
     different = LoadSharingModel([weibull, exponential], load=2.0)
+    several = LoadSharingModel([weibull] * 5 + [exponential], load=2.0)
+    many = LoadSharingModel([weibull] * 6 + [exponential], load=2.0)
     assert routes.model_route(closed)[0] == routes.EXACT
     assert routes.model_route(identical)[0] == routes.NUMERICAL
-    assert routes.model_route(different)[0] == routes.REFUSED
+    assert routes.model_route(chain)[0] == routes.EXACT
+    assert routes.model_route(different)[0] == routes.NUMERICAL
+    assert routes.model_route(several)[0] == routes.NUMERICAL
+    assert routes.model_route(many)[0] == routes.REFUSED
 
 
 def test_a_route_reads_as_a_sentence():
@@ -1352,10 +1371,15 @@ def test_the_readme_says_what_is_simulated():
     )
     x = rng.exponential(scale=100.0 / np.exp(0.6 * (load - 1.0)), size=400)
     exponential = surv.ExponentialAFT.fit(x + 1e-3, Z=load.reshape(-1, 1))
-    sharing = LoadSharingModel([weibull, exponential], load=2.0)
+    pair = LoadSharingModel([weibull, exponential], load=2.0)
+    several = LoadSharingModel([weibull] * 5 + [exponential], load=2.0)
+    sharing = LoadSharingModel([weibull] * 6 + [exponential], load=2.0)
+    unlike = [W([80 + 5 * i, 1.5]) for i in range(6)]
     plain, ccf = nonrepairable["plain"], nonrepairable["common cause"]
     crew = repairable["one repair crew, exponential"]
     group = repairable["standby group"]
+    replaced = repairable["imperfect repair, replaced at its failures"]
+    settles = repairable["imperfect repair that settles"]
     minimal = repairable["minimal repair in no time"]
     timed_minimal = repairable["minimal repair, repairs that take time"]
     tested_group = repairable["common cause, tested"]
@@ -1397,14 +1421,13 @@ def test_the_readme_says_what_is_simulated():
             (repairable["capacities"], "mission_capacity", "numerical"),
         ],
         "The reliability and mean time to the first failure of a "
-        "repairable system with maintenance or tests, with common-cause "
-        "or standby groups of units that are not exponential, or with too "
-        "many lives and repairs that are not exponential in one redundant "
-        "part": [
+        "repairable system with maintenance on condition, in groups or at "
+        "shutdowns, or with too many lives and repairs that are not "
+        "exponential in one redundant part": [
             (rbd, analysis, route)
             for rbd in (
-                repairable["maintained"],
-                repairable["inspected"],
+                repairable["replaced on condition"],
+                repairable["grouped block replacements"],
                 crowd,
             )
             for analysis, route in (
@@ -1423,6 +1446,9 @@ def test_the_readme_says_what_is_simulated():
                 "fitted life",
                 "koon",
                 "instrument air",
+                "inspected",
+                "block replacement",
+                "age replacement, priced",
             )
             for analysis in ("first_failure_sf", "mean_time_to_first_failure")
         ],
@@ -1430,7 +1456,8 @@ def test_the_readme_says_what_is_simulated():
             (plain, "compare", "numerical"),
             (repairable["costed_pairs"], "compare", "numerical"),
             (nonrepairable["simulated standby"], "compare", "simulated"),
-            (repairable["imperfect repair"], "compare", "simulated"),
+            (settles, "compare", "simulated"),
+            (repairable["imperfect repair"], "compare", "numerical"),
         ],
         "What is delivered against a demand that varies over time "
         "(`delivery`)": [
@@ -1501,10 +1528,12 @@ def test_the_readme_says_what_is_simulated():
             ),
             (plain, "ff", "exact"),
         ],
-        "Warm standby with two or more units operating, of "
-        "non-exponential units": [
+        "Standby with four or more units operating and more than five spares"
+        " that differ, of non-exponential units, and load sharing of "
+        "different units of which more than five can be lost": [
             (nonrepairable["simulated standby"], "sf", "refused"),
             (nonrepairable["simulated standby"], "random", "simulated"),
+            (nonrepairable["numerical warm standby"], "sf", "numerical"),
             (
                 alone(StandbyModel([unit] * 2, dormancy_factor=0.5)),
                 "sf",
@@ -1515,16 +1544,14 @@ def test_the_readme_says_what_is_simulated():
                 "sf",
                 "exact",
             ),
-        ],
-        "Cold standby with three or more units operating and spares that "
-        "differ, and load sharing of different units": [
             (
-                alone(
-                    StandbyModel([unit] * 3 + [W([80, 1.5]), W([90, 3])], k=3)
-                ),
+                alone(StandbyModel([unit] * 3 + unlike[:5], k=3)),
                 "sf",
-                "refused",
+                "numerical",
             ),
+            (alone(StandbyModel([unit] * 4 + unlike, k=4)), "sf", "refused"),
+            (alone(StandbyModel([unit] * 3 + unlike, k=3)), "sf", "numerical"),
+            (alone(StandbyModel([unit] * 2 + unlike, k=2)), "sf", "numerical"),
             (alone(StandbyModel([unit] * 3, k=2)), "sf", "numerical"),
             (
                 alone(
@@ -1540,8 +1567,19 @@ def test_the_readme_says_what_is_simulated():
                 "sf",
                 "numerical",
             ),
+            (
+                alone(
+                    StandbyModel(
+                        [unit] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
+                    )
+                ),
+                "sf",
+                "numerical",
+            ),
             (alone(sharing), "sf", "refused"),
             (alone(sharing), "random", "simulated"),
+            (alone(pair), "sf", "numerical"),
+            (alone(several), "sf", "numerical"),
         ],
         "Anything such a node is part of": [
             (nonrepairable["nested"], "sf", "refused"),
@@ -1754,8 +1792,20 @@ def test_the_readme_says_what_is_simulated():
             (
                 repairable["warm standby pair, Weibull, failing switch"],
                 "point_availability",
-                "refused",
+                "numerical",
             ),
+        ]
+        + [
+            (
+                repairable["standby group of three, two needed, gamma"],
+                name,
+                "numerical",
+            )
+            for name in (
+                "mean_availability",
+                "point_availability",
+                "first_failure_sf",
+            )
         ],
         "Markov components (states and the rates between them)": [
             (repairable["Markov component"], name, route)
@@ -1856,7 +1906,19 @@ def test_the_readme_says_what_is_simulated():
         "Imperfect repair (Kijima), with or without replacement at the "
         "*N*-th failure": [
             (repairable["imperfect repair"], "mean_availability", "refused"),
-            (repairable["imperfect repair"], "expected_failures", "refused"),
+            (repairable["imperfect repair"], "expected_failures", "numerical"),
+            (
+                repairable["imperfect repair"],
+                "point_availability",
+                "numerical",
+            ),
+            (repairable["imperfect repair"], "expected_cost", "numerical"),
+            (replaced, "mean_availability", "numerical"),
+            (replaced, "expected_cost_rate", "numerical"),
+            (replaced, "expected_failures", "refused"),
+            (settles, "mean_availability", "exact"),
+            (settles, "expected_cost_rate", "exact"),
+            (settles, "expected_failures", "refused"),
             (
                 repairable["imperfect repair, replaced and maintained"],
                 "mean_availability",
@@ -1876,6 +1938,23 @@ def test_the_readme_says_what_is_simulated():
             (repairable[name], analysis, route)
             for name in (
                 "maintenance restores partly, by age",
+                "maintenance restores partly, by age, each third replaces",
+            )
+            for analysis, route in (
+                ("mean_availability", "numerical"),
+                ("point_availability", "numerical"),
+                ("expected_cost", "numerical"),
+                ("birnbaum_importance", "numerical"),
+                ("optimal_replacement_intervals", "numerical"),
+                ("first_failure_sf", "refused"),
+                ("availability", "simulated"),
+                ("simulate_timelines", "simulated"),
+            )
+        ]
+        + [
+            (repairable[name], analysis, route)
+            for name in (
+                "imperfect repair, maintenance restores partly",
                 "maintenance restores partly, every third replaces",
                 "maintenance restores partly, on condition",
             )
@@ -2006,6 +2085,37 @@ def test_the_readme_says_what_is_simulated():
                 ("availability", "simulated"),
             )
         ],
+        "A load that changes with the clock (a covariate schedule or path), "
+        "or a duty plan that changes and repairs that take time": [
+            (repairable[name], analysis, route)
+            for name in (
+                "covariate schedule, accelerated failure time",
+                "covariate path, proportional hazards",
+                "on a duty plan that changes, repaired over a time",
+            )
+            for analysis, route in (
+                ("point_availability", "numerical"),
+                ("mission_availability", "numerical"),
+                ("expected_events", "numerical"),
+                ("failure_frequency", "numerical"),
+                ("availability", "simulated"),
+                ("mean_availability", "refused"),
+            )
+        ]
+        + [
+            (
+                repairable["covariate path, proportional hazards"],
+                "expected_cost",
+                "numerical",
+            )
+        ]
+        + [
+            (repairable[name], "expected_events", "refused")
+            for name in (
+                "covariate schedule, proportional hazards, maintained",
+                "on a duty plan that changes, maintained by running hours",
+            )
+        ],
         'A shelf of spares (a component\'s `"spares"`: a stock reordered '
         "one for one, each order arriving a lead time later)": [
             (repairable[name], analysis, route)
@@ -2035,7 +2145,7 @@ def test_the_readme_says_what_is_simulated():
             (repairable["demand times"], "mission_availability", "numerical"),
             (repairable["demand times"], "mean_availability", "refused"),
             (repairable["demand times"], "availability", "simulated"),
-            (repairable["demand plan"], "point_availability", "refused"),
+            (repairable["demand plan"], "point_availability", "numerical"),
             (repairable["demand plan"], "availability", "simulated"),
             (
                 repairable["life with a demand mode"],

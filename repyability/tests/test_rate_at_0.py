@@ -16,6 +16,7 @@ import pytest
 import surpyval as surv
 
 from repyability import NodeState, RepairableRBD
+from repyability.rbd import _point_availability
 
 E = surv.Exponential.from_params
 G = surv.Gamma.from_params
@@ -171,6 +172,16 @@ def test_the_unit_of_time_does_not_matter(unit):
     rbd = alone(E([0.001 / unit], f0=0.1), E([0.05 / unit]))
     check(rbd, 0.0, (0.0045 - 0.0009) / unit)
     check(alone(W([1000 * unit, 0.7])), 0.0, -np.inf)
+
+
+def test_steps_rounded_alike_are_not_taken_for_even():
+    # 85.4 roundings a step, of which each of the first has 85: as even as can
+    # be, and 0.5% off. (Which of them come out so depends on the processor.)
+    rounding = np.spacing(0.7)
+    rounded = 0.7 + 85 * rounding * np.arange(20)
+    assert np.all(np.diff(rounded) == 85 * rounding)
+    fine = _point_availability._Fine(0.0, 1.0, rounded)
+    assert 0.4 / 85.4 < fine.uneven < 2.0 / 85.4
 
 
 @pytest.mark.parametrize("kept", [None, 300.0], ids=["left", "replaced"])

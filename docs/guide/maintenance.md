@@ -16,7 +16,7 @@ ends of how effective a repair is:
   (minimal repair, "as bad as old"), and the unit is periodically
   **overhauled or replaced** to as good as new. A `Repairable` is a
   standalone tool, not an RBD node; in a `RepairableRBD` a component's
-  `"repair"` simulates the same imperfect repair (see [Repairable
+  `"repair"` is the same imperfect repair (see [Repairable
   systems](repairable.md#imperfect-repair)).
 
 Fitting the lifetime or recurrence models is surpyval's job; these classes
@@ -624,11 +624,7 @@ Most repairs sit between the two extremes: each one turns the unit's
 virtual age back part of the way. Give `Repairable` a surpyval
 `GeneralizedRenewal` model (Kijima I or II, restoration factor `q` between 0
 for perfect repair and 1 for minimal repair) and the same policies apply.
-`E[N(t)]` then has no closed form and is estimated by simulation, so pass a
-`seed` for a reproducible answer and `mc_samples` to trade speed for
-precision (default 1000). The simulated numbers below (marked `~>`) vary a
-little with the seed and with surpyval's simulator; the cost rate is flat
-near its minimum, so the interval found varies more than the cost rate:
+`E[N(t)]` then has no closed form, but it is worked out, to about six digits:
 
 ```python
 from surpyval.recurrent import GeneralizedRenewal
@@ -639,19 +635,26 @@ model = GeneralizedRenewal.from_params(
 compressor = Repairable(model)
 compressor.set_repair_and_overhaul_costs(100, 1000)
 
-compressor.is_simulated   # True
-overhaul = compressor.optimal_overhaul_policy(seed=0, mc_samples=200)
-overhaul.interval         # ~> 7600   between 7,400 and 7,900
-overhaul.cost_rate        # ~> 0.294
+compressor.is_simulated   # False
+overhaul = compressor.optimal_overhaul_policy()
+overhaul.interval         # -> 7813.7
+overhaul.cost_rate        # -> 0.2955
 ```
 
-`max_interval` bounds the search (by default 15 times the mean of the
-baseline lifetime). If surpyval's simulator reports that it stopped
+Give `mc_samples` to simulate that many histories instead (with a `seed` for a
+reproducible answer), as a check or for a time too long to be worked out. The
+cost rate is flat near its minimum, so the interval a simulation finds varies
+from run to run more than its cost rate does. A model of your own, that has
+only an `mcf(t, items, random_state)`, is always simulated (`is_simulated` is
+`True`), with 1000 histories by default.
+
+`max_interval` bounds the search (by default 15 times the mean time
+to the first failure). If a simulation reports that it stopped
 resolving failures before the horizon (as it can close to minimal repair,
 `q` near 1, where the unit's virtual age reaches ages at which the survival
 underflows double precision), the search shortens its horizon to what the
 simulation can resolve, so near-minimal repair needs no special handling.
-The simulated search never returns `inf`:
+This search never returns `inf`:
 if the cost rate is still falling at the horizon (overhauls never pay, or
 the optimum lies beyond it), it returns the horizon with a warning that says
 whether a larger `max_interval` could help. The optimum grows as repairs
@@ -661,7 +664,10 @@ become more effective.
 
 Instead of renewing at a fixed age, repair each failure and replace the unit
 at its N-th failure. The cost rate is `(cr · (N − 1) + co) / E[T_N]`, with
-`E[T_N]` the expected time to the N-th failure:
+`E[T_N]` the expected time to the N-th failure. For imperfect repair that time
+is simulated, so pass a `seed` for a reproducible answer and `mc_samples` to
+trade speed for precision (default 1000); the numbers marked `~>` vary a little
+with the seed:
 
 ```python
 limit = compressor.optimal_failure_limit_policy(seed=0, mc_samples=500)
@@ -1509,16 +1515,17 @@ In place of `"fit"` you can give a list of models to draw from (these three,
 say) or, for a life, `{parameter name: distribution}`. Do so for a model built
 with `from_params`, which has no covariance: `"fit"` refuses it.
 
-A simulated search (imperfect repair) is simulated again for each draw, all
-with one seed, so that the spread is the parameters' as far as it can be. Its
-interval still moves with the simulation, as [above](#imperfect-repair-repairable).
+With `mc_samples` a unit under imperfect repair is simulated again for each
+draw, all with one seed, so that the spread is the parameters' as far as it can
+be. Its interval still moves with the simulation, as
+[above](#imperfect-repair-repairable).
 
-A thousand draws take under a second for an overhaul of minimal repairs, and a
-minute or so for a simulated search. A replacement age takes seconds, and a
-minute or two for an offset fit, which is first refitted to resampled data. A
-test interval takes seconds for an exponential or Weibull device, minutes for a
-lognormal or gamma one, and up to an hour for a log-logistic one, whose tail is
-long.
+A thousand draws take under a second for an overhaul of minimal repairs, and
+between two and fifteen minutes for one of imperfect repairs. A replacement age
+takes seconds, and a minute or two for an offset fit, which is first refitted
+to resampled data. A test interval takes seconds for an exponential or Weibull
+device, minutes for a lognormal or gamma one, and up to an hour for a log-
+logistic one, whose tail is long.
 `n_draws=200` is enough for a first look.
 
 ## Running harder against wearing faster

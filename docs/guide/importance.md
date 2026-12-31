@@ -232,7 +232,7 @@ Fussell–Vesely measures average over its states at each time; a nested
 RBD, with crews of its own, enters by its own availability then, as in
 `point_availability`. With common-cause groups, each time's point is split
 by the groups' joint states then. A component whose curve over time is not
-worked out (one repaired imperfectly, say) is refused, as by
+worked out (one repaired by Kijima II, say) is refused, as by
 `point_availability`.
 
 ### Levers of a repairable system

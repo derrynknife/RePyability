@@ -10,6 +10,521 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+## [0.23] - 2026-12-31
+
+A fault in 0.22 to know of, and exact answers for more systems. **If you used
+0.22 for a standby pair whose spare runs, or ages, while it waits, ask for its
+long-run values again.** Where repairs are short beside the lives and a few of
+them take far longer than the rest, as log-normal repair times do, its
+unavailability and failure frequency were up to a quarter too low, with a
+warning that named a far smaller error, or none. 0.21 was right, and so is
+0.23. A diagram drawn with two components in parallel was never affected.
+
+The accuracy standard is now version 2: where a warning says how far off a
+result may be, the result is held to that. `python -m
+repyability.tests.accuracy` checks the package against it before every release:
+for this one, 90,813 results of 716 problems, none of them missed.
+
+A diagram whose parts are not repaired is now worked out in nearly every case
+that was simulated: standby with several units operating and spares that
+differ, and units that differ and share a load. So are, for repaired systems,
+repairs and maintenance that undo only part of the wear, loads that change with
+the calendar, the first failure of systems with tests, planned replacements and
+standby groups, and standby groups of three units or more. For spares over
+several bases: how hard each works its systems, demand that falls while they
+wait, and sub-systems. Several of the methods are proven in Lean
+(`docs/proofs/lean`).
+
+A model changed in place after a diagram was built no longer gives a mixture of
+old and new answers: a diagram holds a copy of each model that it is given.
+
+0.23 refuses the two things that 0.22 warned of: stops on dates for a life that
+names no unit, and a forecast given a site's policy that was timed from another
+day. It deprecates nothing. surpyval 0.36 is the minimum (it was 0.35).
+
+### Added
+
+- **One table of every kind of node, and how it is worked out**: exact,
+  numerical or simulated, for diagrams that are repaired and that are not
+  (`docs/nodes.md`, and "How each node is worked out" on the documentation
+  site). It is made from what `analysis_routes()` says, and a test keeps it so.
+- **Maintenance by age that restores a unit only partly, worked out.** A
+  `"preventive"` spec with a `"restoration"` or a `"restore_to"`, under the
+  `"age"` policy, with a `"replace_every"` or without, where a failure is
+  repaired as new: its availability, failures, costs and importances, over time
+  from new and in the long run, its spares (with tasks that take no time or a
+  fixed one) and its best interval were refused, and only simulated. How old the
+  unit is after its tasks does not depend on chance, so its life is one phase
+  after another, which is proven in Lean (`docs/proofs/lean`). A pump overhauled
+  every 4,380 running hours, each overhaul leaving 30% of the wear and every
+  third replacing it, costs 16,763 a year over ten years and 17,314 in the long
+  run, and is best overhauled every 4,223 hours. `availability()` and `cost()`
+  give the worked-out means for it by default, as they do for any other unit
+  that is worked out. On the calendar or on condition, with a `"repair"` of its
+  own, for the first failure or from a state it is simulated as before.
+- **Warm spares with several units operating.** A `StandbyModel` with `k` of
+  two or more, a `dormancy_factor` above 0 and spares all alike (one life
+  model, one chance of switching in and one of starting) has a reliability,
+  a mean life and a density, worked out in a fraction of a second. It had
+  none, and only simulations took it. The units that start operating may
+  differ. Each operating position can be followed by itself, whatever the
+  lives: that is proven in Lean (`docs/proofs/lean`). A diagram with such a
+  group is worked out too, and its `mean()` needs no `mc_samples` (which it
+  refuses, as any exact mean does; `method="simulate"` still takes them).
+- **Several units operating with spares that differ.** The spares of a
+  `StandbyModel` need no longer be alike to have a reliability, a mean life and
+  a density, cold, warm or hot, each with its own chances of switching in and
+  starting. Until now only two units operating with cold spares had one. They
+  are worked out in one of two ways, by the units' lives:
+  - With two or three units operating, each unit's life is written as a sum of
+    some 15 to 45 exponentials of its own. Exponentials have no memory, so
+    linear equations then follow the arrangement. It takes up to 43 spares
+    behind two units and 16 behind three: some five seconds for five spares, ten
+    for twelve behind two units, and half a minute for ten behind three. The
+    lives may be of any kind without a guaranteed period, a step or an end that
+    isn't all but fixed (a Weibull's shape up to about 3, or up to 5 for one
+    unit). That such sums come as close to the lives, and to the answer, as is
+    wanted is proven in Lean (`docs/proofs/lean`); how close they came is
+    checked each time by working it out again with closer ones, and a warning
+    says so if it isn't close enough.
+  - Otherwise, and with any number of units operating, with up to five spares:
+    given when each unit that has failed did, the units are independent, so the
+    lifetime's distribution is an integral over those times. That is proven in
+    Lean, for the arrangement as the simulation draws it. It takes about a second
+    for up to three spares, some ten seconds for four and some minutes for five,
+    and longer where units have guaranteed periods (a minute or two for three
+    spares and six such units). With two units operating there may be more than
+    five.
+
+  What is still simulated: four or more operating with more than five spares
+  that differ, or three where a life has a guaranteed period, a step or an end,
+  or is all but fixed; three or more operating with units whose life has steps
+  or starts or stops all at once (a fixed length, a Uniform); or with so many
+  guaranteed periods that it would take hours (four spares and more than about
+  three such units, five and more than about one). Units that differ and whose
+  lives are all but fixed (a spread of a fifth or less) may warn: their least
+  likely values are then off by more than the standard. So may about one group
+  in eight with three operating where every life is nearly fixed (Weibulls of
+  shapes between 2.2 and 3.3).
+- **Units that differ and share a load.** A `LoadSharingModel` of units that
+  are not alike has a reliability, a mean life and a density where it can lose
+  up to five of them, of any lives, worked out in the same way and as proven:
+  about a second where up to three may be lost, some five where four may, and
+  half a minute or more where five may. Units with Exponential baselines have
+  exact ones however many may be lost, by a Markov chain of which are left (up
+  to 200 states). Only other groups that can lose more than five are still
+  simulated. So a `NonRepairableRBD` with a group of either kind has every
+  exact analysis that its other nodes allow, and its `mean()` needs no
+  `mc_samples`.
+- **Repairs that undo part of the wear, worked out.** A component's `"repair"`
+  by Kijima I, `q` below 1, now has its values over a window from new
+  (`point_availability`, `expected_failures`, `expected_cost` and the others) and,
+  replaced at its `N`-th failure or at an age, its long-run values and its best
+  age. By Kijima II it has its long-run values, never replaced or replaced at its
+  `N`-th failure, in closed form for a Weibull life. Only simulations took them,
+  minimal repair apart. They hold for any life and any repair times, and what
+  they rest on is proven in Lean. A fitted `GeneralizedRenewal` gets them too.
+  The guide's pump, repaired by halves, is up 0.8524 of its first year. So
+  `availability()` and `cost()` of a diagram whose units are repaired by Kijima I
+  give the worked-out means by default, as they do for any worked-out diagram.
+- **Bases that work their systems harder.** In `spares_front` and
+  `spares_allocation`, a part's `"demand_rate"` may be given by base, and its
+  `"demand_factor"` (one number or by base) multiplies the demand that the
+  diagram's lives give. With the south base of the guide's fleet flying twice
+  as much, the stock for 95% costs 332,000 and not 246,000.
+- **Demand that falls while systems wait.** `spares_front` and
+  `spares_allocation` take `waiting_demand`: `"part"`, where a system asks for
+  no more of a part it waits for, or `"system"`, where one that waits for any
+  part is down and asks for nothing. By default (`"full"`) the demand goes on,
+  as before. The guide's stock for 95% gives 0.9578 so, 0.9618 with `"part"`
+  and 0.9648 with `"system"`.
+- **Spares over bases for systems with sub-systems.** `spares_front` and
+  `spares_allocation` take a diagram with nested `RepairableRBD`s, their parts
+  named `(node, component)` as elsewhere.
+- **A front by availability that is sure to be the best at one base.**
+  `spares_front(objective="log-availability")`, for systems that need every
+  part: no stock at a point's spend or less is more available. With several
+  bases it is the product of their availabilities that is the best, not the
+  fleet's mean.
+- **A shelf of spares with more kinds of maintenance.** A component's
+  `"spares"`, and `spares_stock(method="simulate")`, take replacement on
+  condition, maintenance groups, a shutdown's early renewals, and tested units
+  with repair crews, which were refused. A unit found due waits for its spare
+  running; a stop renews early only the units whose spares are on the shelf; and
+  a crew leaves a failure that its test has found while the spare is on its way.
+- **Shelves of spares and sub-systems.** A sub-system's component draws on a
+  shelf whatever its own tasks, tests or crews, at any depth, and one shelf
+  serves components at several levels: `spares_stock(method="simulate",
+  parts={"pump": ["p", ("skid", "p1")]})`.
+- **Shelves of spares on the compiled engine.** With numba, the shelves of a
+  system's own components, plain or under age or block replacement, are
+  simulated compiled, to the same results: 5 to 19 times as fast as in Python on
+  three diagrams of 2 to 40 components.
+- **The first spares for a base that is never up.** Where a base waits for two
+  parts in every system it has, no one part's spares bring one back, and the
+  front by availability ended with an error. It now takes a step of several
+  parts at once.
+- **The first failure of systems with tests and planned replacements, worked
+  out.** `first_failure_sf` and `mean_time_to_first_failure` take components
+  tested at an interval (on the same dates or staggered, by tests that take
+  time or can miss a failure) and components replaced at an age, on block
+  dates or at given times, in no time or in one that is fixed or varies.
+  Both refused them until now, and asked for a simulation. Any lives and
+  repairs do, units dead on arrival or that never fail among them, and so do
+  common-cause and standby groups beside them. Two pumps, each lasting 20,000
+  hours or so (Weibull, of shape 3) and mended in a day, fail together once in
+  5.2 million hours on average; replaced every 4,000 hours in no time, once in
+  4.1 billion; and with 8 hours off line for each replacement, once in 123
+  million, as nearly every failure of the pair is then one pump failing while
+  the other is being replaced. Planned work that takes the system down is no
+  failure of it. A redundant part of more than two or three such units is
+  mostly refused, as is a value that does not settle to `rtol`.
+  `analysis_routes()` calls the way `"dates"`.
+- **Standby groups of three units or more, and with more than one needed, of
+  any lives and repairs, worked out**, in the long run and over time, and load
+  sharing likewise. They were simulated until now, as was a warm pair whose
+  switch can fail over time. Of three pumps of which two must run (Weibull
+  lives of 8,000 hours and shape 2.5, lognormal repairs of 120 hours) with the
+  third cold, fewer than two run 0.0469% of the time, and it happens 0.054
+  times a year. Each life and repair is followed in a few stages, closer and
+  closer until two answers in a row agree to 0.1%; a warning says how far
+  apart they were where they do not. More units than some three or four, units
+  dead on arrival and lives of a fixed length are refused as before. What
+  could be worked out before is worked out as it was, to the last bit, and
+  `availability()`, `cost()`, `compare()` and the others that simulate by
+  default simulate these groups as they did, as following one over time may
+  take a minute: ask for the worked-out value (`mission_availability`,
+  `expected_events`, `expected_cost`, ...).
+- **The first failure of a system with a standby or a load-sharing group of
+  units that wear** is worked out too (`first_failure_sf`,
+  `mean_time_to_first_failure`), from new: 18.7 years on average for the three
+  pumps above. So is one with a `Shocks` group whose members wear.
+- **The method for a diagram's reliability is proven, by machine.**
+  [docs/proofs/lean](https://github.com/derrynknife/RePyability/blob/main/docs/proofs/lean/README.md)
+  proves in Lean that how RePyability reduces and works out a diagram gives,
+  for every valid diagram of independent parts at one moment, exactly what
+  adding up every combination of working and failed parts gives. The proof is
+  of the method, not of the Python, so `scripts/check_against_lean.py` compares
+  the package with a calculator proven right in the same place, on 7,200
+  random diagrams, before each release. The package itself does not need Lean.
+- **How sure an event tree's total risk is.**
+  `EventTree.expected_consequence_uncertainty()` gives the spread of the
+  expected consequence, and of each outcome's part and share of it, over
+  plausible values of the tree's numbers, drawn as
+  `outcome_frequencies_uncertainty()` draws them.
+
+### Changed
+
+- **The accuracy standard is now version 2: a warning is held to what it
+  says.** Until now a result that came with a warning was held to nothing. Where
+  every warning says how far off the result may be ("the last two solutions
+  agree to 5e-05"), the result is now never more than ten times as far off as
+  that, or it is a fault. The warning about the standby pairs below named less
+  than a thousandth of the real error. The check has two new problems, of
+  standby pairs whose repairs are log-normal, Weibull, gamma or a mixture,
+  against closed forms: it had such pairs with repairs in exponential stages
+  alone.
+- **The cost and the best overhaul of a unit under imperfect repair are worked
+  out, not simulated.** `Repairable`'s `cost`, `cost_rate`,
+  `find_optimal_overhaul_interval` and `optimal_overhaul_policy`, of a surpyval
+  `GeneralizedRenewal` (Kijima I or II), `GeneralizedOneRenewal`, `ARA` or
+  `ARI` model, take the expected failures surpyval 0.36 works out, to about six
+  digits, in a tenth of a second to a second, and the best interval is no
+  longer one of 250 ages but the minimum between them.
+  `is_simulated` is `False` for such a unit and its `analysis_routes()` say
+  numerical. Give `mc_samples` for the simulation, whose results for a `seed`
+  are as they were; a `seed` alone no longer simulates. The failure limits are
+  simulated as before.
+- **The values over time of a unit whose load changes with the calendar are
+  worked out, not simulated.** A component with `"covariates"` (a schedule or a
+  path, that ends or repeats), or on a duty plan or a demand plan that changes
+  and with repairs that take time, now has a `point_availability`,
+  `mission_availability`, `expected_events`, `expected_cost`,
+  `failure_frequency`, `mission_capacity` and the rest, from new, where it is
+  repaired as new and has no task, tests, maintenance group or shutdown. When a
+  unit goes in depends on the past through the one before it alone, which is
+  proven in Lean (`docs/proofs/lean`). `availability()` and `cost()` give those
+  means by default for a system of such units, as for any other that is worked
+  out, and `schedule.events_by_period` counts nothing by simulation; the
+  simulations are as they were, and `control_variate=False` gives their own
+  means. The long run, and anything else such a unit has, are refused as
+  before, and the message says what is worked out.
+- **surpyval 0.36 is the least RePyability runs with** (it was 0.35).
+- The values over time of a unit repaired minimally, in repairs that take time,
+  take a third to a quarter of the time where it fails hundreds of times: the
+  sum over its failures ends once the rest no longer matters.
+- `spares_allocation(budget=...)` spends the whole budget. It gave the front's
+  last point within it, and left the rest, or bought nothing where the front's
+  first step cost more. It now goes on with the best steps that what is left
+  pays for, by every `objective`. The guide's fleet with 100,000 buys for
+  100,000 and not 94,000. On 100 drawn fleets of two bases and two parts at
+  prices from 1 to 39, by availability at 800 budgets, 742 buy the best there is
+  and not 539, and the stock is 0.001 less available than that on average and
+  not 0.034. `spares_front`'s points do not depend on the budget.
+- `spares_front` and `spares_allocation` by availability, where a base waits for
+  two parts in every system it has while another is up, spent on the other until
+  nothing was left to gain there. A step of several parts at once is now weighed
+  from the start, so these fronts and allocations change. (On 1,328 drawn fleets
+  the front has more than before at 2.5% of the spends, by 0.26 on average, and
+  less at 0.1%, by 0.06 at most.) Such a front takes longer (ten bases and ten
+  parts, 11 s and not 5). Where one part's spares are enough to bring every base
+  up, the front is as it was.
+- A diagram, and everything else that takes models, holds a copy of each model
+  it is given, so `diagram.reliabilities["pump"] is life` is no longer true,
+  and neither is it of the models in `diagram.spec()` or a plan's `spec()`,
+  which no longer equals the spec the plan was read from. A model read back
+  from a diagram is the diagram's own: change the one you gave, not that one.
+- A band drawn by default (no `uncertainty` given) warns of each part whose
+  life or repair surpyval fitted to data another way than by maximum
+  likelihood (`how="MSE"`, `"MPS"`, `"MOM"` or `"MPP"`). Such a fit has no
+  covariance to draw from, so it is left as it was fitted and the band is too
+  narrow; until now only the guide said so. The bands are the same.
+- The values over time of a part replaced at an age and kept in service through
+  an upgrade (`"replace_in_service": False`) take about a third to a sixth of
+  the time: seconds, where a year of them took up to half a minute. The units
+  first put in after the upgrade were followed in more groups than they need.
+
+### Removed
+
+Both warned in 0.22, and raise a `ValueError` that says what to give:
+
+- **Stops on dates for a life that names no unit.** Given `now=`,
+  `optimal_opportunity_policy`, `opportunity_policy_cost` and
+  `optimal_next_replacement` no longer take the times of a life with no unit
+  as hours. Give `unit=` (the unit the life was fitted in, such as `"days"`),
+  or a model that carries it (surpyval's `unit=`). A life in a unit that is no
+  time, such as km, needs a `plan=` to turn it into dates.
+- **A forecast given a policy timed from another day.** `failures_by_period`
+  refuses a site's policy (`calendar=`) that was worked out from another day
+  than the forecast's start, or on another plan. Work the policy out with
+  `now=` the forecast's start, and `plan=` its plan.
+
+### Fixed
+
+- **`is_analytically_solvable()` for a diagram too meshed to work out.** It
+  said `True` where every node has a reliability of its own, though the
+  structure is one that only the simulations take, so that `sf()` refused what
+  the check had promised. It is now `False`, as is
+  `structure_check["is_analytically_solvable"]`. A diagram that has such a
+  diagram as a node was given as exact by `analysis_routes()` too, and refused
+  when asked: the check, `get_non_analytic_nodes()` and the routes now say so
+  beforehand.
+- **The density of two units operating with cold spares, soon after a guaranteed
+  period.** With `k=2`, two or more cold spares that differ and lives with an
+  offset, the density of a `StandbyModel` (`df`, and the failure rates made of
+  it) came out too high soon after the units could first fail: with a switch
+  that works nine times in ten, 500 times at a hundredth of an hour past an
+  offset of 30 hours, and still by half ten hours past it. The chance of having
+  failed by then, itself next to nothing, was too high for the first half hour
+  too. The reliability was right.
+- **How fast a unit's availability changes, in its first instants.** Of a unit
+  that may be dead on arrival, `availability_rate()` could be 0.2% off in the
+  first billionth of an hour or so, on processors without AVX-512: which of its
+  tables are fine enough to be blurred by rounding was told from how even their
+  first steps are, and rounding may come out even.
+- **Slopes long before the last time asked for.** `parameter_sensitivity()` at
+  several times gave the slope of a chance a billionth of the largest asked for
+  with it or less the rounding of that one: 0.02% of the slope, in the case
+  found. Such times are now worked out by themselves.
+- **Failures still to come from an age of a life that may never end.** Of a
+  life with a share of units that never fail (`lfp_p` below 1), at an age that
+  all but few of the others have failed by, the chance of failing soon after
+  lost its digits, and came to 0 below about 1e-16. Those that do fail are now
+  taken by themselves, so it keeps its digits.
+- **Parts replaced at an age by work whose length has a heavy tail**, as a
+  log-logistic of shape under 2 or a lognormal of a spread of 4 (most jobs
+  short, a few hundreds of times as long): every value over time after the first
+  replacement was wrong, in 0.21 and 0.22 alike, and so were those of a part
+  replaced at an age that starts in such a repair, or can be dead on arrival
+  and has such repairs. Each job was taken for one of exactly the average
+  length, or followed in steps of hours to years. A part of `Weibull([1000, 2])` replaced at 500 h by work of
+  `LogLogistic([10, 1.05])` was given an availability of 0.51 at 1,900 h, where
+  it is 0.94. The long-run values, the simulation, and heavy-tailed repairs of
+  parts with no replacement age were right.
+- **A life, repair or replacement of infinite mean (a tail heavier still, as a
+  log-logistic of shape 1 or less) has its long-run values.** They were nan, or
+  contradicted each other, and one such part made the whole system's nan. A
+  part whose mean life is infinite is up in the long run (availability 1,
+  failure frequency 0), one whose mean repair is infinite is down (0 and 0), and
+  one with both is refused, saying what to ask instead, as neither ever takes a
+  settled share of the time. A tested part of such a life, refused after 20
+  seconds, is worked out at once. `NonRepairable`'s own `mean_availability` and
+  `failure_frequency` do the same.
+- A life of shape under 1 replaced at an age no longer gives two numpy warnings
+  from inside the package. Its values were right.
+- `run_to_failure`, `scheduled_replacement`, `failure_finding`,
+  `failure_finding_window` and `optimal_failure_finding_interval`, given the
+  model of a life in place of a part, raised an `AttributeError` about the
+  package's own names. They now say to give `NonRepairable(model)`.
+- `spares_front(objective="availability")` could split a part's spares badly
+  between bases where one is never up until it has several, as its first ones
+  gain it nothing. With one part, whose every point is promised to be the best
+  at its spend, a point of a drawn front gave 0.8106 where 0.8257 was to be had
+  for the same money; 8 points of 665 were short, by up to 0.015. Every split
+  is now weighed there. Other fronts are as they were.
+- **Large diagrams refused as too meshed that are not.** The vertices of what
+  the reduction leaves are decided in the cheapest of a few orders, and none of
+  them kept to one branch before starting the next. A fourth now does, back
+  from the output. Twenty bridges side by side, their edges listed a layer at a
+  time, were refused and are now worked out in hundredths of a second; so are
+  18 of 7,200 random diagrams (152 to 305 nodes) that a check against exact
+  answers had to leave out. A diagram that was worked out before gives the same
+  reliability, but for the last digit or so where the order changes.
+- `core_structure` could return a core for a diagram that reduces fully: a vote
+  whose inputs became alike only once another node was found never to matter
+  was sometimes left as it was, depending on the order of the nodes. No
+  reliability was wrong.
+- With surpyval 0.36, a band from a fit that is not at a maximum of its
+  likelihood (its `maximum` is `"unverified"` or `"no finite maximum"`) comes
+  with one warning that names the component, or for `RepairOrReplace` the
+  joint frailty model, and says what to do instead, given from your own line.
+  surpyval 0.36 warns of such a fit's covariance, and its warning pointed at a
+  line inside RePyability and named no component. No result changes.
+- **With surpyval 0.36, a band could leave a fitted part out without a word.**
+  Fitted with a share that never fails (`lfp=True`) or is dead on arrival
+  (`zi=True`) where the data show none, a life now has that share at exactly 1
+  or 0, the end of its range. RePyability took such a part for one with no
+  uncertainty, so by default a band was the other parts' alone: two parts in
+  series, of 40 failures each, had a 90% band on the reliability at 60 h of
+  0.42 to 0.56, for 0.40 to 0.59. The share is now held at its end, where
+  surpyval gives it no spread, and the rest of the fit is drawn, with a warning
+  that says what the band leaves out. `"fit"` asked for by name, which
+  refused such a part, draws it too. (With surpyval 0.35, whose fits stop a
+  hair short of the end, the same band ended in an error.)
+- The same, with every version of surpyval, of a renewal process whose
+  restoration factor is fitted at the end of its range, as where repairs leave
+  the unit as new: it was left out, and refused by name.
+- By default, an offset fit is drawn from its refits to resampled data whether
+  or not it has a covariance, which they do not need. surpyval 0.36 gives none
+  to some fits whose search stopped at no maximum of the likelihood (1 in 14 of
+  those we tried), which were left out.
+- Any other fit by maximum likelihood that the default uncertainty cannot
+  draw, as one that surpyval gives no covariance, or an offset fit to three
+  failures, whose every refit fails, is now named in a warning, once for all
+  the parts that hold it: the band is too narrow without it.
+- `Repairable`'s expected times to failures, and its failure limits, for units
+  that can stop failing for good (an `ARI` process whose intensity falls) are
+  refused with surpyval 0.36's reason and with what to ask instead, where the
+  message only said that the model "may be degenerate". Such a time is
+  infinite; with surpyval 0.35 it was given as a number near 1e18.
+- The search for the best overhaul of an `ARI` process stopped at 15 units of
+  time, whatever the unit, with its warning that the cost was still falling
+  there. It now goes to 15 times the mean time to the first failure, as for
+  every other process.
+- With limited `repair_crews`, a hidden failure (`"inspection"`) that no test
+  was left to find took a repair crew and never gave it back, so with one crew
+  nothing else in the diagram was repaired from then on. It happened after the
+  last of a shutdown's given `"times"`, and with tests counted in operating
+  time on a duty plan that ends. A hidden failure that no test would find
+  before its component's `"upgrade"` held a crew in the same way until the
+  upgrade, or put the upgrade off until a crew was free. None of these takes a
+  crew now. A pump down for 173 h of a year was given as 613 h beside such a
+  spare, with one crew. Only the Python simulation was wrong, since 0.21;
+  every other seeded result is the same.
+- **A tested unit dead on arrival, on a duty plan that changes over time,
+  counted too little downtime** in a simulation by the Python loop (since
+  0.20): put in at a test, it was often found by that very test instead of the
+  next. A valve of Weibull life (3.5 h, shape 2), 1 in 4 dead on arrival,
+  tested every 0.7 h and renewed in no time, on a plan of 0.9 of the time and
+  then 0.3, was down 1.77 h of 14 (2,000 simulations), for 2.02 h by hand.
+  numba's loop had it right, and the two now give the same results to the last
+  bit. So too where a repair of a fixed length ends at a test. Repaired
+  imperfectly (from 0.21), such a unit is as new after its repair there as off
+  a plan: it was sometimes given a tiny age, and so was never dead again.
+- The same of a tested unit that fails so soon after it is put in that only
+  rounding tells it from then, on a plan or off one, in both loops and in
+  every version so far. It takes a very small shape for that: of 0.05 (scale
+  50 h, tested as above), 0.80 h down of 14 where the exact value is 0.99 h.
+- **The age of a unit repaired imperfectly, counted on the calendar on a duty
+  plan that changes** (since 0.21), was worked back from its operating time,
+  which cannot say when in a stretch at no duty the unit was put in. It was
+  replaced too soon, or again and again at one instant, and the simulation
+  never ended. It is now its time in service since it was renewed, as off a
+  plan, for age replacement, a calendar policy and a renewal in a shutdown.
+  Replaced every 100 h of the calendar on 60 days of 8 h run and 16 h stood, a
+  unit had 14 replacements by 1,399 h, and now has the 13 that fall due.
+- **A unit repaired imperfectly and replaced at a shutdown once
+  `"older_than"` an age** had that age started again by each repair, on a plan
+  or off one (since 0.17), and so was hardly ever replaced: one failing every
+  2 h on average, repaired as bad as old, with a shutdown every 7 h that
+  replaces it from 10 h old, had 0.02 replacements by 28 h in place of 2. Its
+  age is its time in service since it was put in as new.
+- **The share of a life dead on arrival (`f0`) was left out of the simulation
+  of a component that is also called on at set times or on a demand plan**
+  (since 0.21): it was as the same component without it. A Weibull life of
+  100 h and shape 2, 4 in 10 dead on arrival, failing 1 time in 5 at a demand
+  every 30 h to 180 h, with repairs of 5 h on average, was down 6.2% of 200 h
+  in place of 11.6%.
+- In a simulation, a unit put in at a demand at a set time does not meet it,
+  whichever side of the demand rounding puts it: failing at every demand it
+  met, every 0.7 h, and back from a repair of 0.7 h as the next came, a unit
+  failed 105 times in 140 h in place of 100.
+- A component that is always dead on arrival and repaired at once is refused
+  on a duty plan that changes over time too, as it is off one: its simulation
+  ran until there was no memory left.
+- Seeded results on a duty plan that changes over time move for units dead on
+  arrival: tested ones as above, and others by a rounding of the time of their
+  failures (some 1e-14 of an hour in 300 h).
+- A simulation started from a state (`NodeState`) in which a tested unit may
+  have failed since its last test left such a unit down until its next test,
+  though its component's `"upgrade"` replaces it before that. A unit with a
+  Weibull life of 100 h (shape 2), at an age of 500 h, last tested 400 h ago
+  and next in 600 h, with its upgrade in 300 h, was given as available for 39%
+  of the next 1,000 h, and is for 70%, as `mission_availability` has it. Since
+  0.21.
+- A new diagram gives the answers of its models as they are when it is built.
+  After a model was changed in place (`life.params = ...`, or a write into that
+  array), a new diagram, tree, network, mission, plan or part around it often
+  went on giving the old model's answers, with no warning: what had been worked
+  out of a model was kept by the model object. The mean availability was wrong
+  for most kinds of component, and so were the time to the first failure, the
+  expected failures and downtime, and the default `availability()` run, which
+  is corrected by exact values. Everything that takes models now takes a copy
+  of each as it is then, so a diagram already built also goes on giving the
+  answers of the models (and the specs) it was built with, where it could mix
+  old and new. One model given to several nodes is still one model. Results do
+  not change where no model is changed in place. [Concepts](https://derrynknife.github.io/RePyability/concepts/#the-models-a-diagram-is-given)
+  says what is followed for each kind of model.
+- **Lifetimes drawn of a group with a unit of a fixed probability of
+  failing** (surpyval's `FixedEventProbability`) by a `StandbyModel`,
+  `RepeatedNode`, `RepeatedStandbyNode` or `DegradingNode` itself, by its
+  `random` or its simulated mean, or in a diagram with a mixture. The unit's
+  draws, 1 where it fails and 0 where it does not, were taken as lifetimes of
+  1 and 0. It now fails at the start or never, as it does in `sf` and in a
+  diagram's own draws, which were right. One that fails 1 time in 10, with a
+  spare of 50 h (Weibull, shape 2), was drawn as working past 100 h 2% of the
+  time, and is 90%.
+- **Standby with two or more units operating whose last chance to fail is at
+  a fixed time** (every unit of a fixed life or probability) left that failure
+  out, or put it at the start: two units that fail 1 time in 10 and 1 time in
+  5, with a spare that lasts 50 h, had a reliability of 0.72 from just after
+  0, in place of 0.98 until 50 h.
+- A `StandbyModel` with another one among its units could have a reliability
+  that was not a number.
+- **The long run of a warm or hot standby pair whose repairs are short beside
+  its lives, a few of them far longer than the rest** (a log-normal repair
+  time, say), with one crew or a crew each: its unavailability, its failure
+  frequency and what is priced from them were off, mostly too low, a fault
+  that came in with 0.22. Two hot units of 1,000 h (exponential) and repairs
+  of 0.1 h (log-normal, of a standard deviation 1.3 times their mean) with a
+  crew each were given an unavailability 10% too low, and with one crew 17%;
+  with a standard deviation of twice their mean, 17% and 26%. It mostly warned
+  that it had not settled, but of a difference far smaller than that, and not
+  always. The part of the integral over the repair past its 0.9 quantile was
+  not cut again. Values over time, and pairs of cold units, were right.
+- The same values of a warm or hot pair with a crew each were some 0.02% off,
+  with a warning, for repairs that are not exponential and short beside the
+  lives: what is left of a life was read at half its density at its start.
+- **The failures of a used part soon after it starts, replaced at once by ones
+  likeliest to fail when new** (a life of shape under 1): `failures` from an
+  `age`, `expected_events` from a state, and the costs, spares and present
+  values made of them. How many of the new ones fail within the first moments
+  was read on too coarse a grid, one that went by the last time asked for. Asked
+  for beside a time 0.6 of a mean life on, a part half a mean life old had 0.3%
+  too many a millionth of a life on, and 5% a billionth on, with a gamma life of
+  shape 0.6; and of shape 0.2, 1.4% too few a ten-thousandth on, and 10% too many
+  a hundred-thousandth on. Later counts, and those from new, were right.
+
 ## [0.22] - 2026-12-26
 
 One standard of accuracy, and exact answers in many places that had only a

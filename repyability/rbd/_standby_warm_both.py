@@ -226,6 +226,10 @@ class _Grids:
         used = on_grid(lambda x: _of(life, "ff", x), t, life_knots)
         used[0] -= dead
         used_hat = transform(used)
+        # The same as a density, by the step: only half a cell is above 0.
+        falls = used.copy()
+        falls[0] *= 2.0
+        falls_hat = transform(falls)
         repaired_hat = transform(
             on_grid(lambda x: _of(repair, "ff", x), t, repair_knots)
         )
@@ -291,7 +295,7 @@ class _Grids:
             unit fails that had used a measure of its life (its transform
             ``hat``) as the repair began: ``read`` is where each of the fine
             grid's points falls on the life's, by the pace it ages at."""
-            apart = correlated(hat, used_hat)
+            apart = correlated(hat, falls_hat)
             within, first, shares = read
             sooner = np.zeros(m + 1)
             sooner[within] = sum(

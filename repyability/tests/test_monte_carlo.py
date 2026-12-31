@@ -552,7 +552,7 @@ def test_compare_simulates_what_is_not_exact():
     worn = {
         "reliability": surv.Weibull.from_params([10.0, 2.0]),
         "repairability": E([1.0]),
-        "repair": {"model": "kijima1", "q": 0.5},
+        "repair": {"model": "kijima2", "q": 0.5},
     }
     imperfect = RepairableRBD([("s", "p"), ("p", "t")], {"p": worn})
     gain = plant(1.0).compare(imperfect, T, mc_samples=200, seed=0)

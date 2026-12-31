@@ -205,8 +205,9 @@ def _two_state_availability(rates, change, mu, horizon):
 
 def test_availability_with_a_two_step_schedule_is_the_markov_chain(exp_ph):
     """One unit, exponential lives under proportional hazards on a
-    two-step load and exponential repairs: the simulated mean availability
-    against the chain worked out by hand, within four standard errors."""
+    two-step load and exponential repairs: the mean availability against
+    the chain worked out by hand, and simulated within four standard errors
+    of it."""
     change, horizon, mu = 40.0, 100.0, 0.5
     rbd = RepairableRBD(
         EDGES,
@@ -217,7 +218,10 @@ def test_availability_with_a_two_step_schedule_is_the_markov_chain(exp_ph):
         for z in (1.0, 2.0)
     ]
     want = _two_state_availability(rates, change, mu, horizon)
-    run = rbd.availability(horizon, mc_samples=3000, seed=11)
+    assert rbd.mission_availability(horizon) == pytest.approx(want, rel=1e-6)
+    run = rbd.availability(
+        horizon, mc_samples=3000, seed=11, control_variate=False
+    )
     # About four standard errors either side.
     interval = run.mean_availability_interval(0.9999)
     assert interval.method == "simulated"
@@ -325,10 +329,12 @@ def test_seeded_runs_repeat_and_split_alike(exp_ph):
     rbd = RepairableRBD(
         EDGES, {"a": _unit(exp_ph, STEPS([0.0, 30.0], [[1.0], [2.0]]))}
     )
-    first = rbd.availability(100.0, mc_samples=200, seed=21)
-    again = rbd.availability(100.0, mc_samples=200, seed=21)
-    split = rbd.availability(100.0, mc_samples=200, seed=21, n_jobs=2)
-    other = rbd.availability(100.0, mc_samples=200, seed=22)
+    # (The simulations' own mean: by default it is the one worked out.)
+    given: dict = {"mc_samples": 200, "control_variate": False}
+    first = rbd.availability(100.0, seed=21, **given)
+    again = rbd.availability(100.0, seed=21, **given)
+    split = rbd.availability(100.0, seed=21, n_jobs=2, **given)
+    other = rbd.availability(100.0, seed=22, **given)
     assert first.mean_availability == again.mean_availability
     assert first.mean_availability == split.mean_availability
     assert first.system_failures == split.system_failures
@@ -388,13 +394,12 @@ def test_a_diagram_with_a_schedule_saves_and_loads(weibull_ph):
 # -- What is refused ---------------------------------------------------------
 
 
-def test_the_exact_methods_refuse_a_schedule_saying_which_simulate(exp_ph):
+def test_the_long_run_refuses_a_schedule_saying_which_simulate(exp_ph):
     rbd = RepairableRBD(
         EDGES, {"a": _unit(exp_ph, STEPS([0.0, 30.0], [[1.0], [2.0]]))}
     )
     for call in (
         lambda: rbd.mean_availability(),
-        lambda: rbd.point_availability(np.array([10.0])),
         lambda: rbd.mean_time_to_first_failure(),
         lambda: rbd.system_failure_frequency(),
     ):
@@ -402,8 +407,10 @@ def test_the_exact_methods_refuse_a_schedule_saying_which_simulate(exp_ph):
             call()
     routes = rbd.analysis_routes()
     assert routes["mean_availability"].route == "refused"
-    assert "availability, cost" in routes["mean_availability"].reason
+    assert "availability(), cost()" in routes["mean_availability"].reason
     assert routes["availability"].route == "simulated"
+    # Its values over time are worked out (test_clock_renewal.py).
+    assert routes["point_availability"].route == "numerical"
 
 
 def test_the_compiled_engine_leaves_a_schedule_to_python(exp_ph):

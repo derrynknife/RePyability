@@ -319,9 +319,8 @@ demand plan:
   exponential at rate `p` counted in demands, put on the diagram's clock
   by the expected demands `Λ(t)`, as a [duty plan that changes over
   time](#operating-part-of-the-time) is: new at 0 it survives to `t` with
-  `exp(-p Λ(t))`. Its values over a window are worked out where its
-  repairs take no time, and simulated otherwise. A plan of one rate is
-  that `"demand_rate"`.
+  `exp(-p Λ(t))`. Its values over a window from new are worked out. A
+  plan of one rate is that `"demand_rate"`.
 
 ```python
 generator = {
@@ -458,21 +457,33 @@ pump = {"reliability": model,
         "repairability": surv.Exponential.from_params([1 / 24]),
         "covariates": duty}
 rbd = RepairableRBD([("s", "p"), ("p", "t")], {"p": pump})
-run = rbd.availability(8760.0, mc_samples=1000, seed=1)
-run.mean_availability                        # -> 0.9837
-run.system_failures / run.n_simulations     # -> 5.92   failures in the year
-# At 60% all year: 0.9924 and 2.71 failures.
+rbd.mission_availability(8760.0)             # -> 0.9838
+rbd.expected_failures(8760.0)                # -> 5.94   in the year
+# At 60% all year: 0.9926 and 2.71 failures.
 ```
 
 **Which methods take it.** A unit's life depends on when it starts, so
-the block is no renewal process, and only the simulations take it:
-`availability`, `cost` and `simulate_timelines` (in Python; the compiled
-engine leaves it to the event loop), with maintenance, tests, repair
-crews and Kijima repair as for any block, and a start from a state
-(a proportional or additive hazards unit at an age draws what is left of
-its life at the covariates in force from 0). The exact and numerical
-methods (`mean_availability`, `point_availability`, the first failure,
-the frequencies, the allocations, ...) refuse it, saying so, as
+the block is no renewal process, and has no reliability, mean life or long
+run of its own. Its values over a window from new are worked out
+(`point_availability`, `mission_availability`, `expected_events`,
+`expected_cost`, `failure_frequency`, the capacity over time, ...). What a
+unit put in at `s` does depends on `s`, and on nothing that happened before,
+so the expected failures `N` and the units put in later `V` follow from the
+chance `F(s, t)` that a unit put in at `s` has failed by `t`, `N(t) =
+F(0, t) + ∫ F(s, t) dV(s)`, solved forward on the clock
+([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean#a-load-that-changes);
+the solution is numerical). That takes a block repaired as new, in any time
+or none, with no task, tests, maintenance group or shutdown. A window with
+several thousand changes that never repeat (a load recorded by the hour for a
+year) is refused, as following it takes too long.
+
+The simulations take the rest: `availability`, `cost` and
+`simulate_timelines` (in Python; the compiled engine leaves it to the event
+loop), with maintenance, tests, repair crews and Kijima repair as for any
+block, and a start from a state (a proportional or additive hazards unit at
+an age draws what is left of its life at the covariates in force from 0).
+The long-run methods (`mean_availability`, `system_failure_frequency`, the
+allocations, ...) and the exact first failure refuse it, saying so, as
 `analysis_routes()` reports. Not taken with a schedule: a `"duty"` (give
 the covariates the block runs at on the calendar instead), a standby or
 common-cause group, replacement on condition by a threshold, and a
@@ -533,9 +544,13 @@ A component's availability is `MTTF / (MTTF + MTTR)`; the system's is the
 exact system computation at those availabilities. A component some of whose
 units never fail (a surpyval model with `p < 1`) sooner or later gets one of
 them, and is then up for good: its long-run availability is 1 and its
-failure frequency 0 (simulate `availability()` for the years before). The failure frequency is
-the Birnbaum/Vesely formula: each node's Birnbaum importance times its own
-failure frequency `1 / (MTTF + MTTR)`, summed.
+failure frequency 0 (ask `point_availability()` or `mission_availability()`
+for the years before). So it is for a component whose mean life is infinite,
+as a log-logistic's of shape 1 or less is; one whose mean repair time is
+infinite is down in the long run, and one with both has no long-run values,
+and is refused. The failure frequency is the Birnbaum/Vesely formula: each
+node's Birnbaum importance times its own failure frequency
+`1 / (MTTF + MTTR)`, summed.
 
 These take the components as independent, which chance makes them in the end
 however they started. Components whose cycles are made of **fixed times
@@ -765,9 +780,9 @@ duo.mean_time_to_first_failure()               # -> 650.0
 
 The last line is the textbook mean for a repaired pair, `(3 lam + mu) / (2 lam^2)`. Without repairs the same pair would last `1.5 / lam` = 150 hours on average.
 
-It is worked out without simulating in three cases, the first two exactly
+It is worked out without simulating in four cases, the first two exactly
 (`analysis_routes()["first_failure_sf"].solver` names the one a diagram
-takes: `"series"`, `"chain"` or `"phases"`):
+takes: `"series"`, `"chain"`, `"phases"` or `"dates"`):
 
 - **A series structure**: the product of each component's survival, from its state. Any life distributions work, and the repair times do not matter.
 - **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve. A chain of up to 512 states (nine units, with a crew each) takes any rates and any time; a larger one is followed step by step, and refuses a time too long for its fastest rate. A unit whose repair is `"instant"` is never seen down, but its failure is the system's first if the system is down at that instant: beside a unit under repair, say.
@@ -802,7 +817,34 @@ Each unit here has a Weibull life and a lognormal repair of its own (the trains'
 
 A part too large refuses. So do values that do not settle to `rtol`, saying how far they agree (a looser `rtol` takes them); lives of so wide a spread that they would take minutes to follow; and a chance of lasting so tiny that it comes of a few lives far longer than the rest. `analysis_routes()` says so in the route's `may_refuse`, as this depends on the times and `rtol` asked.
 
-Common-cause groups and standby groups (load-sharing groups and blocks of identical units too) are in the chain when their units have exponential lives and repairs, exactly: a group's shared causes strike its members together, as the simulation's do, and a standby group's own chain of its units goes beside the rest, from every unit ready or, with `state="stationary"`, from its long-run state.
+- **Tests and planned replacements at an interval**, whatever the lives. Each date is known, and between two of them the system follows the same chain as above, so it is followed from date to date: on one a failure nobody saw is found, a unit goes off line, or a new one is put in. Tests may take time, miss failures and be staggered (`offset`), and replacements may go by age, by block dates or by a list of dates, and take time or none. Dates that repeat together are followed by doubling their cycle, so forty years of weekly tests take no longer than one.
+
+```python
+pump = {
+    "reliability": surv.Weibull.from_params([20000, 3]),
+    "repairability": surv.LogNormal.from_params([np.log(24), 0.7]),
+}
+eight_hours = surv.ExactEventTime.from_params([8.0])
+
+
+def pair(**work):
+    unit = {**pump, **work}
+    return RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": unit, "b": unit}
+    )
+
+
+year = 8760.0
+pair().mean_time_to_first_failure() / year   # -> 595.7   years, never replaced before they fail
+at_an_age = pair(preventive={"interval": 4000.0})
+at_an_age.mean_time_to_first_failure() / year / 1000   # -> 467.3   thousand years, at 4,000 h, in no time
+off_line = pair(preventive={"interval": 4000.0, "duration": eight_hours})
+off_line.mean_time_to_first_failure() / year / 1000    # -> 14.05   and with 8 h off line each time
+```
+
+Nearly every failure of the last pair is one pump failing in the 8 hours that the other is being replaced. A system that planned work takes down has *not* failed, and what fails while it is down for it is no failure of the system: both are the simulation's rules, and those of `first_failure_bounds`. Two such units take up to some seconds, and three sometimes; a larger part is mostly refused. So is a time just after one at which many units are due together at an age, where the levels do not agree closely enough (a looser `rtol` takes it). A single unit whose planned work or tests take a time that varies is followed the same way, so it too may be refused where hardly any last so long (its mean is given).
+
+Common-cause groups and standby groups (load-sharing groups and blocks of identical units too) are in the chain, exactly when their units have exponential lives and repairs: a group's shared causes strike its members together, as the simulation's do, and a standby group's own chain of its units goes beside the rest, from every unit ready or, with `state="stationary"`, from its long-run state. Units of any other lives and repairs are followed as above, from new: the members of a [`Shocks`](common-cause.md) group, and the units of a [standby group](#standby-groups), of two, three or, mostly, no more.
 
 ```python
 from repyability import BetaFactor, CCFGroup
@@ -819,11 +861,11 @@ tied = RepairableRBD(     # the exponential pair above, a tenth of its failures 
 tied.mean_time_to_first_failure()   # -> 441.4 (650 without the common cause)
 ```
 
-A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place for these, its components each as `(node, component)`, so it takes the same route as the system drawn flat, unless something couples it (repair crews that jobs wait for, in it or beside it; common-cause, maintenance or shutdown groups in it) or it is given a state. Anything else (scheduled maintenance and tests; a redundant part with units that may be dead on arrival; common-cause or standby groups of units that are not exponential; a coupled sub-system; a redundant part too large) refuses and says why. `method="simulate"` then estimates it from simulated histories (the share with no failure by `t`; the mean needs a `t_simulation` and is a lower bound if some runs do not fail by then). Pass `state` to start from the plant as it is now, as `point_availability` does; a unit that is down is in a repair.
+A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place for these, its components each as `(node, component)`, so it takes the same route as the system drawn flat, unless something couples it (repair crews that jobs wait for, in it or beside it; common-cause, maintenance or shutdown groups in it) or it is given a state. Anything else (replacement on condition, maintenance groups and shutdowns; a redundant part with units that may be dead on arrival and no dates; a standby group of units that are not exponential from its long-run state; a coupled sub-system; a redundant part too large) refuses and says why. `method="simulate"` then estimates it from simulated histories (the share with no failure by `t`; the mean needs a `t_simulation` and is a lower bound if some runs do not fail by then). Pass `state` to start from the plant as it is now, as `point_availability` does; a unit that is down is in a repair.
 
 ### Bounds where the exact values refuse
 
-Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance, tests, groups of units that wear, and redundant parts too large for the exact values included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
+Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance on condition, and redundant parts too large for the exact values included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
 
 ```python
 part = {
@@ -950,7 +992,7 @@ duo.first_failure_sf(1000.0)                                  # -> 0.2133   exac
 
 - **They take what `expected_failures` takes**, `state=` too, but for
   components replaced on a calendar (block replacement, on condition at
-  inspections, planned shutdowns) or repaired as bad as old in repairs that
+  inspections, planned shutdowns) or repaired but not renewed in repairs that
   take time, and some standby pairs, demands and upgraded parts, whose
   failures are counted but not followed at an instant. There they refuse, saying so: the
   difference of `expected_failures` over a short window gives the rate, and
@@ -1748,8 +1790,50 @@ the pair is up 0.9910.)
   repairs of 300 h each the pair is up 0.99644 of its first 2,500 h and has
   failed 0.1037 times (60,000 runs: 0.99638, -1.2 standard errors, and 0.1050,
   +0.9). A life of a fixed length is not.
-  More units, and over time a warm pair with a switch that can fail, are
-  simulated, for now.
+- **Any other group, with any lives and repairs.** Three units or more, more
+  than one needed, and over time a warm pair whose switch can fail: each life
+  and each repair is written as a few *stages* that pass into one another, so
+  that the group is a Markov chain again, of who is running, waiting and in
+  repair and how far each has come, with alike units counted and not told
+  apart. The chain is made finer until two in a row agree to 0.1%, and it
+  warns, with how far apart they were, where they do not. Three pumps of which
+  two must run, the third cold on the bench, each lasting 8,000 hours or so
+  and mended in about 120:
+
+  ```python
+  duty = {
+      "reliability": surv.Weibull.from_params([8000, 2.5]),
+      "repairability": surv.LogNormal.from_params([np.log(120), 0.7]),
+  }
+  trio = RepairableRBD(
+      [("s", "pumps"), ("pumps", "t")],
+      {"pumps": {**duty, "standby": {"units": 3, "k": 2}}},
+  )
+  trio.mean_unavailability()                  # -> 0.000469
+  trio.system_failure_frequency() * 8760      # -> 0.0536    a year
+  trio.mean_time_to_first_failure() / 8760    # -> 18.68     years
+  ```
+
+  400 runs of 2,000,000 h find 0.000477 (+0.9 standard errors). Over time,
+  they are short of a pump with the chance 0.00055 a year from new, by when
+  that has happened 0.0308 times (400,000 runs: 0.0307, -0.6 standard
+  errors). A value in the long run takes under a second, and one over time
+  some seconds for a pair and up to a minute for three units. So what
+  simulates by default (`availability`, `cost`, `compare`, `delivery`,
+  `maintenance_effect`) still simulates these groups: ask for the worked-out
+  value by its own method (`mission_availability`, `expected_events`,
+  `expected_cost`), or give `delivery` or `maintenance_effect`
+  `method="exact"`. A range over time from how uncertain such a group's own
+  models are (`mission_availability_uncertainty`) is refused, as it would
+  follow the group again for every draw. The chain has
+  2,400 states at the most: enough for three units of most lives and repairs,
+  or four where the lives or the repairs are exponential. A larger group is
+  refused, and so are units dead on arrival, lives of a fixed length and, over
+  time, repairs of one. `parameter_sensitivity` has the slope in how long the
+  lives and repairs are, and in how the spares wait and are switched in; one in
+  what shapes a life or a repair (a Weibull's `beta`) is `nan`, with a warning,
+  as a few stages do not follow so small a change (`tornado` takes a larger
+  one).
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
   whatever their units' models, in Python.
 
@@ -1805,9 +1889,12 @@ point.
   the group is a Markov chain on how many units work (a birth-death
   chain), and its long-run values are exact and its values over time
   numerical, as for a standby group (with limited crews too, while the
-  group's units are the crews' only jobs).
-- **Simulation.** Any other life (a Weibull baseline, say) is simulated, in
-  Python: `availability`, `cost` and `compare`.
+  group's units are the crews' only jobs). With any other life (a Weibull
+  baseline, say) or repair they are numerical too, from the chain of its
+  units' stages (see [standby groups](#standby-groups)), up to three units or
+  so.
+- **Simulation.** `availability`, `cost` and `compare` simulate a group of any
+  lives and repairs, in Python.
 - **Not taken yet:** maintenance or tests, imperfect repair, a duty,
   covariates over time, an upgrade, a maintenance group, a common-cause
   group, or an `"instant"` repair.
@@ -2026,30 +2113,66 @@ def line(**repair):
     return RepairableRBD([("s", "p"), ("p", "t")], {"p": pump(**repair)},
                          downtime_cost_rate=500.0)
 
-five_years = 43_800.0
-renewed = line().availability(five_years, mc_samples=20, seed=1)
-patched = line(repair={"model": "kijima1", "q": 0.5}).availability(
-    five_years, mc_samples=20, seed=1)
-renewed.system_uptime / (20 * five_years)         # -> 0.9757
-patched.system_uptime / (20 * five_years)         # -> 0.5264
+one_year = 8760.0
+patched = line(repair={"model": "kijima1", "q": 0.5})
+line().mission_availability(one_year)           # -> 0.9760   as new
+patched.mission_availability(one_year)          # -> 0.8524   Kijima I, over the year
+patched.expected_failures(one_year)             # -> 56.98
+settled = line(repair={"model": "kijima2", "q": 0.5})
+settled.mean_availability()                     # -> 0.9565   Kijima II, in the long run
 ```
 
-From many more simulations of the five years:
+The same pump, over five years from new and in the long run:
 
-| Repair | Up | Failures a year | Cost an hour |
-|---|---|---|---|
-| As new (`q = 0`) | 0.975 | 9.5 | 18.4 |
-| Kijima I, `q = 0.25` | 0.680 | 123 | 167 |
-| Kijima I, `q = 0.5` | 0.527 | 182 | 247 |
-| Minimal (`q = 1`) | 0.387 | 236 | 320 |
-| Kijima II, `q = 0.5` | 0.957 | 16.5 | 22.3 |
-| Kijima II, `q = 0.9` | 0.890 | 42.5 | 57.6 |
-| Kijima I, `q = 0.5`, replaced at the 2nd failure | 0.970 | 11.8 | 19.3 |
-| Kijima I, `q = 0.5`, replaced at the 4th failure | 0.960 | 15.4 | 23.1 |
+| Repair | Over | Up | Failures a year | Cost an hour |
+|---|---|---|---|---|
+| As new (`q = 0`) | five years | 0.975 | 9.5 | 18.4 |
+| Kijima I, `q = 0.25` | five years | 0.680 | 123 | 167 |
+| Kijima I, `q = 0.5` | five years | 0.527 | 182 | 247 |
+| Minimal (`q = 1`) | five years | 0.387 | 236 | 320 |
+| As new (`q = 0`) | the long run | 0.975 | 9.6 | 18.5 |
+| Kijima II, `q = 0.5` | the long run | 0.957 | 16.7 | 22.7 |
+| Kijima II, `q = 0.9` | the long run | 0.886 | 43.9 | 59.5 |
+| Kijima I, `q = 0.5`, replaced at the 2nd failure | the long run | 0.969 | 11.9 | 19.5 |
+| Kijima I, `q = 0.5`, replaced at the 4th failure | the long run | 0.959 | 15.6 | 23.4 |
 
 Under Kijima I the virtual age only grows, so a unit that is never renewed
 fails ever more often; under Kijima II it settles. Replacing the unit
 every few failures (or on a preventive schedule) bounds it.
+
+**What is worked out, and what is simulated.** A repair does not renew the
+unit, but all that its past says about its next life is one number, its
+virtual age. Its failures are followed one after another in that number,
+numerically, for any life and any repair times, and no simulation is
+needed:
+
+| | Over a window from new | In the long run |
+|---|---|---|
+| Kijima I, minimal repair included, never replaced | worked out | refused: it fails ever more often |
+| Kijima I, replaced at its *N*-th failure, at an age, or at whichever comes first | simulated | worked out, and so is the best age |
+| Kijima II, `q` below 1, never replaced or at its *N*-th failure | simulated | worked out |
+| Kijima II, `q` below 1, replaced at an age | simulated | simulated |
+
+The window's values are `point_availability`, `mission_availability`,
+`expected_failures`, `expected_events` and `expected_cost`, and the mean of a
+run of `availability` or `cost` is then theirs by default. With tests, a
+start from a state or a preventive task that restores it only partly, the unit
+is simulated, and so are its spares. Two facts make it possible, both proven in
+Lean (`docs/proofs/lean`):
+
+- After a **Kijima I** repair the virtual age is `q` times the time the unit
+  has run. If it failed last after running `s`, it runs past `u` with
+  probability `R(q s + u - s) / R(q s)`, and the repairs' lengths do not
+  enter.
+- After a **Kijima II** repair it is `q` times the virtual age that the unit
+  failed at, `e`, and the next failure comes past the age `y` with probability
+  `R(y) / R(q e)`. In the long run the unit runs `(1 - q) E[e]` between
+  failures. For a Weibull life that is in closed form, with `r = q**beta`:
+  `alpha Gamma(1 + 1 / beta)` times the product over `j = 0, 1, 2, ...` of
+  `(1 - q r**j) / (1 - r**(j + 1))`.
+
+A window over which the unit fails several hundred times takes some seconds
+(the five years above, five to ten).
 
 **A model fitted to the unit's history.** A spec's `"reliability"` may be
 what surpyval fits to a repairable unit's failure times (#269), and the
@@ -2091,8 +2214,8 @@ process_spec(gearbox)["repair"]   # -> {'model': 'kijima1', 'q': 1.0}   minimal 
 A spec with a fitted model takes no `"repair"` of its own, and is saved as
 the life and repair it is (a G1, ARA or ARI as the fitted model). A G1, ARA
 or ARI unit is taken only by the simulations (`availability`, `cost`,
-`simulate_timelines`, in Python): the exact methods refuse it, as for any
-imperfect repair but minimal repair, and each of its failures takes some
+`simulate_timelines`, in Python): the exact methods refuse it, and each of
+its failures takes some
 tenths of a millisecond to simulate, many times a plain unit's, the price of
 stepping the fitted model. It may be started from its age (the time it has run since
 new without a failure), not from a virtual age, and its preventive
@@ -2116,11 +2239,7 @@ run = rbd.availability(t_simulation=5000.0, mc_samples=1000, seed=1)
   repairs do not reset. Proof tests find its hidden failures as for any
   component, and a found failure is repaired imperfectly too. A standby
   group, or replacement on condition, cannot be repaired imperfectly.
-- **Exact or simulated.** A repair does not renew the unit, so the exact
-  long-run values, the availability over time and the spares counts refuse
-  it, with the reason (but minimal repair's values over time, and its
-  long-run values when it is replaced, below);
-  `availability`, `cost` and `compare` simulate it, in
+- **The simulations** (`availability`, `cost` and `compare`) follow it in
   Python, with its own streams (seeds, antithetic pairs and common random
   numbers work as for any component). `q = 0`, and `replace_after=1`
   whatever `q`, are the component renewed at every failure, draw for draw.

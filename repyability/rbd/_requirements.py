@@ -7,6 +7,7 @@ tests) that the checks and the exact methods share.
 
 import math
 import weakref
+from functools import partial
 from typing import (
     Any,
     Dict,
@@ -43,6 +44,7 @@ from repyability.rbd._model_utils import (
     failure_time_scale,
     is_fixed_probability,
     model_mean,
+    never_fails,
 )
 from repyability.rbd.load_sharing_node import LoadSharingModel
 from repyability.rbd.rbd import _close_name
@@ -212,9 +214,9 @@ def _require_no_shelf(rbd, node) -> None:
             f"Component {node!r} draws on a shelf of spares (its "
             "'spares'), whose waits for a spare the exact methods do not "
             "take: simulate it (availability(), cost(), "
-            "simulate_timelines() or spares_demand(method='simulate'), "
-            "in Python), or leave 'spares' out of its spec for the exact "
-            "values with a spare always at hand."
+            "simulate_timelines() or spares_demand(method='simulate')), "
+            "or leave 'spares' out of its spec for the exact values with a "
+            "spare always at hand."
         )
 
 
@@ -263,6 +265,43 @@ def _require_times(rbd, node) -> None:
                     "availability()."
                 )
             )
+
+
+def _require_a_long_run(rbd, node) -> None:
+    """Raise if a component has no long-run values: its models are not of
+    times (see ``_require_times``), or two of the times it goes through in
+    turn (its life, its repair and its replacement at an age) have infinite
+    means, so that which of them takes more of the time never settles.
+    (Where only one has, the long run is all spent in that one; and one
+    that may never end is, in the end, for good: see
+    ``NonRepairable.mean_availability``.)"""
+    _require_times(rbd, node)
+    component = rbd.components[node]
+    schedule = rbd._preventive.get(node)
+    if (
+        not isinstance(component, NonRepairable)
+        or node in rbd._inspection
+        or (schedule is not None and schedule.policy != "age")
+    ):
+        return
+    repair = component.time_to_replace
+    if not math.isinf(model_mean(repair)):
+        return
+    if schedule is None:
+        what, other = "life", component.reliability
+        if never_fails(other) > 0.0 or never_fails(repair) > 0.0:
+            return
+    else:
+        what, other = "replacement time", schedule.duration
+    if other is not None and math.isinf(model_mean(other)):
+        raise NotImplementedError(
+            f"Component {node!r}: its mean {what} and its mean repair time "
+            "are both infinite (their tails are too heavy), so which of them "
+            "takes more of the time never settles, and it has no long-run "
+            "values: ask for those over a window (point_availability and "
+            "mission_availability), or give a repair model whose mean is "
+            "finite."
+        )
 
 
 def _shock_rate(rbd, node) -> float:
@@ -390,19 +429,21 @@ def _rate_blocker(rbd, node) -> Optional[str]:
     (they are counted on a grid too coarse to be differentiated to 0.1%, or
     come at set times), in words after its name; None where they have one.
     A nested RBD's is its first component's."""
-    from repyability.rbd import _demands, _duty
+    from repyability.rbd import _clock_renewal, _demands, _duty
 
     component = rbd.components[node]
     if hasattr(component, "components"):  # a nested RBD
         blockers = _rate_blockers(component)
         return next(iter(blockers.values()), None)
+    if _clock_renewal.on_its_clock(rbd, node):
+        return None
     if _duty.planned_life(rbd, node) is not None:
         return _rate_blocker(_duty.time_changed_unit(rbd, node), node)
     schedule = rbd._preventive.get(node)
     if schedule is not None and schedule.policy != "age":
         why = "is replaced, or inspected, on a calendar"
     elif node in rbd._imperfect and _repairs_take_time(component):
-        why = "is repaired as bad as old in repairs that take time"
+        why = "is repaired but not renewed, in repairs that take time"
     elif node in rbd._standby and _long_run._standby_by_cycle(rbd, node):
         why = "is a standby pair whose lives or repairs are not exponential"
     elif (
@@ -464,41 +505,101 @@ def _restoration_phrase(rbd, node) -> str:
     return phrase
 
 
-def _require_full_restoration(rbd, node) -> None:
-    """Raise if a component's preventive maintenance restores it only
-    partly (a ``"restoration"``): a task does not renew it, so its
-    failures are not a renewal process's, and its long-run values and
-    values over time are known only by simulation."""
-    if node in rbd._restoring:
-        raise NotImplementedError(
-            f"Component {node!r} is restored only partly by its "
-            f"preventive maintenance ({_restoration_phrase(rbd, node)}), "
-            "so a task does not renew it: its failures are not a renewal "
-            "process's, and its availability and costs have no exact "
-            "value here. Estimate them by simulation, with "
-            "availability(), cost(), simulate_timelines() or "
-            "cost_by_window()."
+def _served(rbd, node):
+    """How the planned tasks of a component that its maintenance restores only
+    partly leave it (``_partial_maintenance.Tasks``)."""
+    from repyability.rbd._partial_maintenance import Tasks
+
+    restoration = rbd._restoring[node]
+    interval = float(rbd._preventive[node].interval)
+    return Tasks(interval, *restoration)
+
+
+def _served_blocker(rbd, node, over_time: bool) -> Optional[str]:
+    """Why the long-run values of a component that its maintenance restores
+    only partly, or with ``over_time`` those over a window, are not those of
+    its phases between the tasks (``_partial_maintenance``), in words; None
+    when they are: its tasks go by its operating time since the last, and its
+    failures renew it."""
+    from repyability.rbd import _duty
+    from repyability.rbd._common import _cdf_values
+    from repyability.rbd._from_zero import some_dead
+    from repyability.rbd._point_availability import _atoms, knots
+
+    schedule = rbd._preventive[node]
+    if node in rbd._imperfect:
+        return "its repairs do not renew it either"
+    if schedule.shutdown is not None:
+        return "its tasks are done at a shutdown"
+    if schedule.policy != "age":
+        return "its tasks fall on the calendar, whenever it was last put right"
+    if node in rbd._upgrades:
+        return "it is upgraded"
+    if node in rbd._inspection:
+        return "its failures are hidden until a test"
+    if _duty.planned_life(rbd, node) is not None:
+        return "its duty changes with time"
+    if not over_time:
+        return None
+    life = rbd.components[node].reliability
+    if _atoms(partial(_cdf_values, life), knots(life), np.inf):
+        return "its life may end at an exact time"
+    if rbd._restoring[node].replace_every and some_dead(
+        life, schedule.interval
+    ):
+        return "a task that replaces it may put in a unit dead on arrival"
+    return None
+
+
+def _require_served(rbd, node, over_time: bool = False) -> None:
+    """Raise if a component's preventive maintenance restores it only partly
+    and its long-run values, or with ``over_time`` those over a window, are
+    not worked out (see ``_served_blocker``)."""
+    if node not in rbd._restoring:
+        return
+    why = _served_blocker(rbd, node, over_time)
+    if why is None:
+        return
+    if _served_blocker(rbd, node, False) is None:
+        what = (
+            "its values over time are not worked out (its long-run ones are: "
+            "mean_availability(), expected_cost_rate())"
         )
+    else:
+        what = (
+            "its availability and costs have no exact value here (they have "
+            "where its tasks fall by its age, 'policy': 'age', and a failure "
+            "renews it)"
+        )
+    raise NotImplementedError(
+        f"Component {node!r} is restored only partly by its preventive "
+        f"maintenance ({_restoration_phrase(rbd, node)}), and {why}: {what}. "
+        "Estimate them by simulation, with availability(), cost(), "
+        "simulate_timelines() or cost_by_window()."
+    )
 
 
 def _require_perfect_repair(rbd, node) -> None:
     """Raise if a component is repaired imperfectly (a spec's
     ``"repair"``): a repair does not renew it, so its long-run values
     are known only by simulation (its values over time, only by
-    simulation too, but for minimal repair: see
+    simulation too, but for minimal repair and Kijima I: see
     ``_require_minimal_repair``); or if its maintenance restores it only
-    partly (``_require_full_restoration``). First, if it draws on a
-    shelf of spares (see ``_require_no_shelf``)."""
+    partly in a way that is not worked out (``_require_served``). First, if
+    it draws on a shelf of spares (see ``_require_no_shelf``)."""
     _require_no_shelf(rbd, node)
-    _require_full_restoration(rbd, node)
+    _require_served(rbd, node)
     if node in rbd._imperfect and _minimal_cycle_blocker(rbd, node) is None:
-        # Minimally repaired and replaced: a renewal cycle (#402).
+        # Replaced, a renewal cycle (#402); or its age settles.
         _minimal_cycle_model(rbd, node)  # raises if it may never end
         return
     if node in rbd._imperfect:
         if _minimal_repair_blocker(rbd, node) is not None:
             over_time = "nor its values over time"
-        elif _repairs_take_time(rbd.components[node]):
+        elif (
+            _repairs_take_time(rbd.components[node])
+            or rbd._imperfect[node].q < 1.0
+        ):
             over_time = (
                 "its values over a window from new are numerical, its "
                 "operating age followed on a grid"
@@ -520,12 +621,15 @@ def _require_perfect_repair(rbd, node) -> None:
 def _minimal_cycle_blocker(rbd, node) -> Optional[str]:
     """Why an imperfectly repaired component has no replacement cycle
     worked out exactly or numerically, or None if it has (#402): when
-    it is minimally repaired (Kijima, ``q = 1``, as a fitted Poisson
-    process is) and replaced at its ``replace_after``-th failure or at an
-    operating age (age replacement), or both, with no tests, and a life
-    with a cumulative hazard that works at 0. Each replacement then
+    it is repaired by a Kijima model (minimally with ``q = 1``, as a fitted
+    Poisson process is) and replaced at its ``replace_after``-th failure or
+    at an operating age (age replacement), or both, with no tests, and a
+    life with a cumulative hazard that works at 0. Each replacement then
     renews it, and its failures between are a non-homogeneous Poisson
-    process in its operating age (see ``_minimal_cycle``)."""
+    process in its operating age (see ``_minimal_cycle``), or with ``q``
+    below 1 a chain in it (see ``_virtual_age``). Under Kijima II with ``q``
+    below 1 the chain is in its virtual age, which settles where it is never
+    replaced, and does not tell when it reaches an operating age."""
     from repyability.rbd._model_utils import is_mixture
 
     imperfect = rbd._imperfect[node]
@@ -535,17 +639,25 @@ def _minimal_cycle_blocker(rbd, node) -> Optional[str]:
             "its fitted model's repairs are followed only by the "
             "simulation, failure by failure"
         )
-    if imperfect.q < 1.0:
-        return "its repairs take away some of its age (q below 1)"
     if node in rbd._inspection:
         return "its failures are found only by its tests"
+    settles = imperfect.q < 1.0 and imperfect.kijima == "kijima2"
     schedule = rbd._preventive.get(node)
     if schedule is not None and schedule.policy != "age":
         return f"it is maintained on a {schedule.policy} policy"
     if node in rbd._early_members:
         return "it is renewed early at the stops of its maintenance group"
     age = math.inf if schedule is None else float(schedule.interval)
-    if imperfect.replace_after is None and not math.isfinite(age):
+    if settles and math.isfinite(age):
+        return (
+            "it is replaced at an age, which its age after a Kijima II "
+            "repair does not tell the time left to"
+        )
+    if (
+        imperfect.replace_after is None
+        and not math.isfinite(age)
+        and not settles
+    ):
         return "it is never replaced, so it has no renewal cycle"
     life = component.reliability
     if (
@@ -581,11 +693,11 @@ def _due(life, hazard, n: int) -> float:
 
 
 def _minimal_cycle_model(rbd, node):
-    """The replacement cycle of a minimally repaired component (see
+    """The replacement cycle of an imperfectly repaired component (see
     ``_minimal_cycle_blocker``) in its operating time, a
     ``_minimal_cycle.Cycle``, kept; raise ``NotImplementedError`` if it
     may never end."""
-    from repyability.rbd import _minimal_cycle
+    from repyability.rbd import _minimal_cycle, _virtual_age
 
     component = rbd.components[node]
     imperfect = rbd._imperfect[node]
@@ -593,7 +705,8 @@ def _minimal_cycle_model(rbd, node):
     age = math.inf if schedule is None else float(schedule.interval)
     life = component.reliability
     cache = rbd._cache.kept("minimal_cycles")
-    key = (node, id(life), imperfect.replace_after, age)
+    limit, q = imperfect.replace_after, imperfect.q
+    key = (node, id(life), imperfect.kijima, q, limit, age)
     if key not in cache:
 
         def hazard(t: float) -> float:
@@ -601,16 +714,28 @@ def _minimal_cycle_model(rbd, node):
                 return float(np.ravel(life.Hf(np.array([float(t)])))[0])
 
         try:
-            cache[key] = _minimal_cycle.cycle(
-                hazard,
-                imperfect.replace_after,
-                age,
-                _minimal_cycle.power_law(life),
-                lambda: _due(life, hazard, imperfect.replace_after),
-            )
+            if q < 1.0:
+                cache[key] = _virtual_age.cycle(
+                    life, imperfect.kijima, q, limit, age
+                )
+            else:
+                cache[key] = _minimal_cycle.cycle(
+                    hazard,
+                    limit,
+                    age,
+                    _minimal_cycle.power_law(life),
+                    lambda: _due(life, hazard, limit),  # type: ignore
+                )
         except NotImplementedError as error:
             cache[key] = error
     kept = cache[key]
+    if isinstance(kept, NotImplementedError) and q < 1.0:
+        raise NotImplementedError(
+            f"Component {node!r} is repaired imperfectly "
+            f"({_imperfect_phrase(rbd, node)}), but {kept}, so its long-run "
+            "values are not worked out. Estimate them by simulation, with "
+            "availability() or cost()."
+        )
     if isinstance(kept, NotImplementedError):
         raise NotImplementedError(
             f"Component {node!r} is repaired minimally and replaced at its "
@@ -625,14 +750,15 @@ def _minimal_cycle_model(rbd, node):
 def _minimal_repair_blocker(rbd, node) -> Optional[str]:
     """Why an imperfectly repaired component's values over time have no
     exact or numerical value, or None if they have: when it is minimally
-    repaired (Kijima, ``q = 1``), with no ``replace_after``, preventive
-    maintenance or tests, and a life that works at 0. Its failures are
-    then a non-homogeneous Poisson process in its operating time whose
-    intensity is its life's hazard at its age, the time it has been up,
-    which its repairs leave as it is: repaired in no time it is up
-    throughout and fails ``H(t)`` times by ``t`` on average, ``H`` the
-    life's cumulative hazard, and with repairs that take time its
-    operating age is followed on a grid (see ``_minimal_repair``)."""
+    repaired (Kijima, ``q = 1``) or by Kijima I, with no ``replace_after``,
+    preventive maintenance or tests, and a life that works at 0. Its
+    failures are then a process in its operating time that its repairs'
+    lengths do not touch: minimally repaired, a non-homogeneous Poisson
+    process whose intensity is its life's hazard at its age, the time it has
+    been up; by Kijima I, a chain in that time (see ``_virtual_age``).
+    Repaired in no time it is up throughout and fails as often as that has
+    it, and with repairs that take time its operating age is followed on a
+    grid (see ``_minimal_repair``)."""
     imperfect = rbd._imperfect[node]
     component = rbd.components[node]
     if imperfect.process is not None:
@@ -640,8 +766,11 @@ def _minimal_repair_blocker(rbd, node) -> Optional[str]:
             "its fitted model's repairs are followed only by the "
             "simulation, failure by failure"
         )
-    if imperfect.q < 1.0:
-        return "its repairs take away some of its age (q below 1)"
+    if imperfect.q < 1.0 and imperfect.kijima == "kijima2":
+        return (
+            "the age a Kijima II repair leaves it does not follow from the "
+            "time it has run"
+        )
     if imperfect.replace_after is not None:
         return (
             f"it is replaced at its failure {imperfect.replace_after} "
@@ -659,7 +788,7 @@ def _minimal_repair_blocker(rbd, node) -> Optional[str]:
 
 def _require_minimal_repair(rbd, node) -> None:
     """Raise unless an imperfectly repaired component's values over time
-    are exact or numerical: minimal repair (see
+    are exact or numerical: minimal repair or Kijima I (see
     ``_minimal_repair_blocker``)."""
     blocker = _minimal_repair_blocker(rbd, node)
     if blocker is not None:
@@ -667,8 +796,9 @@ def _require_minimal_repair(rbd, node) -> None:
             f"Component {node!r} is repaired imperfectly "
             f"({_imperfect_phrase(rbd, node)}), and {blocker}: its "
             "availability over time has no exact value here (it has "
-            "for minimal repair, q = 1, with no replace_after, "
-            "maintenance or tests). Estimate it by simulation, with "
+            "for Kijima I, minimal repair included, with no "
+            "replace_after, maintenance or tests). Estimate it by "
+            "simulation, with "
             "availability() or cost()."
         )
 
@@ -731,6 +861,8 @@ def _on_a_clock(rbd, node) -> bool:
         return True
     if schedule.policy != "age" or schedule.duration is not None:
         return False
+    if node in rbd._restoring:
+        return _long_run._served_cycle(rbd, node).failures == 0.0
     survives = rbd.components[node].reliability_function(schedule.interval)
     return bool(np.ravel(survives)[0] >= 1.0)
 

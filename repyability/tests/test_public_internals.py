@@ -15,6 +15,7 @@ hand where there is one. The private calls keep working as they were."""
 import functools
 import itertools
 import json
+import re
 import warnings
 from fractions import Fraction
 
@@ -58,6 +59,7 @@ from repyability.rbd.modular import _SINK, _Reduction
 from repyability.rbd.routes import Refused
 from repyability.tests import catalogue
 from repyability.tests.catalogue import BRIDGE
+from repyability.utils.own_models import own
 
 
 @functools.lru_cache(maxsize=None)
@@ -875,10 +877,12 @@ def test_a_diagram_is_built_again_from_its_arguments(name):
 
 def written(rbd):
     """The diagram written out: as it is saved, or as its arguments read
-    for one on a calendar policy, which cannot be saved."""
+    for one on a calendar policy, or a covariate path, which cannot be
+    saved."""
     saved = quietly(rbd.to_dict)
     if isinstance(saved, Exception):
-        assert "'calendar' preventive policy" in str(saved)
+        known = ("'calendar' preventive policy", "A covariate path")
+        assert any(what in str(saved) for what in known), saved
         return repr(rbd.spec())
     return saved
 
@@ -900,7 +904,7 @@ def test_the_arguments_share_the_models_and_change_apart():
     }
     rbd = RepairableRBD(PAIR, {"a": pump, "b": pump}, repair_crews=1)
     spec = rbd.spec()
-    assert spec["components"]["a"]["reliability"] is life
+    assert spec["components"]["a"]["reliability"] is own(life)
     spec["components"]["a"]["preventive"]["interval"] = 100.0
     changed = RepairableRBD(**spec)
     interval = "preventive", "interval"
@@ -918,7 +922,7 @@ def test_a_fitted_process_is_given_back_as_it_was():
         {"g": {"reliability": process, "repairability": "instant"}},
     )
     component = rbd.spec()["components"]["g"]
-    assert component["reliability"] is process
+    assert component["reliability"] is own(process)
     assert "repair" not in component
     again = RepairableRBD(**rbd.spec())
     assert again.expected_failures(2000.0) == rbd.expected_failures(2000.0)
@@ -954,6 +958,23 @@ def test_the_first_failure_s_solver_is_named(name):
     for method in named:
         assert routes[method].solver == refused
         assert routes[method].to_dict()["solver"] == refused
+
+
+@pytest.mark.parametrize("name", sorted(repairable_kinds()))
+def test_a_refused_first_failure_names_only_what_is_not(name):
+    rbd = repairable_kinds()[name]
+    routes = rbd.analysis_routes()
+    for method in ("first_failure_sf", "mean_time_to_first_failure"):
+        route = routes[method]
+        said = route.reason if route.route == "refused" else route.may_refuse
+        for named in (
+            "first_failure_bounds",
+            "mean_time_to_first_failure_bound",
+        ):
+            if re.search(rf"\b{named}\b", said):
+                assert routes[named].route != "refused", (method, named)
+        if "method='simulate'" in said:
+            assert routes["simulate_timelines"].route != "refused", method
 
 
 def test_the_solvers_of_a_series_a_chain_and_phases():

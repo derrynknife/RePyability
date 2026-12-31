@@ -14,6 +14,7 @@ from functools import partial
 from typing import (
     Any,
     Callable,
+    Collection,
     Dict,
     Hashable,
     NamedTuple,
@@ -28,6 +29,7 @@ from repyability.non_repairable import NonRepairable
 from repyability.rbd import (
     _ccf_groups,
     _chain_transient,
+    _clock_renewal,
     _covariate_schedule,
     _crew_chain,
     _crews,
@@ -35,6 +37,7 @@ from repyability.rbd import (
     _duty,
     _long_run,
     _overrides,
+    _partial_maintenance,
     _repairable_capacity,
     _requirements,
     _shutdowns,
@@ -81,7 +84,11 @@ from repyability.rbd._long_run import (
     _TESTED_CYCLE,
 )
 from repyability.rbd._measures import density, gained, guaranteed
-from repyability.rbd._minimal_repair import MinimalRepairCurve, minimal_curve
+from repyability.rbd._minimal_repair import (
+    MinimalRepairCurve,
+    PoissonFailures,
+    minimal_curve,
+)
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     before_nudge,
@@ -127,6 +134,7 @@ from repyability.rbd._point_availability import (
     unit_curve,
 )
 from repyability.rbd._sampling import stream_sampler
+from repyability.rbd._virtual_age import failure_times
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.routes import AnalysisRoute
 from repyability.utils.checks import structure_method
@@ -310,6 +318,38 @@ def _settling(curves) -> Tuple[float, Optional[float]]:
         return np.inf, None
 
 
+#: What a route that simulates such a system by default says of it.
+ASKED_FOR = (
+    ", as following a group's units in stages may take a minute "
+    "(method='exact' does)"
+)
+
+
+def followed_in_stages(rbd, node) -> bool:
+    """Whether a component's values over time come from the chain of a
+    group's units in stages (``_standby_stages``), or a nested RBD has such a
+    component. These may take a minute, so what simulates by default does so
+    of such a system, and works its values out where they are asked for."""
+    component = rbd.components[node]
+    if isinstance(component, type(rbd)):
+        return slow_over_time(component)
+    if node not in rbd._standby or not _long_run._standby_by_cycle(rbd, node):
+        return False
+    try:
+        return _long_run._standby_in_stages(rbd, node, over_time=True)
+    except NotImplementedError:
+        return False
+
+
+def slow_over_time(rbd, held: Collection = ()) -> bool:
+    """Whether any component but those ``held`` is ``followed_in_stages``."""
+    return any(
+        followed_in_stages(rbd, node)
+        for node in rbd.components
+        if node not in held
+    )
+
+
 def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
     """How a component's availability over time is found, for ``kind``
     (see ``_over_time``): the route, and a phrase saying how (the
@@ -348,6 +388,10 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
         if message:
             return r.REFUSED, message
+        if _long_run._standby_by_cycle(
+            rbd, node
+        ) and _long_run._standby_in_stages(rbd, node, over_time=True):
+            return r.NUMERICAL, _long_run._IN_STAGES
         if (
             _long_run._standby_by_cycle(rbd, node)
             and rbd._standby[node].dormancy_factor != 0.0
@@ -377,6 +421,11 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
             r.NUMERICAL,
             "its units' Markov chain, followed over time by " "uniformization",
         )
+    if _clock_renewal.on_its_clock(rbd, node):
+        why = _clock_renewal.blocker(rbd, node)
+        if why is not None:
+            return r.REFUSED, str(_clock_renewal.refusal(rbd, node, why))
+        return r.NUMERICAL, _clock_renewal.HOW
     if _duty.planned_life(rbd, node) is not None:
         return _time_changed_over_time(rbd, node, kind)
     demands = _demands.demand_times_life(rbd, node)
@@ -398,7 +447,7 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
     if not message:
         message = r.refusal(
-            partial(_requirements._require_full_restoration, rbd, node)
+            partial(_requirements._require_served, rbd, node, over_time=True)
         )
     if not message and node in rbd._imperfect:
         message = r.refusal(
@@ -406,6 +455,14 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
         if message:
             return r.REFUSED, message
+        if rbd._imperfect[node].q < 1.0:
+            timed = _requirements._repairs_take_time(component)
+            return (
+                r.NUMERICAL,
+                "Kijima I repairs: its failures a chain in the time it has "
+                "run, one step a failure, on a grid"
+                + (", each one's repair convolved in" if timed else ""),
+            )
         if _requirements._repairs_take_time(component):
             return (
                 r.NUMERICAL,
@@ -530,16 +587,6 @@ def _time_changed_over_time(rbd, node, kind: str) -> Tuple[str, str]:
     refused."""
     from repyability.rbd import routes as r
 
-    plan = _duty.planned_life(rbd, node)
-    why = _duty.time_change_blocker(rbd, node)
-    if why is not None:
-        return r.REFUSED, str(
-            NotImplementedError(
-                f"{plan._no_reliability()} Its values over time are "
-                "worked out from its operating time only when its repairs "
-                f"and tasks take no time, and {why}."
-            )
-        )
     route, how = _node_over_time(
         _duty.time_changed_unit(rbd, node), node, kind
     )
@@ -851,8 +898,7 @@ def _plain_unit(rbd, node, maintained: bool = False) -> bool:
 
     return not (
         isinstance(rbd.components[node], RepairableRBD)
-        or _duty.planned_life(rbd, node) is not None
-        or _demands.demand_times_life(rbd, node) is not None
+        or scheduled(rbd.components[node]) is not None
         or _demands.planned_demands_life(rbd, node) is not None
         or node in rbd._standby
         or node in rbd._imperfect
@@ -968,15 +1014,10 @@ def _node_curve(
         )
     # (Every kind of unit's curve below: none takes a shelf of spares.)
     _requirements._require_no_shelf(rbd, node)
+    if _clock_renewal.on_its_clock(rbd, node):
+        return _clock_renewal.clock_curve(rbd, node, horizon, start)
     plan = _duty.planned_life(rbd, node)
     if plan is not None:
-        why = _duty.time_change_blocker(rbd, node)
-        if why is not None:
-            raise NotImplementedError(
-                f"{plan._no_reliability()} Its values over time are "
-                "worked out from its operating time only when its repairs "
-                f"and tasks take no time, and {why}."
-            )
         unit = _duty.time_changed_unit(rbd, node)
         # (As far as the operating time by then, and what is due at it. With
         # its counts whatever is asked, as it is read beside its events: see
@@ -1066,9 +1107,7 @@ def _starting(rbd, node, start, curve):
         or isinstance(curve, (ExponentialCurve, SystemCurve, TimeChangedCurve))
         or isinstance(component, RepairableRBD)
         or node in rbd._standby
-        or _demands.demand_times_life(rbd, node) is not None
-        or _demands.planned_demands_life(rbd, node) is not None
-        or _duty.planned_life(rbd, node) is not None
+        or scheduled(component) is not None
     ):
         return curve
     fresh = start is None or (
@@ -1148,7 +1187,7 @@ def _closed_form_curve(rbd, node, degrading: bool, start):
         return None
     _requirements._require_time_models(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
-    _requirements._require_full_restoration(rbd, node)
+    _requirements._require_served(rbd, node, over_time=True)
     life, _ = _closed_form_pair(rbd, node)
     return ExponentialCurve(life, total)
 
@@ -1334,6 +1373,17 @@ def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
         # (One that is sure not to start is down.)
         out[node] = value if len(possible) > 1 else possible[0][1]
     return out
+
+
+def only_simulated_from(rbd, node, state) -> bool:
+    """Whether only a simulation starts the component from what ``state``
+    (the components', see ``_states``) gives it: an age of one repaired
+    imperfectly, say."""
+    from repyability.rbd import routes as r
+
+    if not isinstance(state, Mapping) or node not in state:
+        return False
+    return bool(r.refusal(partial(_states, rbd, {node: state[node]})))
 
 
 def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
@@ -1791,8 +1841,10 @@ def _steps_to(end: float, step: float) -> int:
 
 
 def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
-    """A cold standby pair of lives or repairs that are not exponential
-    over ``[0, horizon]`` from new (see ``_standby_cycle.over_time``, and
+    """A standby group of lives or repairs that are not exponential over
+    ``[0, horizon]`` from new: in stages (``_standby_stages``), but for a
+    pair with a way of its own: a cold one (see ``_standby_cycle.over_time``,
+    and
     ``_standby_both_cycle`` with both units repaired at once): on a grid of
     ``_POINT_STEPS`` steps (``_BOTH_STEPS`` with both repaired at once)
     over a typical life, only as long as it takes to settle at its
@@ -1802,14 +1854,19 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         _standby_both_cycle,
         _standby_chain,
         _standby_cycle,
+        _standby_stages,
     )
 
-    _long_run._require_standby_over_time(rbd, node)
+    in_stages = _long_run._standby_in_stages(rbd, node, over_time=True)
     component = rbd.components[node]
     life = component.reliability
     repair = _long_run._group_repair(rbd, node)
     if start is not None and start.stationary:
         return _standby_cycle.steady(_long_run._standby_long_run(rbd, node))
+    if in_stages:
+        return _standby_stages.over_time(
+            _standby_stages.group_of(rbd, node), max(horizon, 0.0)
+        )
     if rbd._standby[node].dormancy_factor != 0.0:
         return _warm_pair_curve(rbd, node, max(horizon, 0.0))
     scale = _up_scale(life, None)
@@ -2447,19 +2504,35 @@ _MINIMAL_POINTS = 2**16
 
 def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
     """A minimally repaired component's point availability and expected
-    failures from new over ``[0, horizon]`` (see ``MinimalRepairCurve``):
-    exact, as its life's cumulative hazard, with repairs in no time; with
+    failures from new over ``[0, horizon]`` (see ``MinimalRepairCurve``), or
+    one's repaired by Kijima I (``_virtual_age.FailureTimes``):
+    exact, as its life's cumulative hazard, with minimal repairs in no time;
+    with
     repairs that take time (``minimal_curve``), on a grid of ``_POINT_STEPS``
     steps over its typical up time (no coarser than 1024 steps over the
     window) to the horizon, as the curve never settles."""
     _requirements._require_minimal_repair(rbd, node)
     component = rbd.components[node]
-    life = component.reliability
+    life, q = component.reliability, rbd._imperfect[node].q
     scale = _up_scale(life, None)
+
+    def failures(until: Optional[float] = None):
+        """When it fails, in the time it runs."""
+        if q >= 1.0:
+            return PoissonFailures(life)
+        try:
+            return failure_times(life, q, until)
+        except NotImplementedError as error:
+            raise NotImplementedError(
+                f"Component {node!r} is repaired by Kijima I (q = {q:g}), "
+                f"but {error}. Estimate its values over time by simulation, "
+                "with availability() or cost()."
+            ) from None
+
     if not _requirements._repairs_take_time(component):
         if not (np.isfinite(scale) and scale > 0.0):
             scale = horizon if horizon > 0.0 else 1.0
-        return MinimalRepairCurve(life, scale, _POINT_STEPS, counts)
+        return MinimalRepairCurve(failures(), scale, _POINT_STEPS, counts)
     repair = component.time_to_replace
     horizon = max(horizon, 0.0)
     if horizon > 0.0 and np.isfinite(scale):
@@ -2486,10 +2559,11 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
                 "with availability()."
             )
         n = _MINIMAL_POINTS
+    fails = failures(step * (n + 2))
     try:
         with np.errstate(divide="ignore", invalid="ignore"):
             return minimal_curve(
-                life,
+                fails,
                 point_knots(life),
                 repair_sf,
                 point_knots(repair),
@@ -2539,7 +2613,7 @@ def _unit_curve(
     from then on (its ``leaving``, see ``_kept_curve``)."""
     _requirements._require_time_models(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
-    _requirements._require_full_restoration(rbd, node)
+    _requirements._require_served(rbd, node, over_time=True)
     component = rbd.components[node]
     if node in rbd._imperfect:
         return _minimal_repair_curve(rbd, node, horizon, counts)
@@ -2682,6 +2756,11 @@ def _unit_curve(
         first=first,
         switch=switched,
         successors=successors,
+        tasks=(
+            _requirements._served(rbd, node)
+            if node in rbd._restoring
+            else None
+        ),
     )
     if curve.failed_curve is not None and long_run is not None:
         curve.failed_curve.long_run_down = _long_run._node_failed(rbd, node)
@@ -2738,6 +2817,7 @@ def _followed_curve(
     switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
     successors: bool = False,
     steps: Optional[int] = None,
+    tasks=None,
 ):
     """``_point_availability.unit_curve`` of a unit of ``life`` and
     ``repair`` over ``[0, horizon]``: on a grid of ``steps`` steps
@@ -2747,7 +2827,9 @@ def _followed_curve(
     ``long_run``, its long-run probability of being down (None, or with
     ``successors``: to the horizon), some ``cycle``s of its up and down times
     on (past any ``switch``), after which its events go on at ``rates``. The
-    rest as ``_unit_curve`` has them."""
+    ``tasks`` at its ``age`` that restore it only partly are as
+    ``_partial_maintenance.Tasks`` has them (None: they renew it). The rest as
+    ``_unit_curve`` has them."""
     up_sf = life.sf
     up_splits = point_knots(life)
 
@@ -2793,12 +2875,34 @@ def _followed_curve(
     if age is not None and takes_time and dead < 1.0:
         survive = float(_sf_values(up_sf, np.array([age]))[0]) / (1.0 - dead)
     end = max(horizon, 16.0 * step)
-    settles = age is None or survive ** (horizon // age) < 1e-10
+    served, reaches = None, np.empty(0)
+    if tasks is not None and age is not None:
+        times = maintenance_sf and (maintenance_sf, point_knots(duration))
+        served = partial(_partial_maintenance.Served, life, tasks, times)
+        reaches = _partial_maintenance.reached(
+            life, tasks, int(end // age) + 1
+        )
+
+    def on_schedule(end: float) -> float:
+        """The chance that one put in at 0 has yet to fail by ``end``, and its
+        tasks so to be spread out."""
+        if age is None:
+            return 0.0
+        if served is not None:
+            n = int(end // age)
+            return float(reaches[n]) if n < len(reaches) else 0.0
+        return survive ** (end // age)
+
+    settles = on_schedule(horizon) < 1e-10
     settles = settles and not successors
     changed = 0.0 if switch is None else switch[0]
     if long_run is not None and settles and np.isfinite(cycle) and cycle > 0.0:
         first_end = max(8.0 * cycle, 16.0 * step)
-        if age is not None and survive > 0.0:
+        if served is not None and age is not None:
+            few = np.append(reaches, 0.0) < settled_within(long_run)
+            faded = float(np.argmax(few))
+            first_end = max(first_end, faded * age / 0.75 + cycle)
+        elif age is not None and survive > 0.0:
             # Those on schedule fade by ``survive`` each age, whatever the
             # rest does: to where they have three quarters of the way along,
             # and a cycle more (as ``_settling_end``).
@@ -2829,7 +2933,7 @@ def _followed_curve(
                     point_knots(repair),
                     step,
                     n,
-                    age=age,
+                    age=age if served is None else None,
                     maintenance_sf=maintenance_sf,
                     maintenance_splits=(
                         () if duration is None else point_knots(duration)
@@ -2844,6 +2948,7 @@ def _followed_curve(
                     switch=switch,
                     up_pdf=up_pdf,
                     successors=successors,
+                    served=served,
                 )
         except NotImplementedError as error:
             raise NotImplementedError(
@@ -2869,7 +2974,7 @@ def _followed_curve(
                 np.abs(curve.down_at(tail) - long_run)
                 < settled_within(long_run)
             )
-            and (age is None or survive ** (end // age) < 1e-10)
+            and on_schedule(end) < 1e-10
             and (events is None or events.settled())
             and (curve.stages is None or curve.stages.settled())
         ):

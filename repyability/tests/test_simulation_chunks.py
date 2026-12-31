@@ -422,7 +422,7 @@ def modular():
     worn = {
         "reliability": W([10.0, 2.0]),
         "repairability": E([1.0]),
-        "repair": {"model": "kijima1", "q": 0.5},
+        "repair": {"model": "kijima2", "q": 0.5},
         "repair_cost": 5.0,
     }
     plain = {"reliability": E([0.05]), "repairability": E([1.0])}

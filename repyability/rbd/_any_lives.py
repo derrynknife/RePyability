@@ -50,7 +50,16 @@ import functools
 import math
 from collections import Counter
 from itertools import combinations_with_replacement
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import numpy as np
 
@@ -1210,21 +1219,21 @@ def _stages() -> Tuple[np.ndarray, ...]:
 
 
 def settled(
-    value: Callable[[Level], Tuple[np.ndarray, np.ndarray]],
+    value: Callable[[Any], Tuple[np.ndarray, np.ndarray]],
     rtol: float,
     size: Callable[[np.ndarray], np.ndarray],
-    instead: str,
+    levels: Sequence[Any] = LEVELS,
 ) -> np.ndarray:
-    """The values that ``value`` gives at one of the ``LEVELS`` after
+    """The values that ``value`` gives at one of the ``levels`` after
     another, with about how far off each is known to be: each from the first
     at which that is within half of ``rtol * size(values)`` and that agrees
     on it with the level before to within the whole, but for what that one is
     known to be off by. Raise ``NotSettled`` where none does, or a level is
-    too large to work out, saying what to do ``instead``."""
+    too large to work out."""
     out = before = known = np.empty(0)
     left = np.empty(0, dtype=bool)
     short, reached = "", "it could take none"
-    for level in LEVELS:
+    for level in levels:
         try:
             got, off = value(level)
         except Unaffordable as error:
@@ -1254,5 +1263,5 @@ def settled(
     raise NotSettled(
         f"{short}Lives and repairs that are not exponential are followed "
         "closer and closer, until two levels in a row agree, and "
-        f"{reached}.{instead}"
+        f"{reached}."
     )

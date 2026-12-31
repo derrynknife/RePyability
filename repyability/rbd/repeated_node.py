@@ -2,12 +2,13 @@ import numpy as np
 
 from repyability.utils.checks import simulation_options, whole_number
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._from_zero import from_zero
 from ._life_routes import LifeRoutes
 from ._mean_lifetime import mean_lifetime, model_kinks, model_knots
-from ._sampling import RowSampler, inverse_sampler
+from ._sampling import RowSampler, drawn_lives, inverse_sampler
 
 REPEATED_NODE_TYPES = {"parallel", "series"}
 PARALLEL = 1
@@ -23,6 +24,7 @@ def _any_of(p, repeats: int):
         return -np.expm1(repeats * np.log1p(-np.asarray(p)))
 
 
+@owns_models
 @refuse_removed_names
 class RepeatedNode(LifeRoutes):
     """Independent identical copies of one component, in series or parallel.
@@ -102,8 +104,8 @@ class RepeatedNode(LifeRoutes):
             The ``size`` lifetimes, shape ``(size,)``.
         """
         with numpy_seed(seed):
-            draws = self.model.random(size * self.repeats)
-        randoms = np.asarray(draws).reshape(size, self.repeats)
+            draws = drawn_lives(self.model, size * self.repeats)
+        randoms = draws.reshape(size, self.repeats)
         if self.kind == SERIES:
             # If repetition is in series, then a random event will be the
             # smallest of all the events in series. i.e. when the first item

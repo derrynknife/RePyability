@@ -26,6 +26,7 @@ from repyability.rbd._demands import (
 )
 from repyability.rbd.serialisation import rbd_from_json, rbd_to_json
 from repyability.tests.catalogue import E, W
+from repyability.utils.own_models import own
 
 FIXED = surv.FixedEventProbability.from_params
 ONE = [("s", "a"), ("a", "t")]
@@ -522,7 +523,7 @@ def test_a_probability_of_0_leaves_the_life():
             }
         },
     )
-    assert rbd.components["a"].reliability is LIFE
+    assert rbd.components["a"].reliability is own(LIFE)
 
 
 def test_every_demand_fails_it_with_a_probability_of_1():
@@ -969,3 +970,111 @@ def test_a_window_past_the_coarsest_grid_is_refused():
     )
     with pytest.raises(NotImplementedError, match="by simulation"):
         curve(life, E([1.0]), 50_000.0)
+
+
+# -- dead on arrival -----------------------------------------------------
+
+DEAD = W([100.0, 2.0], f0=0.4)
+DATES = [30.0 * k for k in range(1, 7)]
+
+
+@pytest.mark.parametrize(
+    "demand", [{"times": DATES}, {"plan": PLAN}], ids=["times", "plan"]
+)
+def test_a_life_that_may_be_dead_on_arrival_is_drawn_so(demand):
+    """From new, 4 in 10 fail as they are put in, and the others live as the
+    life without them; at an age, a unit has outlived it."""
+    life = built(demand, reliability=DEAD).components["a"].reliability
+    sound = built(demand, reliability=W([100.0, 2.0]))
+    sound = sound.components["a"].reliability
+    for t0 in (0.0, 17.0, 60.0):
+        for u in (0.601, 0.8, 1.0):
+            assert life.life_left(t0, 0.0, u) == 0.0
+        for u in (0.05, 0.3, 0.59):
+            right = sound.life_left(t0, 0.0, u / 0.6)
+            assert life.life_left(t0, 0.0, u) == pytest.approx(right)
+            aged = sound.life_left(t0, 25.0, u)
+            assert life.life_left(t0, 25.0, u) == pytest.approx(aged)
+
+
+def stepped_down_time(n, p, mean, end):
+    """The expected downtime to ``end`` of units of the life ``DEAD``,
+    followed in ``n`` steps by when each was put in: those that work, and
+    those in their repairs."""
+    h = end / n
+    lasts = np.exp(-((np.arange(n + 1) * h / 100.0) ** 2))
+    lasts = lasts[1:] / lasts[:-1]
+    met = {round(t / h) for t in DATES}
+    works, repairs, down = np.zeros(n + 1), 0.4, 0.0
+    works[0] = 0.6
+    for k in range(1, n + 1):
+        still = works[:k] * lasts[k - 1 :: -1]  # noqa: E203
+        worn = works[:k].sum() - still.sum()
+        failed = p * still.sum() if k in met else 0.0
+        works[:k] = still * (1.0 - p) if k in met else still
+        back = repairs * -math.expm1(-h / mean)
+        works[k] = 0.6 * back
+        before = repairs
+        repairs += worn - 0.6 * back
+        down += 0.5 * h * (before + repairs)
+        repairs += failed
+    return down
+
+
+def test_the_unavailability_of_units_dead_on_arrival():
+    """Against the units followed in steps, whose error halves with them."""
+    p, mean, end = 0.2, 5.0, 200.0
+    coarse, fine = (stepped_down_time(n, p, mean, end) for n in (2000, 4000))
+    right = 2.0 * fine - coarse
+    demand = {"probability": p, "times": DATES}
+    unit = {"reliability": DEAD, "repairability": E([1.0 / mean])}
+    rbd = RepairableRBD(ONE, {"a": {**unit, "demand": demand}})
+    run = rbd.availability(
+        end,
+        mc_samples=1500,
+        seed=20261227,
+        engine="python",
+        control_variate=False,
+    )
+    down = end - run.uptimes
+    error = down.std(ddof=1) / math.sqrt(down.size)
+    assert right / end == pytest.approx(0.1163, abs=1e-4)
+    assert abs(down.mean() - right) < 5.0 * error
+
+
+# -- put in at a demand --------------------------------------------------
+
+
+@pytest.mark.parametrize("life", [None, LIFE], ids=["alone", "with a life"])
+def test_a_unit_put_in_at_a_demand_does_not_meet_it(life):
+    """Whichever side of the demand rounding puts the time it is put in."""
+    times = [round(0.7 * k, 1) for k in range(1, 200)]
+    if life is None:
+        drawn = DemandTimesLife(0.5, times)
+    else:
+        drawn = LifeWithPlannedDemands(life, 0.5, times=times)
+    sides = set()
+    for k in range(1, 199):
+        t0 = 0.7 * k
+        sides.add(np.sign(t0 - times[k - 1]))
+        # Fails at the first demand it meets.
+        u = 0.01 if life is None else 0.9
+        assert drawn.life_left(t0, 0.0, u) == pytest.approx(
+            times[k] - t0, rel=1e-9
+        )
+    assert -1.0 in sides  # some a rounding before their demand
+
+
+def test_every_other_demand_fails_a_unit_back_as_the_next_comes():
+    """Failing at every demand it meets, a unit repaired in just the time
+    between them is back as the next comes, and fails at the one after."""
+    times = [round(0.7 * k, 1) for k in range(1, 200)]
+    unit = {
+        "reliability": FIXED(1.0),
+        "demand_times": times,
+        "repairability": surv.ExactEventTime.from_params([0.7]),
+    }
+    run = RepairableRBD(ONE, {"a": unit}).availability(
+        140.0, mc_samples=1, seed=1, engine="python", control_variate=False
+    )
+    assert run.system_failures == 100

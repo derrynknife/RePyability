@@ -17,9 +17,7 @@ from repyability import (
     CCFGroup,
     Network,
     NodeState,
-    NonRepairable,
     NonRepairableRBD,
-    Opportunities,
     PhasedMission,
     RepairableRBD,
     StandbyModel,
@@ -194,23 +192,13 @@ def test_the_spares_demand_values_are_properties():
     assert demand.std == pytest.approx(np.sqrt(10.0), rel=1e-4)
 
 
-def test_what_0_22_deprecates_goes_in_0_23():
-    # What 0.20 deprecated went in 0.21 (test_removed_in_0_21.py). 0.21
-    # deprecated nothing, so 0.22 removes nothing. 0.22 deprecates two
-    # things, for 0.23 to refuse (NEXT_REMOVAL): a life's times taken as
-    # hours, at stops on dates, where it names no unit of time and there is
-    # no plan (_shutdowns._Layout: refuse there with require_calendar); and
-    # a forecast's policy timed from another day or plan
-    # (_site_policy.on_a_forecast). This fails as a reminder once the version
-    # reaches the next removal.
+def test_nothing_is_deprecated_for_0_24_to_remove():
+    # What 0.22 deprecated went in 0.23 (test_removed_in_0_23.py), which
+    # deprecates nothing. This fails as a reminder once the version reaches
+    # the next removal.
     version = tuple(map(int, __version__.split(".")))
     assert version < tuple(map(int, NEXT_REMOVAL.split(".")))
-    assert NEXT_REMOVAL == "0.23"
-    part = NonRepairable(W([1000, 2.5]), planned_cost=1.0, unplanned_cost=5.0)
-    with pytest.warns(
-        FutureWarning, match="From 0.23 this refuses: give unit"
-    ):
-        part.optimal_opportunity_policy(Opportunities(), now="2027-01-01")
+    assert NEXT_REMOVAL == "0.24"
 
 
 def test_a_deprecation_warns_until_the_next_removal():
@@ -231,6 +219,9 @@ def test_a_deprecation_warns_until_the_next_removal():
         FutureWarning, match=f"use pkg.f, as.*in {NEXT_REMOVAL}"
     ):
         deprecation.moved("repyability.f", "pkg.f", "it is there")
+    match = f"hours. From {NEXT_REMOVAL} this refuses: give unit="
+    with pytest.warns(FutureWarning, match=match):
+        deprecation.refuses_from("Taken as hours.", "give unit=.")
 
 
 def test_an_uncertainty_result_shows_a_summary():

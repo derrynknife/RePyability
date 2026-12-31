@@ -13,8 +13,9 @@ whose repairs are anything from worthless to partial:
 - **Imperfect repair** (generalized renewal / Kijima virtual-age) — each repair
   rejuvenates the unit *partially* (a restoration factor ``0 < q < 1``), so
   failures still accelerate, but more slowly than under minimal repair.
-  ``E[N(t)]`` has no closed form here and is estimated by (seeded) simulation
-  from a fitted surpyval ``GeneralizedRenewal`` model as ``model.mcf(t)``.
+  ``E[N(t)]`` has no closed form here and is worked out numerically, by a
+  surpyval renewal model (``GeneralizedRenewal``, say) as ``model.mcf(t)``,
+  or estimated by (seeded) simulation where a number of histories is given.
 
 Minimal repair is the ``q = 1`` edge of imperfect repair; perfect repair
 (``q = 0``, a full renewal each time) is the ``NonRepairable`` boundary.
@@ -29,7 +30,7 @@ Minimising ``g`` gives the optimal overhaul/replacement interval (the
 Barlow-Hunter policy). A finite optimum exists only when the unit wears out
 (``E[N(t)]`` growing super-linearly); otherwise repairs never become frequent
 enough for renewal to pay and the optimal interval is infinite (reported as
-``inf`` for an analytic model; the simulated search is bounded by a horizon
+``inf`` for an analytic model; the search for any other is bounded by a horizon
 and returns the horizon instead).
 
 ``Repairable`` also prices a *failure-limit* policy: repair the first
@@ -38,7 +39,7 @@ rate ``(cr * (n - 1) + co) / E[T_n]``, where ``E[T_n]``, the expected time to
 the ``n``-th failure, is exact for an analytic (minimal-repair) model (in
 closed form for a power law, as ``minimal_repair_time_to_nth_failure``
 gives it, and by quadrature for any other ``cif``, such as Cox-Lewis's) and
-simulated from an imperfect-repair model.
+simulated for an imperfect-repair model.
 
 Contrast with ``NonRepairable``, which models renewal *by replacement* ("as
 good as new") and the age-replacement policy. RBD components are assumed to
@@ -47,9 +48,11 @@ model — ``Repairable`` is a standalone component-level tool.
 """
 
 import warnings
-from typing import Optional, Union
+from functools import cached_property
+from typing import Any, Optional, Union
 
 import numpy as np
+from scipy.interpolate import CubicSpline
 from scipy.optimize import minimize_scalar
 from scipy.special import gammaln
 
@@ -67,10 +70,11 @@ from repyability.rbd._processes import (
 )
 from repyability.rbd.routes import AnalysisRoutes, Refused
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import numpy_seed, outside_level
 
-# Simulation draws used to estimate E[N(t)] for a simulation-backed
-# (imperfect-repair) model. Ignored for analytic (``cif``) models.
+# Simulation draws used to estimate E[N(t)] where it can only be simulated, and
+# E[T_n] for an imperfect-repair model. Ignored for analytic (``cif``) models.
 _DEFAULT_N_SIMULATIONS = 1000
 
 # Default largest failure count searched by the replace-at-N-th-failure policy.
@@ -136,16 +140,20 @@ def minimal_repair_time_to_nth_failure(
     return float(alpha * np.exp(gammaln(n + 1.0 / beta) - gammaln(n)))
 
 
-# Default search horizon for the simulated optimum, as a multiple of the
+# Default search horizon for imperfect repair's optimum, as a multiple of the
 # baseline mean-time-to-first-failure. Imperfect repair pushes the optimal
-# renewal interval to several times that mean; simulating much farther is both
-# slow and numerically unstable (the virtual-age process asymptotes), so the
-# horizon is bounded and exposed as ``max_interval``.
+# renewal interval to several times that mean; following it much farther is
+# slow (and a simulation numerically unstable, as the virtual-age process
+# asymptotes), so the horizon is bounded and exposed as ``max_interval``.
 _DEFAULT_HORIZON_MULTIPLE = 15.0
 
 # How many times the overhaul search may halve its horizon to stay within
-# what surpyval's simulator can resolve (see Repairable._optimise_simulated).
+# what surpyval can resolve (see Repairable._optimise_simulated).
 _MAX_HORIZON_HALVINGS = 12
+
+# The ages either side of the best are near enough to it, for its minimum to be
+# read off a curve through them, where they cost no more than this share more.
+_NEAR_THE_BEST = 1e-3
 
 
 def _cut_short(caught: warnings.WarningMessage) -> bool:
@@ -163,7 +171,7 @@ _TAKES = (
     "Repairable takes a surpyval Poisson process (HPP, CrowAMSAA, Duane "
     "or CoxLewis), whose cif(t) is the expected number of failures by "
     "age t, or a surpyval renewal process (GeneralizedRenewal, "
-    "GeneralizedOneRenewal, ARA or ARI), whose mcf is simulated; or a "
+    "GeneralizedOneRenewal, ARA or ARI), whose mcf is that number; or a "
     "model of your own with cif(t) or mcf(t, items=..., random_state=...)"
 )
 
@@ -193,6 +201,7 @@ def _check_surpyval_model(model) -> None:
     )
 
 
+@owns_models
 @refuse_removed_names
 class Repairable:
     """Repairable component with optimal overhaul and failure-limit policies.
@@ -228,17 +237,19 @@ class Repairable:
         - ``cif(t)``: an analytic cumulative intensity (minimal repair),
           e.g. a surpyval ``CrowAMSAA`` or ``Duane`` model (fitted, or
           built with ``from_params``) or a fitted ``HPP``; or
-        - ``mcf(t, items=..., random_state=...)``: a simulation-estimated mean
-          cumulative function (imperfect repair), e.g. a surpyval
-          ``GeneralizedRenewal`` (Kijima I/II) model, fitted or built with
-          ``from_params``.
+        - ``mcf(t, items=..., random_state=...)``: a mean cumulative
+          function (imperfect repair). A surpyval renewal model's
+          (``GeneralizedRenewal``, Kijima I or II, ``ARA``, ``ARI`` or
+          ``GeneralizedOneRenewal``, fitted or built with ``from_params``)
+          is worked out, to about 1e-6 of itself, unless a number of
+          histories (``mc_samples``) asks for a simulation; a model of
+          your own is always asked for a simulated one.
 
-        If both are present ``cif`` is used (analytic, exact). For a
-        simulation-backed model the failure-count methods
+        If both are present ``cif`` is used (analytic, exact). For any
+        model but an analytic one the failure-count methods
         (``expected_time_to_nth_failure()`` and the failure-limit policy)
-        also call the model's ``count_terminated_simulation``, which
-        surpyval's simulation-backed models provide; for an analytic one
-        they are exact.
+        call the model's ``count_terminated_simulation``, which surpyval's
+        renewal models provide; for an analytic one they are exact.
 
     Attributes
     ----------
@@ -270,9 +281,7 @@ class Repairable:
     (3420.0, 0.8772)
 
     Imperfect repair (Kijima I with restoration factor ``q = 0.5``) has no
-    closed-form ``E[N(t)]``, so it is simulated; pass a ``seed`` for a
-    reproducible result. The cost rate is flat near its minimum, so the
-    interval found varies from run to run far more than the cost rate:
+    closed-form ``E[N(t)]``, but it can be worked out:
 
     >>> import surpyval as surv
     >>> from surpyval.recurrent import GeneralizedRenewal
@@ -281,13 +290,9 @@ class Repairable:
     ... )
     >>> unit = Repairable(grp)
     >>> unit.set_repair_and_overhaul_costs(cr=1.0, co=5.0)
-    >>> policy = unit.optimal_overhaul_policy(
-    ...     seed=1, mc_samples=100, max_interval=600.0
-    ... )
-    >>> bool(250 < policy.interval < 400)
-    True
-    >>> bool(0.034 < policy.cost_rate < 0.037)
-    True
+    >>> policy = unit.optimal_overhaul_policy()
+    >>> round(policy.interval, 1), round(policy.cost_rate, 5)
+    (327.9, 0.03559)
     """
 
     def __init__(self, model):
@@ -298,18 +303,18 @@ class Repairable:
             raise ValueError(
                 "model must expose cif() (analytic cumulative intensity, e.g. "
                 "a surpyval recurrence model such as CrowAMSAA) or mcf() (a "
-                "simulation-estimated mean cumulative function, e.g. a fitted "
-                "GeneralizedRenewal)"
+                "mean cumulative function, e.g. a fitted GeneralizedRenewal)"
             )
         self.model = model
 
     @property
     def is_simulated(self) -> bool:
-        """Whether ``E[N(t)]`` is estimated by simulation.
+        """Whether ``E[N(t)]`` can only be estimated by simulation.
 
-        ``True`` for an ``mcf``-only (imperfect-repair) model, whose
-        methods honour ``seed``, ``mc_samples`` and ``max_interval``;
-        ``False`` for an analytic ``cif`` model, whose methods ignore them.
+        ``False`` for an analytic ``cif`` model, and for a surpyval renewal
+        model (imperfect repair) of a life that may end at any time, which
+        is simulated only where a number of histories (``mc_samples``) is
+        given; ``True`` for any other.
 
         Examples
         --------
@@ -318,15 +323,37 @@ class Repairable:
         >>> Repairable(CrowAMSAA.from_params([100.0, 1.5])).is_simulated
         False
         """
-        return not self._analytic
+        return not (self._analytic or self._works_out)
+
+    @cached_property
+    def _works_out(self) -> bool:
+        """Whether the model is a surpyval renewal process that works its
+        ``E[N(t)]`` out (it does not for a life of set times, say)."""
+        if not is_renewal_process(self.model):
+            return False
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                self.model.mcf(1e-3 * self._timescale(), method="exact")
+            except ValueError:
+                return False
+        return True
+
+    def _runs(self, mc_samples: Optional[int]) -> Optional[int]:
+        """How many histories ``E[N(t)]`` is simulated with; None where it
+        is worked out."""
+        if self._analytic or (mc_samples is None and self._works_out):
+            return None
+        return _samples(mc_samples)
 
     def analysis_routes(self) -> AnalysisRoutes:
         """How each analysis of this unit is worked out, found without
         running it: exactly, numerically, by simulation, or not at all.
 
         It depends on the failure process (minimal repair's expected
-        failures are known; imperfect repair's are simulated) and on the
-        costs. A refusal's reason is the message the method raises.
+        failures are known; imperfect repair's are worked out numerically,
+        but the times to them are simulated) and on the costs. A refusal's
+        reason is the message the method raises.
 
         Returns
         -------
@@ -388,28 +415,47 @@ class Repairable:
             )
 
     def _expected_failures(
-        self, t, seed: Optional[int], n_simulations: int
+        self, t, seed: Optional[int], n_simulations: Optional[int]
     ) -> np.ndarray:
         """E[N(t)], the expected number of failures by age ``t``.
 
-        Analytic via ``cif`` for intensity models; a seeded simulation
-        estimate via ``mcf`` for imperfect-repair (renewal) models.
+        Analytic via ``cif`` for intensity models; via ``mcf`` for
+        imperfect-repair (renewal) models, worked out where
+        ``n_simulations`` is None and a seeded simulation estimate
+        otherwise.
         """
         if self._analytic:
             return np.asarray(self.model.cif(t), dtype=float)
-        return np.asarray(
-            self.model.mcf(t, items=n_simulations, random_state=seed),
-            dtype=float,
-        )
+        if n_simulations is not None:
+            return np.asarray(
+                self.model.mcf(t, items=n_simulations, random_state=seed),
+                dtype=float,
+            )
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                failures = np.asarray(
+                    self.model.mcf(t, method="exact"), dtype=float
+                )
+        except ValueError:
+            raise NotImplementedError(
+                "The expected number of failures by "
+                f"{float(np.max(t)):.6g} is not worked out for this model: "
+                "the time is too long for it, or its lifetime changes too "
+                "fast. Ask for a shorter time, or give mc_samples= to "
+                "simulate it."
+            ) from None
+        for warning in caught:
+            warnings.warn(
+                str(warning.message),
+                warning.category,
+                stacklevel=outside_level(),
+            )
+        return failures
 
-    def _expected_failures_scalar(
-        self, t: float, seed: Optional[int], n_simulations: int
-    ) -> float:
-        return float(
-            np.asarray(
-                self._expected_failures(t, seed, n_simulations), dtype=float
-            ).reshape(-1)[0]
-        )
+    def _expected_failures_scalar(self, t: float) -> float:
+        """``E[N(t)]`` of an analytic model at one age."""
+        return float(np.ravel(self._expected_failures(t, None, None))[0])
 
     def cost(
         self,
@@ -427,12 +473,13 @@ class Repairable:
         t : float or array_like
             The cycle length(s), in the model's time units.
         seed : int, optional
-            Seed for the simulation of a simulation-backed model (ignored
-            for an analytic one). ``None`` (the default) draws from numpy's
-            global RNG.
+            Seed for a simulation of ``E[N(t)]`` (ignored where it is
+            worked out). ``None`` (the default) draws from numpy's global
+            RNG.
         mc_samples : int, optional
-            Number of simulated histories used to estimate ``E[N(t)]``
-            (default 1000; ignored for an analytic model).
+            Simulate ``E[N(t)]``, with this many histories, rather than
+            work it out (ignored for an analytic model). A model that can
+            only be simulated (``is_simulated``) takes 1000 by default.
 
         Returns
         -------
@@ -444,6 +491,9 @@ class Repairable:
         ------
         ValueError
             If the costs have not been set.
+        NotImplementedError
+            If ``E[N(t)]`` is not worked out so far (a time too long for an
+            imperfect-repair model): give ``mc_samples``.
 
         Examples
         --------
@@ -456,7 +506,7 @@ class Repairable:
         >>> round(unit.cost(250.0), 2)
         1039.53
         """
-        n_simulations = _samples(mc_samples)
+        n_simulations = self._runs(mc_samples)
 
         self._require_costs()
         scalar_in = np.ndim(t) == 0
@@ -477,22 +527,23 @@ class Repairable:
         length (renewal-reward); ``t = 0`` gives ``inf``. This is the cost
         rate the overhaul policy minimises.
 
-        For a simulation-backed model a single simulation, run to the
-        largest ``t``, serves every age in the call, so pass all the ages
-        to be compared in one call: with a fixed ``seed``, the estimate at
-        an age depends on the largest age requested.
+        Where it is simulated, a single simulation, run to the largest
+        ``t``, serves every age in the call, so pass all the ages to be
+        compared in one call: with a fixed ``seed``, the estimate at an age
+        depends on the largest age requested.
 
         Parameters
         ----------
         t : float or array_like
             The overhaul interval(s), in the model's time units.
         seed : int, optional
-            Seed for the simulation of a simulation-backed model (ignored
-            for an analytic one). ``None`` (the default) draws from numpy's
-            global RNG.
+            Seed for a simulation of ``E[N(t)]`` (ignored where it is
+            worked out). ``None`` (the default) draws from numpy's global
+            RNG.
         mc_samples : int, optional
-            Number of simulated histories used to estimate ``E[N(t)]``
-            (default 1000; ignored for an analytic model).
+            Simulate ``E[N(t)]``, with this many histories, rather than
+            work it out (ignored for an analytic model). A model that can
+            only be simulated (``is_simulated``) takes 1000 by default.
 
         Returns
         -------
@@ -504,6 +555,8 @@ class Repairable:
         ------
         ValueError
             If the costs have not been set.
+        NotImplementedError
+            As for ``cost()``.
 
         Examples
         --------
@@ -516,7 +569,7 @@ class Repairable:
         >>> [round(float(g), 4) for g in unit.cost_rate([1000.0, 3420.0])]
         [1.3162, 0.8772]
         """
-        n_simulations = _samples(mc_samples)
+        n_simulations = self._runs(mc_samples)
 
         self._require_costs()
         scalar_in = np.ndim(t) == 0
@@ -526,23 +579,15 @@ class Repairable:
             out = (self.cr * lam + self.co) / tt
         return out.item() if scalar_in else out
 
-    def _g(self, t: float, seed: Optional[int], n_simulations: int) -> float:
-        """Cost rate at a scalar ``t > 0`` (float in, float out)."""
-        return (
-            self.cr * self._expected_failures_scalar(t, seed, n_simulations)
-            + self.co
-        ) / t
-
     def _optimise_analytic(self) -> tuple[float, float]:
         """Analytic optimum for an intensity (``cif``) model; the interval is
         ``inf`` (with the limiting repair-only cost rate) when overhauls never
         pay."""
 
-        def enf(t: float) -> float:
-            return self._expected_failures_scalar(t, None, 0)
+        enf = self._expected_failures_scalar
 
         def g(t: float) -> float:
-            return self._g(t, None, 0)
+            return (self.cr * enf(t) + self.co) / t
 
         # At a finite optimum the cumulative repair spend is comparable to the
         # overhaul cost (for a power law, Lambda(t*) = co/(cr*(b-1))), so first
@@ -598,18 +643,25 @@ class Repairable:
 
         The baseline mean-time-to-first-failure sets the scale (the optimal
         renewal interval is a small multiple of it); for a baseline some of
-        whose units never fail, the mean of those that fail. Falls back to
-        1.0 if the model does not expose a baseline mean.
+        whose units never fail, a typical time of those that fail. Falls
+        back to 1.0 if the model does not expose such a baseline.
         """
-        baseline = getattr(self.model, "model", None)
-        if baseline is not None and hasattr(baseline, "mean"):
-            try:
-                m = failure_time_scale(baseline)
-                if np.isfinite(m) and m > 0.0:
-                    return m
-            except MODEL_ERRORS:
-                pass
-        return 1.0
+        baseline: Any = getattr(self.model, "model", None)
+        scale = np.nan
+        try:
+            if hasattr(baseline, "mean"):
+                scale = failure_time_scale(baseline)
+            elif hasattr(baseline, "next_failure_mean"):
+                # (An intensity, as an ARI model's.)
+                scale = np.ravel(baseline.next_failure_mean(0.0))[0]
+                if not np.isfinite(scale):
+                    fail = 1.0 - np.ravel(baseline.next_failure_none(0.0))[0]
+                    scale = np.ravel(
+                        baseline.next_failure_qf(0.5 * fail, 0.0)
+                    )[0]
+        except MODEL_ERRORS:
+            pass
+        return float(scale) if np.isfinite(scale) and scale > 0.0 else 1.0
 
     def _resolvable_age(self) -> Optional[float]:
         """An age up to which surpyval's simulator resolves every failure.
@@ -654,11 +706,7 @@ class Repairable:
         there.
         """
         with numpy_seed(seed):
-            start = (
-                _DEFAULT_HORIZON_MULTIPLE * self._timescale()
-                if max_interval is None
-                else float(max_interval)
-            )
+            start = self._search_to(max_interval)
             floor = self._resolvable_age()
             horizon = start
             for attempt in range(_MAX_HORIZON_HALVINGS + 1):
@@ -683,34 +731,132 @@ class Repairable:
             warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
         i = int(np.nanargmin(rates))
         if i == len(grid) - 1:
-            if horizon < start:
-                reason = (
-                    f"({horizon:.6g}), shortened from {start:.6g} to what the "
-                    "simulation can resolve for this model: the optimum lies "
-                    "beyond it, or overhauls never pay, and the simulation "
-                    "cannot tell which"
-                )
-            else:
-                reason = (
-                    f"({horizon:.6g}): the optimum lies beyond it, or "
-                    "overhauls never pay. Raise max_interval to search further"
-                )
-            warnings.warn(
-                "The cost rate is still falling at the search horizon "
-                f"{reason}; the horizon is returned.",
-                stacklevel=outside_level(),
-            )
+            self._warn_still_falling(horizon, start)
         return float(grid[i]), float(rates[i])
+
+    def _search_to(self, max_interval: Optional[float]) -> float:
+        """How far a search for the best interval looks."""
+        if max_interval is not None:
+            return float(max_interval)
+        return _DEFAULT_HORIZON_MULTIPLE * self._timescale()
+
+    @staticmethod
+    def _warn_still_falling(horizon: float, asked: float) -> None:
+        """Warns that the best interval found is the last looked at."""
+        if horizon < asked:
+            reason = (
+                f"({horizon:.6g}), shortened from {asked:.6g} to what can "
+                "be resolved for this model: the optimum lies beyond it, "
+                "or overhauls never pay, and the search cannot tell which"
+            )
+        else:
+            reason = (
+                f"({horizon:.6g}): the optimum lies beyond it, or "
+                "overhauls never pay. Raise max_interval to search further"
+            )
+        warnings.warn(
+            "The cost rate is still falling at the search horizon "
+            f"{reason}; the horizon is returned.",
+            stacklevel=outside_level(),
+        )
+
+    def _optimise_worked_out(
+        self, max_interval: Optional[float]
+    ) -> tuple[float, float]:
+        """Optimum for an imperfect-repair model whose ``E[N(t)]`` is worked
+        out: the least cost rate at some ages up to the horizon, and then its
+        minimum between the ages beside that one.
+
+        The ages are taken in turn, each time half as far again. A wearing
+        unit's failures soon run to many thousands, and take long to work out;
+        but they only add up, so past an age by which the cycle costs ``c``, no
+        interval up to the horizon costs less than ``c / horizon`` per unit
+        time: where that is no less than the least found, the search is done.
+        It ends sooner, with a warning, where ``E[N(t)]`` cannot be worked out
+        as far.
+        """
+
+        def rate(at: np.ndarray) -> np.ndarray:
+            return np.asarray(self.cost_rate(at))
+
+        horizon = self._search_to(max_interval)
+        ages = horizon * np.logspace(-2.5, 0.0, 250)
+        rates = np.empty(0)
+        with warnings.catch_warnings():
+            # (What matters is said of the best, below.)
+            warnings.simplefilter("ignore")
+            for reach in 1.5 ** np.arange(-4.0, 1.0):
+                n = np.searchsorted(ages, reach * horizon, side="right")
+                try:
+                    further = rate(ages[len(rates) : n])
+                except NotImplementedError:
+                    if not len(rates):
+                        raise
+                    break
+                rates = np.append(rates, further)
+                if rates[-1] * ages[n - 1] >= horizon * rates.min():
+                    break
+            ages = ages[: len(rates)]
+            if not np.isfinite(rates).any():
+                raise Refused(
+                    "the expected number of failures of this model is "
+                    "infinite however short the time: each repair leaves the "
+                    "unit so much worse than the one before that infinitely "
+                    "many failures could come at once. So is the cost of "
+                    "every interval. Ask for optimal_failure_limit_policy, "
+                    "or for the cost with mc_samples=, whose simulation cuts "
+                    "such histories short."
+                )
+            i = int(np.argmin(rates))
+            falling = i == len(ages) - 1
+            best = (
+                float(ages[i])
+                if falling
+                else self._between_the_ages(rate, ages, rates)
+            )
+        if falling:
+            self._warn_still_falling(best, horizon)
+        return best, float(rate(np.array([best]))[0])
+
+    @staticmethod
+    def _between_the_ages(rate, ages: np.ndarray, rates: np.ndarray) -> float:
+        """The age of the least cost rate, from the ``rates`` at some
+        ``ages`` in order (the least not at the last): finer ages are taken
+        between the two next to the best until those cost next to nothing
+        more, and then the minimum of a cubic spline through them."""
+        while True:
+            known = np.isfinite(rates)
+            ages, rates = ages[known], rates[known]
+            i = int(np.argmin(rates))
+            lower, upper = max(i - 1, 0), min(i + 1, len(ages) - 1)
+            beside = max(rates[lower], rates[upper])
+            if (
+                beside <= (1.0 + _NEAR_THE_BEST) * rates[i]
+                or ages[upper] - ages[lower] <= 1e-9 * ages[upper]
+            ):
+                break
+            ages = np.union1d(
+                np.linspace(ages[lower], ages[upper], 33), ages[i]
+            )
+            rates = rate(ages)
+        curve = CubicSpline(ages, rates)
+        flat = curve.derivative().roots(extrapolate=False)
+        flat = flat[(ages[lower] <= flat) & (flat <= ages[upper])]
+        if not len(flat):
+            return float(ages[i])
+        return float(flat[np.argmin(curve(flat))])
 
     def _optimise(
         self,
         seed: Optional[int],
-        n_simulations: int,
+        n_simulations: Optional[int],
         max_interval: Optional[float],
     ) -> tuple[float, float]:
         self._require_costs()
         if self._analytic:
             return self._optimise_analytic()
+        if n_simulations is None:
+            return self._optimise_worked_out(max_interval)
         return self._optimise_simulated(seed, n_simulations, max_interval)
 
     def find_optimal_overhaul_interval(
@@ -734,36 +880,42 @@ class Repairable:
         falling as the interval grows. ``seed``, ``mc_samples`` and
         ``max_interval`` are ignored.
 
-        For a simulation-backed (imperfect-repair) model, ``E[N(t)]`` is
-        estimated by a single simulation over 250 log-spaced ages from
-        ``horizon / 10**2.5`` to the search horizon, and the cheapest of
-        those ages is returned (no refinement). The horizon is
-        ``max_interval``, shortened if need be to what surpyval's simulator
-        can resolve: close to minimal repair (``q`` near 1) the unit's
+        For an imperfect-repair (``mcf``) model, ``E[N(t)]`` is worked out
+        at 250 log-spaced ages from ``horizon / 10**2.5`` to the search
+        horizon, and the least cost rate is found between them. With
+        ``mc_samples`` (or for a model that can only be simulated) it is
+        estimated at those ages by a single simulation instead, and the
+        cheapest of them is returned: the cost rate is flat near its
+        minimum, so that interval varies from run to run far more than its
+        cost rate.
+
+        The horizon is ``max_interval``, shortened if need be to what can be
+        resolved. Close to minimal repair (``q`` near 1) a simulated unit's
         virtual age can reach ages where the baseline survival function
-        underflows double precision, surpyval then ends those simulated
-        histories early, and the simulated ``E[N(t)]`` would stop growing
-        and drag the optimum out to the horizon. So while the simulation is
-        cut short, the horizon is halved, down to no less than the age at
-        which the baseline survival is 1e-10 (below which, for Kijima I or
-        II with ``q <= 1``, it resolves every failure). The result is never
-        ``inf``: if the cost rate is still falling at the horizon (the
-        optimum lies beyond it, or there is none), the horizon itself is
-        returned with a warning.
+        underflows double precision, surpyval then ends those histories
+        early, and the simulated ``E[N(t)]`` would stop growing and drag the
+        optimum out to the horizon. So while the simulation is cut short,
+        the horizon is halved, down to no less than the age at which the
+        baseline survival is 1e-10 (below which, for Kijima I or II with
+        ``q <= 1``, it resolves every failure). The result is never ``inf``:
+        if the cost rate is still falling at the horizon (the optimum lies
+        beyond it, or there is none), the horizon itself is returned with a
+        warning.
 
         Parameters
         ----------
         seed : int, optional
-            Seed for a reproducible simulation (simulation-backed models
-            only). ``None`` (the default) draws from numpy's global RNG.
+            Seed for a simulation (ignored where nothing is simulated).
+            ``None`` (the default) draws from numpy's global RNG.
         mc_samples : int, optional
-            Number of simulated histories used to estimate ``E[N(t)]``
-            (default 1000; simulation-backed models only).
+            Simulate ``E[N(t)]``, with this many histories, rather than
+            work it out (ignored for an analytic model). A model that can
+            only be simulated (``is_simulated``) takes 1000 by default.
         max_interval : float, optional
-            The search horizon (simulation-backed models only), shortened if
-            the simulation cannot resolve it (see above). By default 15
-            times the mean of the model's baseline lifetime distribution
-            (``model.model.mean()``), or 15 if there is none.
+            The search horizon (ignored for an analytic model), shortened
+            if it cannot be resolved (see above). By default 15 times the
+            mean time to the first failure, or 15 for a model of your own
+            that does not give it (as ``model.model.mean()``).
 
         Returns
         -------
@@ -774,16 +926,18 @@ class Repairable:
         Raises
         ------
         ValueError
-            If the costs have not been set.
+            If the costs have not been set, or if the expected number of
+            failures is infinite however short the time (some units that
+            each repair leaves worse).
 
         Warns
         -----
         UserWarning
-            For a simulation-backed model, if the cost rate is still falling
+            For any but an analytic model, if the cost rate is still falling
             at the search horizon, so the horizon returned is not a true
             optimum; the message says whether a larger ``max_interval``
-            could help, or the horizon was already shortened to what the
-            simulation can resolve.
+            could help, or the horizon was already shortened to what can be
+            resolved.
 
         Examples
         --------
@@ -797,9 +951,9 @@ class Repairable:
         >>> unit.find_optimal_overhaul_interval()
         inf
 
-        Simulated minimal repair (``q = 1``) lands near the closed-form
-        optimum ``alpha * (co / (cr * (beta - 1))) ** (1 / beta)``, here
-        ``100 * 5 ** 0.5 = 223.6``:
+        Minimal repair as the ``q = 1`` edge of imperfect repair has the
+        closed-form optimum ``alpha * (co / (cr * (beta - 1))) ** (1 /
+        beta)``, here ``100 * 5 ** 0.5 = 223.6``:
 
         >>> import surpyval as surv
         >>> from surpyval.recurrent import GeneralizedRenewal
@@ -808,11 +962,10 @@ class Repairable:
         ... )
         >>> unit = Repairable(grp)
         >>> unit.set_repair_and_overhaul_costs(cr=1.0, co=5.0)
-        >>> t = unit.find_optimal_overhaul_interval(seed=1, mc_samples=100)
-        >>> bool(abs(t - 223.6) < 25)  # a flat minimum: within about 10%
-        True
+        >>> round(unit.find_optimal_overhaul_interval(), 1)
+        223.6
         """
-        n_simulations = _samples(mc_samples)
+        n_simulations = self._runs(mc_samples)
 
         return self._optimise(seed, n_simulations, max_interval)[0]
 
@@ -840,15 +993,14 @@ class Repairable:
         Parameters
         ----------
         seed : int, optional
-            Seed for a reproducible simulation (simulation-backed models
-            only) and, with ``uncertainty``, for the draws. ``None`` (the
-            default) draws from numpy's global RNG.
+            Seed for a simulation, if there is one, and, with
+            ``uncertainty``, for the draws. ``None`` (the default) draws
+            from numpy's global RNG.
         mc_samples : int, optional
-            Number of simulated histories used to estimate ``E[N(t)]``
-            (default 1000; simulation-backed models only).
+            Simulate ``E[N(t)]``, with this many histories, rather than
+            work it out, as for ``find_optimal_overhaul_interval()``.
         max_interval : float, optional
-            The search horizon (simulation-backed models only), shortened if
-            the simulation cannot resolve it; see
+            The search horizon (ignored for an analytic model); see
             ``find_optimal_overhaul_interval()``.
         uncertainty : str or list, optional
             What is known of how sure the failure process is: ``"fit"``
@@ -856,11 +1008,11 @@ class Repairable:
             covariance), and a list of models is drawn from. The costs
             are held as given. By default None: the policy alone.
         n_draws : int, optional
-            With ``uncertainty``, the number of draws, by default 1000. A
-            simulation-backed model is simulated for each, all with one
-            seed, so that the spread is the parameters' as far as it can
-            be; but its interval, found on a flat cost, moves with the
-            simulation too (raise ``mc_samples`` to see less of that).
+            With ``uncertainty``, the number of draws, by default 1000.
+            With ``mc_samples`` each is simulated, all with one seed, so
+            that the spread is the parameters' as far as it can be; but its
+            interval, found on a flat cost, moves with the simulation too
+            (raise ``mc_samples`` to see less of that).
 
         Returns
         -------
@@ -869,10 +1021,10 @@ class Repairable:
             the long-run cost per unit time under it. When the interval is
             ``inf`` (never overhaul), ``cost_rate`` is the cost rate at the
             far end of the search grid, which approximates the limiting
-            rate of repairs alone, ``cr * E[N(t)] / t`` as ``t`` grows. For
-            a simulation-backed model, ``cost_rate`` is the simulated
-            estimate at the chosen interval. With ``uncertainty``, the
-            spread of both as ``uncertainty``.
+            rate of repairs alone, ``cr * E[N(t)] / t`` as ``t`` grows.
+            Where it is simulated, ``cost_rate`` is the estimate at the
+            chosen interval. With ``uncertainty``, the spread of both as
+            ``uncertainty``.
 
         Raises
         ------
@@ -885,7 +1037,7 @@ class Repairable:
         -----
         UserWarning
             As ``find_optimal_overhaul_interval()``: the cost rate is still
-            falling at a simulated search's horizon. With
+            falling at the search's horizon. With
             ``uncertainty``, once more for the draws, with how many of
             them it happens to.
 
@@ -925,7 +1077,7 @@ class Repairable:
         >>> round(float(np.mean(np.isinf(spread.samples))), 3)
         0.035
         """
-        n_simulations = _samples(mc_samples)
+        n_simulations = self._runs(mc_samples)
         if uncertainty is None:
             return self._overhaul_policy(seed, n_simulations, max_interval)
         from repyability.maintenance._uncertainty import with_uncertainty
@@ -951,12 +1103,13 @@ class Repairable:
             n_draws=n_draws,
             seed=seed,
             needs=("cif", "mcf"),
+            unanswered=(Refused,),
         )
 
     def _overhaul_policy(
         self,
         seed: Optional[int],
-        n_simulations: int,
+        n_simulations: Optional[int],
         max_interval: Optional[float],
     ) -> MaintenancePolicy:
         """The policy of ``optimal_overhaul_policy``, alone."""
@@ -991,7 +1144,7 @@ class Repairable:
 
         def hazard(t: float) -> float:
             with np.errstate(over="ignore"):
-                return self._expected_failures_scalar(t, None, 0)
+                return self._expected_failures_scalar(t)
 
         try:
             return np.array(
@@ -1032,12 +1185,16 @@ class Repairable:
                         achievable, items=n_simulations, random_state=seed
                     )
                     break
-                except (ValueError, FloatingPointError):
+                except (ValueError, FloatingPointError) as error:
+                    reason = error
                     achievable //= 2
             if result is None:
-                raise ValueError(
-                    "could not simulate the failure process; the model may be "
-                    "degenerate."
+                raise Refused(
+                    "the times to this model's failures cannot be simulated, "
+                    "so their expected values are not known (a failure that "
+                    "may never come has an infinite one). Ask for "
+                    "optimal_overhaul_policy, which does not need them. "
+                    f"surpyval says: {reason}"
                 )
         if achievable < max_failures:
             warnings.warn(
@@ -1081,7 +1238,7 @@ class Repairable:
         HPP; as [`minimal_repair_time_to_nth_failure`]
         [repyability.minimal_repair_time_to_nth_failure]), by quadrature
         for any other (Cox-Lewis's). ``seed`` and ``mc_samples`` are then
-        ignored. For a simulation-backed model it is estimated from a
+        ignored. For an imperfect-repair model it is estimated from a
         single count-terminated simulation of ``mc_samples`` failure
         histories (the model's ``count_terminated_simulation``), as the
         mean of their ``n``-th failure times.
@@ -1089,7 +1246,10 @@ class Repairable:
         If the simulation fails at a high failure count (surpyval's
         simulator can, for near-minimal repair), it is retried with the
         count halved until it succeeds, with a warning; ``ValueError`` is
-        then raised, as ``n`` failures were not reached.
+        then raised, as ``n`` failures were not reached. A model whose
+        units can stop failing for good (an ARI process of a falling
+        intensity) is refused: a failure that may never come has an
+        infinite expected time.
 
         Parameters
         ----------
@@ -1175,8 +1335,8 @@ class Repairable:
         (cost ``co``, renewing it) at the ``n``-th, so the long-run cost
         rate is ``(cr * (n - 1) + co) / E[T_n]``. ``E[T_1], ...,
         E[T_max_failures]`` are exact for an analytic (``cif``) model and
-        come from a single count-terminated simulation for a
-        simulation-backed one (see ``expected_time_to_nth_failure()``),
+        come from a single count-terminated simulation for an
+        imperfect-repair one (see ``expected_time_to_nth_failure()``),
         and the cheapest ``n`` is returned. For a power law with shape
         ``beta > 1`` the cost rate falls while ``n < (co - cr) / (cr
         (beta - 1))`` and rises after, so the best ``n`` is the smallest
@@ -1362,7 +1522,7 @@ class Repairable:
         ValueError
             If the costs are not set or an argument is out of range.
         NotImplementedError
-            For a simulation-backed (imperfect-repair) model: the policy
+            For an imperfect-repair (``mcf``) model: the policy
             needs the failures of a unit repaired minimally from any age.
 
         Examples

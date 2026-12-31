@@ -324,8 +324,8 @@ of 6 000 for `tolerance=0.0005`.
   (unless its units are exponential, when its own chain follows it, or it
   is a pair, cold or with a switch that never fails, which renewal
   equations do), whose
-  units then operate together; imperfect repair (but minimal repair,
-  which the exact methods take, its repairs taking time or not); and
+  units then operate together; imperfect repair (but Kijima I, minimal
+  repair included, never replaced, which the exact methods take); and
   inspections they do not take
   (tests that can last as long as their interval), whose failures are then
   revealed. It
@@ -359,21 +359,20 @@ comparison):
 | One crew, with age replacement | 0.980 | 3.5 | 1.3 | 5.5 | 1.6 |
 | Cold standby of three units (Weibull) | 0.987 | 81 | 18 | 6.3 | 2.4 |
 | Inspections that take time | 0.958 | 2.8 | 2.5 | 5.0 | 1.8 |
-| Imperfect repair (Kijima I, q = 0.5) | 0.946 | 1.4 | 1.0 | 1.2 | 1.5 |
 | An opportunistic maintenance group | 0.987 | 14.9 | 5.9 | 8.8 | 2.4 |
 
 It gains most where the system is a small step from its twin: a crew
 rarely busy, a spare rarely needed. Each controlled estimate was within 1.8
 standard errors of a plain run of 100 000 simulations. It is not the
-default: where the twin is far from the system (imperfect repair, above) it
-gains nothing for the time it takes. (The default takes a system's modules
+default: where the twin is far from the system (a unit repaired by Kijima
+II, whose twin is repaired as new) it gains nothing for the time it takes. (The default takes a system's modules
 instead, see [Conditional runs](#conditional-runs).)
 
 ## Conditional runs
 
 A system needs simulating when some of it does: a warm standby pair of
 units that wear and a switch that can fail, a nested RBD sharing a repair
-crew, a unit repaired imperfectly. The
+crew, a unit repaired by Kijima II. The
 rest is usually independent components, whose point availabilities and
 expected events are exact, and whose randomness is most of a plain run's
 error. `conditional=True` simulates only the *modules*, the nodes the exact
@@ -489,8 +488,8 @@ without the spread.
   the exact twin's stand-ins for the modules alongside them, with common
   random numbers: each simulation's expected values given the stand-ins'
   histories, whose mean is the twin's exact one, control the means (by as
-  much as the stand-ins follow the modules: little for a unit repaired
-  imperfectly, whose stand-in, repaired as new, drifts from it).
+  much as the stand-ins follow the modules: little for a unit repaired by
+  Kijima II, whose stand-in, repaired as new, drifts from it).
 
 What it gains depends on how much of the error the independent part makes.
 On the line above, most: 19 times. Where the modules' own failures make
@@ -712,18 +711,18 @@ worked out from the components' own failure probabilities, not as one less
 the reliability); through a numerical node, such as a cold-standby group of
 non-exponential units, to the [accuracy standard](../accuracy.md), however
 small too. Where a node has no exact or numerical reliability (warm standby
-with two Weibull pumps operating, say), `ff` refuses, and
+with four Weibull pumps operating and six spares that differ, say), `ff` refuses, and
 `unreliability_interval(x)` estimates `P(T <= x)` by simulation, to a
 relative precision, with methods that find rare failures:
 
 ```python
 from repyability import StandbyModel
 
-pump = surv.Weibull.from_params([1000, 1.5])
-pumps = StandbyModel([pump] * 4, k=2, dormancy_factor=0.3)
+pump, spare = surv.Weibull.from_params([1000, 1.5]), surv.Weibull.from_params([800, 1.5])
+pumps = StandbyModel([pump] * 4 + [spare], k=3, dormancy_factor=0.3)
 station = NonRepairableRBD([("s", "pumps"), ("pumps", "t")], {"pumps": pumps})
 tail = station.unreliability_interval(50.0, seed=1)
-tail.estimate                            # ~> 1.59e-06
+tail.estimate                            # ~> 6.23e-06
 tail.method, tail.n_samples              # ('subset', 570000)
 ```
 
@@ -922,7 +921,9 @@ replacement, in zero time or taking time; hidden failures found by
 periodic tests, in zero time or taking time, staggered, and with a coverage
 below 1 (a failure a test misses waits for a full test); fewer repair
 crews than components, the jobs waiting by priority; standby groups,
-cold, warm or hot, with switches that can fail; [Markov
+cold, warm or hot, with switches that can fail; [shelves of
+spares](spares.md#a-shelf-in-the-diagram) that the system's own components
+draw on, plain or under age or block replacement; [Markov
 components](repairable.md#markov-components) that start in a state they work
 in; nested RBDs of any size,
 each stepped to its next change as in Python; and the system's

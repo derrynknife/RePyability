@@ -42,6 +42,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
 )
 
@@ -76,6 +77,7 @@ from .uncertainty import (
     half_named,
     input_label,
     is_fit,
+    left_out,
     rebuilt_by_surpyval,
     require_levers,
     shares_fit,
@@ -254,16 +256,20 @@ def _alike(rbd) -> List[Any]:
     return [g for g in rbd.ccf_groups if not isinstance(g.model, Shocks)]
 
 
-def fitted(rbd) -> Dict[Hashable, Dict[str, str]]:
+def fitted(
+    rbd, out: Optional[Dict[str, Set[Hashable]]] = None
+) -> Dict[Hashable, Dict[str, str]]:
     """The uncertainty drawn when none is given: ``"fit"`` for every one
     of the components' models that is a surpyval fit with a parameter
     covariance, drawn once for all the nodes holding that fitted object in
     that role, and for a common-cause group's members carrying one model
     (``_alike``) together:
     ``{node or tuple of nodes: {role: "fit"}}``, by first node and role, a
-    node under as many keys as it has populations."""
+    node under as many keys as it has populations. Without the nodes
+    ``out``, by role."""
+    out = out or {}
     order = {node: i for i, node in enumerate(rbd.components)}
-    out: Dict[tuple, Dict[str, str]] = {}
+    drawn: Dict[tuple, Dict[str, str]] = {}
     for role in ROLES:
         parent: Dict[Hashable, Hashable] = {}
 
@@ -275,6 +281,8 @@ def fitted(rbd) -> Dict[Hashable, Dict[str, str]]:
 
         first: Dict[int, Hashable] = {}
         for node in rbd.components:
+            if node in out.get(role, ()):
+                continue
             model = _models(rbd, node, fit=True).get(role)
             if model is not None and is_fit(model):
                 parent[node] = node
@@ -288,18 +296,43 @@ def fitted(rbd) -> Dict[Hashable, Dict[str, str]]:
         for node in parent:
             together.setdefault(root(node), []).append(node)
         for nodes in together.values():
-            out.setdefault(tuple(nodes), {})[role] = FIT
+            drawn.setdefault(tuple(nodes), {})[role] = FIT
     # By their first node, then role: a node's own inputs where it comes.
     return {
         nodes[0] if len(nodes) == 1 else nodes: roles
         for nodes, roles in sorted(
-            out.items(),
+            drawn.items(),
             key=lambda item: (
                 order[item[0][0]],
                 ROLES.index(next(iter(item[1]))),
             ),
         )
     }
+
+
+def by_default(rbd) -> Dict[Hashable, Dict[str, str]]:
+    """``fitted``'s, as an analysis given no uncertainty takes it: with a
+    warning of each fit it leaves out (``uncertainty.left_out``)."""
+    models = {node: _models(rbd, node, fit=True) for node in rbd.components}
+
+    def label(role: str, nodes: tuple) -> str:
+        named = input_label("node", nodes)
+        return f"The {role} of {named[0].lower()}{named[1:]}"
+
+    return fitted(
+        rbd,
+        {
+            role: left_out(
+                {
+                    node: held[role]
+                    for node, held in models.items()
+                    if held.get(role) is not None
+                },
+                partial(label, role),
+            )
+            for role in ROLES
+        },
+    )
 
 
 def nested_fits(rbd) -> list:
@@ -317,12 +350,12 @@ def nested_fits(rbd) -> list:
     ]
 
 
-def require_fitted(rbd) -> None:
+def require_fitted(rbd, drawn: Optional[Mapping] = None) -> None:
     """Raise (``Refused``) unless some component's model is a surpyval
     fit with a parameter covariance, which the uncertainty is drawn from
-    by default (``fitted``): the message names the nested RBDs whose
-    fits are not drawn here, if any."""
-    if fitted(rbd):
+    by default (``drawn``, or else ``fitted``): the message names the
+    nested RBDs whose fits are not drawn here, if any."""
+    if fitted(rbd) if drawn is None else drawn:
         return
     inside = nested_fits(rbd)
     nested = (
@@ -401,8 +434,8 @@ def sources(
 
     given = uncertainty is not None
     if uncertainty is None:
-        require_fitted(rbd)
-        uncertainty = fitted(rbd)
+        uncertainty = by_default(rbd)
+        require_fitted(rbd, uncertainty)
     if not uncertainty:
         raise ValueError(
             "Give the uncertain nodes: uncertainty={node: 'fit'}, for "
@@ -907,6 +940,28 @@ def sobol(
     return first, total, variance
 
 
+#: Why a range over time is refused of a group followed in stages.
+_AFRESH = (
+    "its units would be followed in stages afresh for each draw of its life "
+    "or repair, which may take up to a minute each time. Draw other "
+    "components' models alone, or ask for the long run "
+    "(mean_availability_uncertainty)."
+)
+
+
+def _require_quick(rbd, uncertainty) -> None:
+    """Raise if a draw changes a component whose values over time take long
+    to follow (``_curves.followed_in_stages``)."""
+    from . import _curves
+
+    if not _curves.slow_over_time(rbd):
+        return
+    for item in sources(rbd, uncertainty)[0]:
+        for node in item.members:
+            if _curves.followed_in_stages(rbd, node):
+                raise NotImplementedError(f"Component {node!r}: {_AFRESH}")
+
+
 def _uncertainty(
     rbd, of: str, x, uncertainty, n_draws, seed, sampling, state
 ) -> UncertaintyResult:
@@ -915,6 +970,8 @@ def _uncertainty(
     from repyability.rbd import _repairable_uncertainty as drawn
 
     drawn.check(rbd, of, x, state)
+    if x is not None:
+        _require_quick(rbd, uncertainty)
     # Over time, every draw's diagram shares the curves of the
     # components no input draws.
     with rbd._keeping_curves():
@@ -1048,6 +1105,8 @@ def uncertainty_importance(
     # parameter_sensitivity's name for the cost rate is taken too (#232).
     of = drawn.QUANTITY_NAMES.get(of, of) if isinstance(of, str) else of
     drawn.check(rbd, of, x, state)
+    if method == "sobol" and x is not None:
+        _require_quick(rbd, uncertainty)
     return importance(
         rbd,
         x,
@@ -1278,6 +1337,7 @@ def _npv_uncertainty(
             "shares must be True or False (whether to split the NPV's "
             f"variance among the inputs); got {shares!r}."
         )
+    _require_quick(rbd, uncertainty)
     # The diagram's own value first: what it refuses, every draw would.
     nominal = rbd.expected_npv(horizon, **valued)
     inputs, groups = sources(rbd, uncertainty)

@@ -9,15 +9,16 @@ of age and of intensity (Reliability Engineering and System Safety 84,
 2004)."""
 
 import functools
+import itertools
 import math
 import os
 
 import numpy as np
 import surpyval as surv
-from scipy import special, stats
+from scipy import interpolate, linalg, special, stats
 from surpyval import recurrent
 
-from repyability import CCFGroup, RepairableRBD, Shocks
+from repyability import CCFGroup, Repairable, RepairableRBD, Shocks
 from repyability.tests.accuracy.repairable import SHAPES, TAKES
 from repyability.tests.accuracy.shared import (
     a_component,
@@ -237,6 +238,140 @@ def by_a_poisson_process(rng):
         yield failures_seen(rng, rbd, until, right, 0.0)
 
 
+def after_the_last(gone, until: float) -> tuple:
+    """Times to ``until``, and the failures expected by each of a unit whose
+    next failure goes by when its last was: ``gone(s, t)`` is the hazard it
+    has run through from a failure at ``s``, or from new at 0, to ``t``.
+
+    The failures by ``t`` are the first, and the next after each at ``s``: ``M
+    = F(0, .) + (the integral of F(s, .) dM(s))``, summed at the middle of
+    each step, at two steps that give the answer at none."""
+
+    def summed(steps):
+        t = np.linspace(0.0, until, steps + 1)
+        middle = (t[1:] + t[:-1]) / 2
+        seen = np.zeros(steps + 1)
+        for i in range(1, steps + 1):
+            by = -np.expm1(-gone(middle[:i], t[i]))
+            rest = np.diff(seen[:i]) @ by[:-1] - seen[i - 1] * by[-1]
+            seen[i] = (rest - np.expm1(-gone(0.0, t[i]))) / (1 - by[-1])
+        return seen
+
+    few, more = summed(1000), summed(2000)[::2]
+    return np.linspace(0.0, until, 1001), more + (more - few) / 3
+
+
+@drawn("the failures' own integral equation, or a closed form")
+def overhauled_between_mends(rng):
+    """What a unit mended in part costs, overhauled at an age, and the best
+    age: by each rule whose next failure goes by when the last was."""
+    scale = a_mean(rng)
+    shape = float(rng.uniform(1.2, 4))
+    share = float(rng.uniform(0.05, 0.95))
+    mend = float(10 ** rng.uniform(0, 5))
+    overhaul = mend * float(10 ** rng.uniform(0.05, 1.5))
+    until = scale * float(rng.uniform(2, 5))
+
+    def hazard(t):
+        return (t / scale) ** shape
+
+    def older(s, t):
+        # (A share of its age is taken off at each failure.)
+        return hazard(t - share * s) - hazard((1 - share) * s)
+
+    def eased(s, t):
+        # (A share of the rate it has reached is.)
+        rate = shape / scale * (s / scale) ** (shape - 1)
+        return hazard(t) - hazard(s) - share * rate * (t - s)
+
+    life = [scale, shape]
+    stages, of_each = int(rng.integers(2, 5)), 1 / scale
+    grows = float(rng.uniform(0.02, 0.5))
+    t = np.linspace(0.0, until, 1001)
+
+    def renewed():
+        """The renewals of a life of exponential stages."""
+        z = np.exp(2j * np.pi * np.arange(1, stages) / stages)
+        early = -np.expm1(-of_each * t[:, None] * (1 - z)) * z / (1 - z)
+        return (of_each * t + early.real.sum(axis=1)) / stages
+
+    def slower():
+        """The failures of a unit each of whose exponential lives is longer
+        than the last by the same share."""
+        rates = of_each / (1 + grows) ** np.arange(80)
+        moves = np.diag(-rates) + np.diag(rates[:-1], 1)
+        step = linalg.expm(moves * t[1])
+        chance = np.eye(80)[0]
+        seen = [0.0]
+        for _ in t[1:]:
+            chance = chance @ step
+            seen.append(chance @ np.arange(80))
+        return np.array(seen)
+
+    kijima = recurrent.GeneralizedRenewal.from_params
+    for kind, model, seen in (
+        (
+            "kijima i",
+            kijima(life, 1 - share, kijima="i"),
+            lambda: after_the_last(older, until)[1],
+        ),
+        (
+            "age",
+            recurrent.ARA.from_params(life, share, m=1),
+            lambda: after_the_last(older, until)[1],
+        ),
+        (
+            "intensity",
+            recurrent.ARI.from_params(life, share, m=1),
+            lambda: after_the_last(eased, until)[1],
+        ),
+        ("as it was", kijima(life, 1.0, kijima="ii"), lambda: hazard(t)),
+        (
+            "as new",
+            kijima([stages, of_each], 0.0, kijima="ii", dist=surv.Gamma),
+            renewed,
+        ),
+        (
+            "slower",
+            recurrent.GeneralizedOneRenewal.from_params(
+                [of_each], grows, dist=surv.Exponential
+            ),
+            slower,
+        ),
+    ):
+        unit = Repairable(model)
+        unit.set_repair_and_overhaul_costs(cr=mend, co=overhaul)
+        costs = mend * seen() + overhaul
+        i = int(rng.integers(50, 1001))
+        yield Answer(
+            f"Repairable.cost {kind}",
+            lambda unit=unit, i=i: unit.cost(t[i]),
+            costs[i],
+        )
+        yield Answer(
+            f"Repairable.cost_rate {kind}",
+            lambda unit=unit, i=i: unit.cost_rate(t[i]),
+            costs[i] / t[i],
+        )
+        rate = interpolate.CubicSpline(t[20:], costs[20:] / t[20:])
+        flat = rate.derivative().roots(extrapolate=False)
+        if not len(flat) or rate(flat).min() > 0.99 * rate(until):
+            # (The best age, if there is one, is past the times followed.)
+            continue
+        yield Answer(
+            f"Repairable.find_optimal_overhaul_interval {kind}",
+            lambda unit=unit, rate=rate: float(
+                rate(unit.find_optimal_overhaul_interval())
+            ),
+            rate(flat).min(),
+        )
+        yield Answer(
+            f"Repairable.optimal_overhaul_policy {kind}",
+            lambda unit=unit: unit.optimal_overhaul_policy().cost_rate,
+            rate(flat).min(),
+        )
+
+
 def times(expected, k):
     """The chance of ``k`` failures where so many are ``expected``."""
     return np.exp(special.xlogy(k, expected) - expected - math.lgamma(k + 1))
@@ -259,6 +394,19 @@ class AsItWas:
         self.life, self.begins = life, begins
         self.shape, self.rate = shape, rate
         self.known: dict = {}
+
+    def longest(self) -> float:
+        """A time by which it has failed some sixty times at the most."""
+        return self.begins + self.life.isf(1e-26)
+
+    def fails(self, whole: float, age: np.ndarray):
+        """How fast its ``k + 1``-th failure comes at each ``age`` it has run
+        to, for each ``k`` that matters by ``whole``."""
+        ran = -self.life.logsf(age)
+        most = -float(self.life.logsf(whole))
+        rate = np.exp(self.life.logpdf(age) + ran)
+        for k in range(int(most + 12 * math.sqrt(most) + 25)):
+            yield rate * times(ran, k)
 
     def ages(self, whole: float, ratio: float):
         """The ages up to ``whole`` at the points of a Gauss rule on pieces
@@ -285,16 +433,13 @@ class AsItWas:
             return out
         age, weight = self.ages(whole, ratio)
         left = np.maximum(whole - age, 0.0)
-        ran = -self.life.logsf(age)
-        most = -float(self.life.logsf(whole))
-        fails = weight * np.exp(self.life.logpdf(age) + ran)
         y = self.rate * left
         out[3] = np.exp(self.life.logpdf(whole))
         # The chance that so many repairs are over in what is left, and by
         # how long they are on average.
         over, spare = np.ones(len(age)), left
-        for k in range(int(most + 12 * math.sqrt(most) + 25)):
-            chance = fails * times(ran, k)
+        coming = (weight * fails for fails in self.fails(whole, age))
+        for k, (chance, then) in enumerate(itertools.pairwise(coming)):
             size = (k + 1) * self.shape
             nexts = special.gammainc(size, y)
             after = left * nexts - size / self.rate * special.gammainc(
@@ -312,7 +457,7 @@ class AsItWas:
                 chance @ over,
                 chance @ (spare - after),
                 # (Those that fail next as their repairs are over.)
-                (fails * times(ran, k + 1)) @ ends,
+                then @ ends,
                 chance @ ends,
             ]
             over, spare = nexts, after
@@ -363,17 +508,21 @@ def left_as_it_was_in_some_time(rng):
     """Units whose repairs take time and leave them as they were, alone or
     two together: from the first moments that one may have failed in to many
     lives."""
+    yield from mended_in_some_time(rng, one_left_as_it_was)
+
+
+def mended_in_some_time(rng, one):
+    """What is expected over time of units alone or two together, each drawn
+    by ``one``: as it is given, and as it is followed."""
     name = str(rng.choice(["one", "one", "series", "parallel"]))
     names, edges, votes = SHAPES[name]
     mean = a_mean(rng)
-    parts = {i: one_left_as_it_was(rng, mean) for i in names}
+    parts = {i: one(rng, mean) for i in names}
     rbd = RepairableRBD(edges, {i: given for i, (given, _) in parts.items()})
     units = [unit for _, unit in parts.values()]
     # (To some sixty failures of each at most.)
     last = mean * within(rng, "time, in mean lives")
-    last = min(
-        [last + 0.01 * mean, *(u.begins + u.life.isf(1e-26) for u in units)]
-    )
+    last = min([last + 0.01 * mean, *(u.longest() for u in units)])
     first = max(min(u.begins for u in units), 0.0)
     soon = min(u.begins + u.life.ppf(1e-7) for u in units) - first
     soon = min(max(soon, 1e-6 * mean), 0.5 * (last - first))

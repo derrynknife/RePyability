@@ -118,6 +118,92 @@ def test_an_outcome_s_samples_are_its_sequences_draw_by_draw():
     json.dumps(by_path.to_dict())
 
 
+COSTS = {"ok": 0.0, "damage": 3.0, "loss": 10.0}
+
+
+def costly_tree(costs=COSTS):
+    outcomes = {
+        ("success", "success", "success"): "ok",
+        ("success", "success", "failure"): "damage",
+        ("success", "failure", None): "damage",
+        ("failure", None, None): "loss",
+    }
+    return EventTree(
+        shared_tree().initiator,
+        list(shared_tree().headings.items()),
+        outcomes,
+        costs,
+    )
+
+
+def test_the_total_risk_s_samples_are_its_outcomes_draw_by_draw():
+    tree = costly_tree()
+    ask = {"n_draws": 50, "seed": 2}
+    risk = tree.expected_consequence_uncertainty(None, UNCERTAIN, **ask)
+    each = tree.outcome_frequencies_uncertainty(None, UNCERTAIN, **ask)
+    exact = tree.expected_consequence()
+    damage, loss = (each.frequencies[o].samples for o in ("damage", "loss"))
+    total = 3.0 * damage + 10.0 * loss
+    np.testing.assert_allclose(risk.total.samples, total, rtol=1e-14)
+    np.testing.assert_allclose(
+        risk.shares["loss"].samples, 10.0 * loss / total, rtol=1e-14
+    )
+    assert risk.consequences == exact.consequences
+    assert (risk.total.n_draws, risk.total.band) == (50, "given")
+    assert risk.total.nominal == exact.total
+    for name in ("contributions", "shares", "frequencies"):
+        spreads, values = getattr(risk, name), getattr(exact, name)
+        assert {o: r.nominal for o, r in spreads.items()} == values
+    json.dumps(risk.to_dict())
+
+
+def test_the_total_risk_s_band_against_its_closed_form():
+    # 0.01 a year, a fire with the chance p, uniform on 0.05 to 0.15, and
+    # then 1 or, one time in five, 5: 0.018 p, whatever the time.
+    tree = EventTree(
+        0.01,
+        [("no ignition", 0.1), ("area clear", 0.2)],
+        {
+            ("success", None): "dispersed",
+            ("failure", "success"): "fire",
+            ("failure", "failure"): "fire among people",
+        },
+        {
+            "fire": {"people": 1.0, "cost": 0.0},
+            "fire among people": {"people": 5.0, "cost": 2.0},
+        },
+    )
+    ask = dict(
+        uncertainty={"no ignition": {"p": st.uniform(0.05, 0.1)}},
+        n_draws=4096,
+        seed=1,
+        sampling="sobol",
+    )
+    people = tree.expected_consequence_uncertainty(
+        np.array([1.0, 2.0]), of="people", **ask
+    )
+    assert people.total.samples.shape == (4096, 2)
+    for q in (0.05, 0.5, 0.95):
+        np.testing.assert_allclose(
+            np.quantile(people.total.samples, q, axis=0),
+            0.018 * (0.05 + 0.1 * q),
+            rtol=1e-3,
+        )
+    # (A share that no draw moves.)
+    np.testing.assert_allclose(people.shares["fire"].samples, 0.8 / 1.8)
+    cost = tree.expected_consequence_uncertainty(of="cost", **ask)
+    np.testing.assert_allclose(cost.total.mean, 0.01 * 0.1 * 0.2 * 2.0, 1e-3)
+    with pytest.raises(ValueError, match="'people'.*'cost'"):
+        tree.expected_consequence_uncertainty(**ask)
+
+
+def test_a_tree_with_no_consequences_has_no_total_risk_to_spread():
+    with pytest.raises(ValueError, match="consequences"):
+        shared_tree().expected_consequence_uncertainty(
+            None, UNCERTAIN, n_draws=5
+        )
+
+
 def test_the_events_draws_do_not_depend_on_the_initiator_s():
     tree = shared_tree()
     events = {k: v for k, v in UNCERTAIN.items() if k is not None}

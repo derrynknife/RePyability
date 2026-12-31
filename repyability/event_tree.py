@@ -49,6 +49,7 @@ from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes, Refused
 from repyability.utils.checks import is_number, is_whole, one_of, real_array
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
+from repyability.utils.own_models import owns_models
 
 if TYPE_CHECKING:  # pragma: no cover
     from repyability.rbd.results import (
@@ -90,6 +91,7 @@ class _Gate:
 Path = Tuple[Optional[str], ...]
 
 
+@owns_models
 @refuse_removed_names
 class EventTree:
     """An event tree: an initiating event's frequency through the success
@@ -1082,6 +1084,96 @@ class EventTree:
             self, t, uncertainty, n_draws, seed, sampling
         )
 
+    def expected_consequence_uncertainty(
+        self,
+        t: Optional[ArrayLike] = None,
+        uncertainty: Optional[Mapping[Hashable, Any]] = None,
+        *,
+        of: Optional[str] = None,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> "ExpectedConsequence":
+        """How sure the expected consequence (the total risk) is, and each
+        outcome's part of it: their spread over plausible models of the
+        events and plausible frequencies of the initiating event (parameter
+        uncertainty).
+
+        Each draw's is worked out exactly, as ``expected_consequence`` works
+        it out, from the outcomes' frequencies in that draw, those of
+        ``outcome_frequencies_uncertainty`` (which says how the draws are
+        made). The consequences themselves are taken as given.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+        uncertainty : dict, optional
+            As for ``outcome_frequencies_uncertainty``.
+        of : str, optional
+            Which consequence, where the outcomes have several by name.
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seeds the draws, for reproducible results.
+        sampling : str, optional
+            ``"random"`` (the default) or ``"sobol"``, as for
+            ``outcome_frequencies_uncertainty``.
+
+        Returns
+        -------
+        ExpectedConsequence
+            [`ExpectedConsequence`][repyability.ExpectedConsequence], its
+            ``total`` and each of its ``contributions``, ``shares`` and
+            ``frequencies`` an
+            [`UncertaintyResult`][repyability.UncertaintyResult]: the value
+            in every draw (``samples``, which go together draw by draw), with
+            the tree's own models (``nominal``), and their summaries.
+
+        Raises
+        ------
+        ValueError, NotImplementedError
+            As ``expected_consequence`` and
+            ``outcome_frequencies_uncertainty``.
+
+        Examples
+        --------
+        A gas release, about once in 100 years (a gamma distribution with
+        that mean), that ignites with a probability between 0.05 and 0.15:
+
+        >>> import scipy.stats as st
+        >>> from repyability import EventTree
+        >>> tree = EventTree(
+        ...     0.01,
+        ...     [("no ignition", 0.1), ("area clear", 0.2)],
+        ...     {
+        ...         ("success", None): "dispersed",
+        ...         ("failure", "success"): "fire",
+        ...         ("failure", "failure"): "fire among people",
+        ...     },
+        ...     {"fire": 1, "fire among people": 5},
+        ... )
+        >>> risk = tree.expected_consequence_uncertainty(
+        ...     uncertainty={
+        ...         "no ignition": {"p": st.uniform(0.05, 0.1)},
+        ...         None: {"frequency": st.gamma(4, scale=0.0025)},
+        ...     },
+        ...     n_draws=8192,
+        ...     seed=1,
+        ...     sampling="sobol",
+        ... )
+        >>> round(risk.total.nominal, 4), round(risk.total.mean, 4)
+        (0.0018, 0.0018)
+        >>> lower, upper = risk.total.interval(0.9)
+        >>> round(lower, 5), round(upper, 5)
+        (0.00052, 0.00387)
+        """
+        from repyability import _et_uncertainty
+
+        return _et_uncertainty.expected_consequence(
+            self, t, uncertainty, of, n_draws, seed, sampling
+        )
+
     # -- importance ------------------------------------------------------
 
     def _outcome_paths(
@@ -1958,6 +2050,9 @@ class EventTree:
                     else of_frequency(
                         "Each outcome's frequency times its consequence: "
                     )
+                ),
+                "expected_consequence_uncertainty": (
+                    routes.refused(costless) if costless else spread
                 ),
                 "exceedance_frequencies": (
                     routes.refused(costless)

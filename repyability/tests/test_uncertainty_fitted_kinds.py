@@ -14,9 +14,15 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NonRepairableRBD, RegressionNode, RepairableRBD
+from repyability import (
+    FaultTree,
+    Network,
+    NonRepairableRBD,
+    RegressionNode,
+    RepairableRBD,
+)
 from repyability.rbd import _repairable_uncertainty as repairable
-from repyability.rbd.uncertainty import draw_models, is_fit
+from repyability.rbd.uncertainty import _redrawable, draw_models, is_fit
 
 SINGLE = [("s", "c"), ("c", "t")]
 SERIES = [("s", "a"), ("a", "b"), ("b", "t")]
@@ -454,6 +460,41 @@ def test_the_other_ways_named_draw_an_offset_fit_with_no_finite_maximum():
         ]
 
 
+@pytest.mark.parametrize("maximum", ["no finite maximum", "unverified"])
+def test_a_fit_not_at_a_maximum_is_said_once_naming_its_component(maximum):
+    # From 0.36, surpyval's covariance() cautions of a fit that is not at a
+    # maximum of its likelihood, from the line that asked for it, which is
+    # this package's: the draws and the delta method say it as their own,
+    # once, from the caller's line; whether the fit can be drawn is asked
+    # without a word. (The caution is given here too, for a surpyval that
+    # gives none.)
+    model = surv.Weibull.fit(np.linspace(200, 1800, 50))
+    model.maximum = maximum
+    given = model.covariance
+
+    def covariance():
+        warnings.warn(
+            "This Weibull fit is not at a maximum (model.maximum is "
+            f"{maximum!r}): the covariance is the inverse of the curvature "
+            "there.",
+            UserWarning,
+        )
+        return given()
+
+    model.covariance = covariance
+    assert drawn_with_warnings(lambda: is_fit(model)) == (True, [])
+    rbd = one_node(model)
+    for call in (
+        lambda: rbd.sf_uncertainty(500.0, n_draws=20, seed=1),
+        lambda: rbd.uncertainty_importance(500.0, method="delta"),
+    ):
+        _, caught = drawn_with_warnings(call)
+        assert [w.filename for w in caught] == [__file__]
+        text = str(caught[0].message)
+        assert text.startswith("Node 'c': the fit is not at a maximum")
+        assert repr(maximum) in text and "a list of models" in text
+
+
 def test_the_delta_method_says_why_it_holds_an_estimated_offset():
     # The delta method moves the parameters in their covariance, which
     # has no row for the offset: it holds it, and says that (not that
@@ -848,8 +889,6 @@ def test_each_parameter_is_drawn_on_its_scale(make):
     # factor is in (0, 1), as a diagram takes it (the logit scale);
     # regression coefficients and a Wiener drift are not bounded. Drawn
     # so, surpyval refuses none of 4,000 draws.
-    from repyability.rbd.uncertainty import _redrawable
-
     fit = make()
     rebuilt = _redrawable(fit, "c")
     expected = {
@@ -874,8 +913,8 @@ def test_a_draw_surpyval_still_refuses_is_drawn_again_and_counted():
     # counted, and past 2% of the draws "fit" refuses. Here surpyval is
     # made to refuse a coefficient past its estimate plus 3 or 1 standard
     # errors (0.1% and 16% of the draws).
-    model = regression()
-    node = RegressionNode(model, covariates=[0.0])
+    node = RegressionNode(regression(), covariates=[0.0])
+    model = node.model
     centre = float(model.params[2])
     sd = float(np.sqrt(model.covariance()[2, 2]))
     original = model.with_params
@@ -1049,3 +1088,287 @@ def test_entries_a_joint_fit_holds_get_no_variance():
         out, [[4.0, 1.0, 0.0], [1.0, 9.0, 0.0], [0.0, 0.0, 0.0]]
     )
     np.testing.assert_array_equal(params, [2.0, 3.0, 0.0])
+
+
+# -- a parameter that the fit put at the end of its range ---------------------
+
+
+def with_a_share(share):
+    """A Weibull fitted to 40 failures with a share that never fails
+    (``lfp_p``) or is dead on arrival (``f0``), and the fit without it.
+    Every unit failed and none at 0, so the share is at the end of its
+    range."""
+    x = 100 * np.random.default_rng(1).weibull(2, 40)
+    fit = surv.Weibull.fit(x, lfp=share == "lfp_p", zi=share == "f0")
+    assert getattr(fit, share) in (0.0, 1.0)
+    return fit, surv.Weibull.fit(x)
+
+
+def said_held(caught):
+    """The warnings that a parameter is held at its end, all from here."""
+    said = [w for w in caught if "at the end of its range" in str(w.message)]
+    assert all(w.filename == __file__ for w in said)
+    return [str(w.message) for w in said]
+
+
+@pytest.mark.parametrize(
+    "share, end, others, option",
+    [
+        ("lfp_p", 1.0, "some units may never fail", "lfp=True"),
+        ("f0", 0.0, "some units may be dead on arrival", "zi=True"),
+    ],
+)
+def test_a_share_at_its_end_is_held_and_the_life_drawn(
+    share, end, others, option
+):
+    # surpyval's covariance gives the share no spread and the life's
+    # parameters the plain fit's, so the draws are the plain fit's.
+    fit, plain = with_a_share(share)
+    drawn, caught = drawn_with_warnings(
+        lambda: draw_models(fit, "fit", 200, np.random.default_rng(0), "c")
+    )
+    of_plain = draw_models(plain, "fit", 200, np.random.default_rng(0), "c")
+    assert {float(getattr(m, share)) for m in drawn} == {end}
+    np.testing.assert_allclose(
+        [m.params for m in drawn], [m.params for m in of_plain], rtol=1e-6
+    )
+    (said,) = said_held(caught)
+    assert said.startswith(f"c: its fit puts {share} at the end of its range")
+    assert others in said and option in said
+
+
+def series(a, b):
+    return NonRepairableRBD(SERIES, {"a": a, "b": b})
+
+
+def repaired(a, b):
+    repair = surv.Exponential.from_params([0.1])
+    return RepairableRBD(
+        SERIES,
+        {
+            node: {"reliability": life, "repairability": repair}
+            for node, life in {"a": a, "b": b}.items()
+        },
+    )
+
+
+def linked(a, b):
+    links = {"a": ("s", "m", a), "b": ("m", "t", b)}
+    return Network(links, source="s", target="t")
+
+
+def either(a, b):
+    return FaultTree({"top": ("or", ["a", "b"])}, {"a": a, "b": b})
+
+
+SPREADS = {
+    "a diagram": lambda a, b: (
+        series(a, b).sf_uncertainty(60, n_draws=50, seed=0).samples
+    ),
+    "a repaired diagram": lambda a, b: (
+        repaired(a, b)
+        .mean_availability_uncertainty(n_draws=20, seed=0)
+        .samples
+    ),
+    "a network": lambda a, b: (
+        linked(a, b).sf_uncertainty(60, n_draws=50, seed=0).samples
+    ),
+    "a fault tree": lambda a, b: (
+        either(a, b)
+        .top_event_probability_uncertainty(60, n_draws=50, seed=0)
+        .samples
+    ),
+    "the delta method": lambda a, b: [
+        *series(a, b)
+        .uncertainty_importance(60, method="delta")
+        .first_order.values()
+    ],
+    "a repaired diagram's delta method": lambda a, b: [
+        *repaired(a, b)
+        .uncertainty_importance(method="delta")
+        .first_order.values()
+    ],
+}
+
+
+@pytest.mark.parametrize("spread", SPREADS.values(), ids=SPREADS)
+def test_the_default_takes_in_a_fit_whose_share_is_at_its_end(spread):
+    # Left out without a word (the share on the edge of its range), the
+    # band was the other part's alone, and too narrow.
+    fit, plain = with_a_share("lfp_p")
+    other = surv.Weibull.fit(np.linspace(20, 180, 30))
+    drawn, caught = drawn_with_warnings(lambda: spread(fit, other))
+    np.testing.assert_allclose(drawn, spread(plain, other), rtol=1e-6)
+    assert len(said_held(caught)) == 1
+
+
+def test_a_repair_factor_at_its_end_is_held():
+    # Repairs that leave each unit as new: the fit puts the restoration
+    # factor at 0, surpyval gives it no variance (nan), and the rest is
+    # the Weibull fit of the times between failures.
+    rng = np.random.default_rng(1)
+    x, i, c, gaps = [], [], [], []
+    for unit in range(4):
+        t = 0.0
+        while t < 400:
+            gap = 100 * rng.weibull(2)
+            gaps.append(min(gap, 400 - t))
+            t += gap
+            x.append(min(t, 400))
+            i.append(unit)
+            c.append(int(t > 400))
+    fit = surv.GeneralizedRenewal.fit(x, i=i, c=c, kijima="i")
+    renewals = surv.Weibull.fit(gaps, c=c)
+    rebuilt, caught = drawn_with_warnings(lambda: _redrawable(fit, "c"))
+    assert rebuilt.names[0] == "q" and rebuilt.params[0] < 1e-9
+    np.testing.assert_array_equal(rebuilt.covariance[0], 0.0)
+    np.testing.assert_array_equal(rebuilt.covariance[:, 0], 0.0)
+    np.testing.assert_allclose(
+        rebuilt.covariance[1:, 1:], renewals.covariance(), rtol=1e-4
+    )
+    (said,) = said_held(caught)
+    assert said.startswith("c: its fit puts q at the end of its range")
+    drawn = draw_models(fit, "fit", 50, np.random.default_rng(0), "c")
+    assert {m.params[0] for m in drawn} == {fit.params[0]}
+
+
+def without_its_covariance():
+    """A likelihood fit restored from a dict saved without its covariance:
+    "fit" cannot draw it."""
+    saved = surv.Weibull.fit(np.linspace(20, 180, 30)).to_dict()
+    return surv.from_dict(
+        {k: v for k, v in saved.items() if k not in ("covariance", "hess_inv")}
+    )
+
+
+@pytest.mark.parametrize("spread", SPREADS.values(), ids=SPREADS)
+def test_a_fit_the_default_leaves_out_is_named(spread):
+    # It has no covariance to draw it from, so the band is the other
+    # part's alone, as with a model given by its parameters: said, where
+    # a model that no likelihood fit made is not.
+    a = without_its_covariance()
+    given = surv.Weibull.from_params(a.params)
+    other = surv.Weibull.fit(np.linspace(30, 300, 30))
+    drawn, caught = drawn_with_warnings(lambda: spread(a, other))
+    np.testing.assert_allclose(drawn, spread(given, other), rtol=1e-12)
+    (said,) = [str(w.message) for w in caught]
+    assert "'a'" in said and "covariance" in said
+    assert said.endswith("it makes the band drawn by default too narrow.")
+    assert caught[0].filename == __file__
+    _, caught = drawn_with_warnings(lambda: spread(given, other))
+    assert not caught
+
+
+def test_an_offset_fit_needs_no_covariance(offset_fit, monkeypatch):
+    # Its draws are refits to resampled data (10 here, to be quick). From
+    # surpyval 0.36 an offset fit that stopped at no maximum has no
+    # covariance; here, one saved with its data and without it.
+    from repyability.rbd import uncertainty
+
+    monkeypatch.setattr(uncertainty, "BOOTSTRAP_REFITS", 10)
+    saved = offset_fit.to_dict(with_data=True)
+    bare = surv.from_dict(
+        {k: v for k, v in saved.items() if k not in ("covariance", "hess_inv")}
+    )
+    with pytest.raises(ValueError):
+        bare.covariance()
+    assert is_fit(bare)
+    other = surv.Weibull.fit(np.linspace(30, 300, 30))
+    for name, spread in SPREADS.items():
+        if "delta" in name:
+            # It needs a covariance, and says what to ask for instead.
+            with pytest.raises(ValueError, match="'sobol' draws the offset"):
+                spread(bare, other)
+            continue
+        drawn, caught = drawn_with_warnings(lambda: spread(bare, other))
+        whole, _ = drawn_with_warnings(lambda: spread(offset_fit, other))
+        np.testing.assert_allclose(drawn, whole)
+        assert not any("covariance" in str(w.message) for w in caught)
+
+
+def test_an_offset_fit_whose_every_refit_fails_is_left_out():
+    # Three failures, as many as the fit has parameters, and no covariance
+    # (surpyval 0.36 gives this fit none; here it is saved without it).
+    saved = surv.Weibull.fit([100.0, 200.0, 300.0], offset=True).to_dict(
+        with_data=True
+    )
+    bare = surv.from_dict(
+        {k: v for k, v in saved.items() if k not in ("covariance", "hess_inv")}
+    )
+    given = surv.Weibull.from_params(bare.params, gamma=bare.gamma)
+    other = surv.Weibull.fit(np.linspace(30, 300, 30))
+    # (Its shape, near 0, gives a repaired diagram no long run to compare.)
+    for name in ("a diagram", "a network", "a fault tree", "the delta method"):
+        spread = SPREADS[name]
+        drawn, caught = drawn_with_warnings(lambda: spread(bare, other))
+        assert np.all(np.isfinite(drawn))
+        np.testing.assert_allclose(drawn, spread(given, other), rtol=1e-12)
+        (said,) = [str(w.message) for w in caught]
+        assert "'a'" in said and "stopped at no maximum" in said
+        assert said.endswith("it makes the band drawn by default too narrow.")
+    # By name, it is refused.
+    with pytest.raises(ValueError, match="which this model does not have"):
+        draw_models(bare, "fit", 5, np.random.default_rng(0), "c")
+
+
+@pytest.mark.parametrize("how", ["MSE", "MPS", "MOM", "MPP"])
+def test_a_fit_made_another_way_is_left_out_and_said(how):
+    # Fitted to data all the same: the band has none of its uncertainty.
+    x = np.linspace(30, 300, 30)
+    fitted, other = surv.Weibull.fit(x, how=how), surv.Weibull.fit(x)
+    given = surv.Weibull.from_params(fitted.params)
+    for spread in SPREADS.values():
+        drawn, caught = drawn_with_warnings(lambda: spread(fitted, other))
+        whole, none = drawn_with_warnings(lambda: spread(given, other))
+        np.testing.assert_allclose(drawn, whole, rtol=1e-12)
+        assert none == []
+        (said,) = [str(w.message) for w in caught]
+        assert "'a'" in said and f"fitted another way, {how!r}" in said
+        assert "Fit it by maximum likelihood (how='MLE')" in said
+        assert said.endswith("it makes the band drawn by default too narrow.")
+
+
+def test_a_fit_left_out_is_named_once_for_all_that_hold_it():
+    held = without_its_covariance()
+    other = surv.Weibull.fit(np.linspace(30, 300, 30))
+    repair = surv.Exponential.from_params([0.1])
+    edges = [("s", "a"), ("a", "b"), ("b", "c"), ("c", "t")]
+    lives = {"a": held, "b": held, "c": other}
+    specs = {
+        node: {"reliability": life, "repairability": repair}
+        for node, life in lives.items()
+    }
+    ask = {"n_draws": 5, "seed": 0}
+    for named, run in (
+        (
+            "Nodes ['a', 'b']: ",
+            lambda: NonRepairableRBD(edges, lives).sf_uncertainty(60, **ask),
+        ),
+        (
+            "The reliability of nodes ['a', 'b']: ",
+            lambda: RepairableRBD(edges, specs).mean_availability_uncertainty(
+                **ask
+            ),
+        ),
+    ):
+        _, caught = drawn_with_warnings(run)
+        (said,) = [str(w.message) for w in caught]
+        assert said.startswith(named)
+
+
+def test_a_report_does_not_warn_of_what_the_default_leaves_out():
+    a, b = without_its_covariance(), surv.Weibull.fit(np.linspace(30, 300, 30))
+    for diagram in (series(a, b), repaired(a, b), linked(a, b), either(a, b)):
+        _, caught = drawn_with_warnings(diagram.analysis_routes)
+        assert not caught
+
+
+def test_a_covariance_of_nothing_but_nan_is_still_refused(monkeypatch):
+    # Held, every parameter would give a band of no width.
+    fit = crow_amsaa()
+    monkeypatch.setattr(
+        fit, "covariance", lambda: np.full((2, 2), np.nan), raising=False
+    )
+    assert not is_fit(fit)
+    with pytest.raises(ValueError, match="not a finite 2 x 2 matrix"):
+        draw_models(fit, "fit", 5, np.random.default_rng(0), "c")

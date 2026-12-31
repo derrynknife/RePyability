@@ -221,9 +221,11 @@ def _inputs(tree: FaultTree, uncertainty) -> _Inputs:
 def _by_default(tree: FaultTree) -> Dict[Hashable, Any]:
     """What is drawn of a fault ``tree`` when nothing is given: what it
     carries, and every other event whose model is a fit, from its fit."""
-    fits: Dict[Hashable, Any] = dict(fitted_together(tree._event_models()))
+    fits: Dict[Hashable, Any] = dict(
+        fitted_together(tree._event_models(), kind="event")
+    )
     if tree.is_repairable:
-        fits.update(_repairable_uncertainty.fitted(tree._repaired))
+        fits.update(_repairable_uncertainty.by_default(tree._repaired))
     return with_fits(tree.uncertainty, fits, tree.events)
 
 
@@ -437,4 +439,39 @@ def outcome_frequencies(tree, t, uncertainty, n_draws, seed, sampling):
         },
         kind,
         "outcome",
+    )
+
+
+def expected_consequence(tree, t, uncertainty, of, n_draws, seed, sampling):
+    """See ``EventTree.expected_consequence_uncertainty``."""
+    # (What it needs first, before anything is drawn.)
+    nominal = tree.expected_consequence(t, of=of)
+    each = outcome_frequencies(tree, t, uncertainty, n_draws, seed, sampling)
+    frequencies = each.frequencies
+    kind = next(iter(frequencies.values())).band
+    parts = {
+        outcome: frequencies[outcome].samples * cost
+        for outcome, cost in nominal.consequences.items()
+    }
+    total = np.sum(list(parts.values()), axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        shares = {outcome: part / total for outcome, part in parts.items()}
+
+    def spread(samples: np.ndarray, value: Any) -> UncertaintyResult:
+        return UncertaintyResult(
+            samples=samples, nominal=value, n_draws=len(samples), band=kind
+        )
+
+    return dataclasses.replace(
+        nominal,
+        total=spread(total, nominal.total),
+        contributions={
+            outcome: spread(part, nominal.contributions[outcome])
+            for outcome, part in parts.items()
+        },
+        shares={
+            outcome: spread(share, nominal.shares[outcome])
+            for outcome, share in shares.items()
+        },
+        frequencies=frequencies,
     )

@@ -490,12 +490,15 @@ meshed to work out exactly gives `None` and says why in `too_meshed`.
 - `is_fixed` is `True` when every node is a fixed probability. Then time plays
   no part: `sf()` can be called without a time, and methods that invert
   reliability to a time raise. `is_time_varying` is its complement.
-- `is_analytically_solvable()` is `False` when some node has no exact or
-  numerical reliability: a `StandbyModel` or `LoadSharingModel` that only a
-  simulation works out (see their `is_simulated`), or a repeated node or
-  nested RBD of one. `get_non_analytic_nodes()` names them. The analyses
-  that need such a node's reliability refuse, and the system's simulations
-  draw its lifetimes.
+- `is_analytically_solvable()` says whether the system's reliability is
+  worked out, exactly or numerically, rather than only simulated. It is
+  `False` when some node has no reliability of its own: a `StandbyModel` or
+  `LoadSharingModel` that only a simulation works out (see their
+  `is_simulated`), a repeated node or nested RBD of one, or a nested RBD too
+  meshed to work out. `get_non_analytic_nodes()` names them. It is `False`
+  too when the diagram itself is too meshed (`too_meshed` in its
+  [summary](#path-sets-cut-sets-and-irrelevant-nodes) says why). The analyses
+  that need the reliability then refuse, and the simulations draw lifetimes.
 - `analysis_routes()` says how each analysis of the RBD is computed:
   exactly, numerically, by simulation, or not at all, with the reason and
   the nodes that decide it (see [What is exact and what is
@@ -509,14 +512,15 @@ spare = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")], {"sb": StandbyModel([unit, unit])}
 )
 spare.is_analytically_solvable()            # True: worked out numerically
-two_of_three = NonRepairableRBD(
+others = [surv.Weibull.from_params([800 + 20 * i, 1.5]) for i in range(6)]
+four_of_ten = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")],
-    {"sb": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)},
+    {"sb": StandbyModel([unit] * 4 + others, k=4, dormancy_factor=0.5)},
 )
-two_of_three.is_analytically_solvable()     # False: warm, two operating
-two_of_three.get_non_analytic_nodes()       # {'sb': 'StandbyModel'}
-two_of_three.analysis_routes()["sf"].route  # 'refused'
-two_of_three.analysis_routes()["random"].route  # 'simulated'
+four_of_ten.is_analytically_solvable()      # False: four running, six spares that differ
+four_of_ten.get_non_analytic_nodes()        # {'sb': 'StandbyModel'}
+four_of_ten.analysis_routes()["sf"].route     # 'refused'
+four_of_ten.analysis_routes()["random"].route   # 'simulated'
 ```
 
 ## Low-level building blocks

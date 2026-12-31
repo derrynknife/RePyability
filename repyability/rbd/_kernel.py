@@ -4,6 +4,7 @@
 plain ``NonRepairable`` units, standby groups of them, Markov components or
 nested RBDs,
 under age or block replacement, inspected for hidden failures or neither,
+with shelves of spares for the system's own units (``_shelves``),
 and with as many repair crews as needed or fewer (#155), operation for
 operation, over arrays: the same heap (``heapq``'s algorithm, ordered by
 the same key: the time, then at one instant the event's class and its
@@ -338,6 +339,8 @@ _PLAN_OF, _CLOCKED, _PLAN_FIRST, _PLAN_SIZE = 36, 37, 38, 39
 _PLAN_TIMES, _PLAN_SHARES, _PLAN_HOURS, _PLAN_UNIT = 40, 41, 42, 43
 # The Markov components (``_compiled._chains``).
 _CHAINS = 44
+# The shelves of spares in the upkeep.
+_SHELVES = 45
 
 
 @njit(cache=True, inline="always")
@@ -388,6 +391,8 @@ def _after(p, t, x, upkeep):
     or on plan ``p`` (``p >= 0``), ``t + PlannedLife.run_on(t, x)``."""
     if p < 0:
         return t + x
+    if x == 0.0:
+        return t
     at = _inverse(p, _operating(p, t, upkeep) + x, upkeep)
     return t + max(at - t, 0.0)
 
@@ -415,13 +420,14 @@ def _renewal(c, t, maintenance, fail, lives, limit, flat, base):
     put into service as new at ``t``: its life drawn, and its next event,
     its failure or its maintenance, whichever is due first (a failure at
     the same time first). Returns a status code (a stream's number + 1 if
-    it ran out of draws), the event's time and its kind."""
+    it ran out of draws), the event's time and its kind, and when the unit
+    fails."""
     policy, interval = maintenance[0][c], maintenance[1][c]
     phase = maintenance[32][c]
     s = fail[c]
     k = lives[c]
     if k >= limit[s]:
-        return s + 1, 0.0, _FAIL
+        return s + 1, 0.0, _FAIL, 0.0
     lives[c] = k + 1
     # On a duty plan that changes over time, the life is in operating
     # time, run on through the plan (and so is the task, counted in it).
@@ -439,10 +445,32 @@ def _renewal(c, t, maintenance, fail, lives, limit, flat, base):
     else:
         due = _task_due(t, policy, interval, phase)
     if t + life <= due * WITHIN:
-        return 0, t + life, _FAIL
+        return 0, t + life, _FAIL, t + life
     if maintenance[2][c] < 0:
-        return 0, due, _PM_IN_PLACE
-    return 0, due, _PM_START
+        return 0, due, _PM_IN_PLACE, t + life
+    return 0, due, _PM_START, t + life
+
+
+@njit(cache=True, inline="always")
+def _take(k, t, shelves, orders):
+    """A demand at ``t`` on shelf ``k``: when its spare is in
+    (``_shelves._Stock.take``, with no emergency orders). ``orders`` are the
+    arrivals of the last ordinary orders on each shelf, the oldest first, as
+    many as its stock, laid round from its first place (``ring``)."""
+    _, stock, lead, place = shelves
+    arrivals, ring = orders
+    if stock[k] == 0:
+        return t + lead[k]
+    ready = t
+    if ring[1, k] < stock[k]:
+        at = place[k] + ring[1, k]
+        ring[1, k] += 1
+    else:
+        at = place[k] + ring[0, k]
+        ready = max(t, arrivals[at])
+        ring[0, k] = (ring[0, k] + 1) % stock[k]
+    arrivals[at] = t + lead[k]
+    return ready
 
 
 @njit(cache=True, inline="always")
@@ -554,11 +582,12 @@ def _tested_next(c, t, upkeep, pending):
 def _tested_new(c, t, life, upkeep, pending):
     """``RepairableRBD._inspected_renewal``: the first event of a unit put
     into service as new at ``t``, of this ``life``: its failure then if it
-    is dead on arrival, with none pending."""
-    if life == 0.0:
+    fails at that instant (dead on arrival), with none pending."""
+    failure = _after(upkeep[_PLAN_OF][c], t, life, upkeep)
+    if failure <= t * WITHIN:
         pending[c] = np.nan
         return t, _FAIL
-    pending[c] = _after(upkeep[_PLAN_OF][c], t, life, upkeep)
+    pending[c] = failure
     return _tested_next(c, t, upkeep, pending)
 
 
@@ -934,6 +963,9 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
         change_index,
         change_planned,
         unplanned_out,
+        used_count,
+        used_times,
+        used_shelf,
     ) = out
     # The system's own components, and every level's.
     n = node_out.shape[1]
@@ -989,6 +1021,20 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
     plan_of = upkeep[_PLAN_OF]
     child_level = upkeep[27]
     levels = level_start.size
+    # The shelves of spares (see ``_shelves``): the one each component draws
+    # on (-1 for none), and each one's stock and lead time; its orders; and
+    # when the spare taken for a component's task put off is in (nan with
+    # none), and when each unit with a task is due to fail.
+    shelves = upkeep[_SHELVES]
+    shelf_of = shelves[0]
+    shelving = shelves[1].size > 0
+    orders = (
+        np.empty(shelves[1].sum()),
+        np.empty((2, shelves[1].size), np.int64),
+    )
+    spare_at = np.empty(n_all)
+    ends = np.empty(n_all)
+    used_room = used_times.shape[1]
     # Planned against unplanned downtime (see ``_unplanned``), for a
     # diagram that takes planned outages: each level's structure on the
     # components that have not failed (kept up to date as ``kept`` is),
@@ -1218,6 +1264,9 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
         groups[4][:] = -1
         groups[6][:] = 0
         tags[0] = 0
+        orders[1][:] = 0
+        spare_at[:] = np.nan
+        asked_n = 0
         last[:] = 0.0
         up_at[:] = 0.0
         down_at[:] = 0.0
@@ -1346,7 +1395,7 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                             c, 0.0, chains, at, counters, limit, flat, base
                         )
                     elif policy[c]:
-                        code, t, kind = _renewal(
+                        code, t, kind, ends[c] = _renewal(
                             c, 0.0, upkeep, fail, lives, limit, flat, base
                         )
                     else:
@@ -1470,6 +1519,35 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                 if _catch_up(split, sound, level_ud, status, L, t) < 0:
                     code = -1
                     break
+            if (
+                shelving
+                and shelf_of[c] >= 0
+                and (kind_now == _PM_START or kind_now == _PM_IN_PLACE)
+            ):
+                # A task takes a spare, and with the shelf empty is put off
+                # until it is in (_event_loop._put_off): the unit runs on,
+                # and should it fail first, the failure takes that spare.
+                ready = spare_at[c]
+                if np.isnan(ready):
+                    if asked_n == used_room:
+                        code = -3
+                        break
+                    used_times[row, asked_n] = t
+                    used_shelf[row, asked_n] = shelf_of[c]
+                    asked_n += 1
+                    ready = _take(shelf_of[c], t, shelves, orders)
+                spare_at[c] = np.nan
+                if ready > t:
+                    spare_at[c] = ready
+                    kind_next = kind_now
+                    if ends[c] < ready:
+                        ready = ends[c]
+                        kind_next = _FAIL
+                    if ready < t_end:
+                        # (In the place of the event just taken.)
+                        size = _push(heap, size, ready, c, kind_next, 0)
+                        sizes[L] = size
+                    continue
             grouped = kind_now >= _GROUP
             broken = False
             if not grouped:
@@ -2021,6 +2099,21 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                         break
                     t_next = t + took
                     kind_next = _RESTORE
+                    if shelving and shelf_of[c] >= 0:
+                        # Its repair starts once its spare is in: the one
+                        # already taken for its task, or one taken now.
+                        ready = spare_at[c]
+                        spare_at[c] = np.nan
+                        if np.isnan(ready):
+                            if asked_n == used_room:
+                                code = -3
+                                break
+                            used_times[row, asked_n] = t
+                            used_shelf[row, asked_n] = shelf_of[c]
+                            asked_n += 1
+                            ready = _take(shelf_of[c], t, shelves, orders)
+                        if ready > t:
+                            t_next = t_next + (ready - t)
                 elif kind_now == _PM_START:
                     code, took = _draw(
                         duration[c], maintained, c, limit, flat, base
@@ -2030,7 +2123,7 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     t_next = t + took
                     kind_next = _PM_END
                 elif policy[c]:
-                    code, t_next, kind_next = _renewal(
+                    code, t_next, kind_next, ends[c] = _renewal(
                         c, t, upkeep, fail, lives, limit, flat, base
                     )
                     if code != 0:
@@ -2135,6 +2228,7 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
         system_out[row, 2] = planned_n
         change_count[row] = changes
         cap_count[row] = traced_n
+        used_count[row] = asked_n
         if recording:
             rec_count[row] = recorded_n
 

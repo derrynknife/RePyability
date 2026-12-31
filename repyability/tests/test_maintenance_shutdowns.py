@@ -795,7 +795,8 @@ UNPLACED = {
 
 
 @pytest.mark.parametrize("kind", UNPLACED)
-def test_a_life_with_no_unit_is_in_hours_on_every_route_until_0_23(kind):
+def test_dates_for_a_life_with_no_unit_are_refused_on_every_route(kind):
+    # (0.22 took its times as hours, with a warning.)
     site, asked = UNPLACED[kind]
     asked = {"now": NOW, **asked}
     part = NonRepairable(
@@ -811,20 +812,13 @@ def test_a_life_with_no_unit_is_in_hours_on_every_route_until_0_23(kind):
             part, 9.0, site=site, now=NOW, **more
         ),
     ):
-        given = ask(unit="hours")
+        ask(unit="hours")
         for unit, match in (
-            (None, "names no unit, so its times are taken as hours"),
-            ("km", "life is in km, which no plan turns into dates"),
+            (None, "life names no unit: give unit="),
+            ("km", "life is in km: give plan="),
         ):
-            with pytest.warns(FutureWarning, match=match):
-                found = ask(unit=unit)
-            if hasattr(given, "best_option"):  # (the next replacement)
-                assert found.best_option.date == given.best_option.date
-                assert found.cost_rate == pytest.approx(given.cost_rate)
-            elif given.cost_rate is not None:
-                assert found.cost_rate == pytest.approx(given.cost_rate)
-            if "horizon" in asked and not hasattr(given, "best_option"):
-                assert found.cost == pytest.approx(given.cost)
+            with pytest.raises(ValueError, match=match):
+                ask(unit=unit)
     # A label on the model says it.
     labelled = NonRepairable(
         surv.Weibull.from_params([10_000.0, 2.5], unit="hours"),

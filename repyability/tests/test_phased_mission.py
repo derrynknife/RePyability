@@ -840,8 +840,11 @@ def test_a_junction_is_no_component_of_a_mission():
 def test_a_component_with_no_reliability_refuses_the_exact_analyses():
     from repyability import StandbyModel
 
+    # (Four operating, and six spares that differ.)
     warm = StandbyModel(
-        [W([100, 2]), W([120, 1.5]), W([90, 3])], k=2, dormancy_factor=0.3
+        [W([100 + i, 2]) for i in range(10)],
+        k=4,
+        dormancy_factor=0.3,
     )
     assert warm.is_simulated
     diagram = NonRepairableRBD(

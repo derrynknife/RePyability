@@ -61,6 +61,7 @@ from repyability.utils.checks import (
     whole_number,
 )
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 
 #: What a refusal of an exact value points to.
 _SIMULATE = (
@@ -69,6 +70,7 @@ _SIMULATE = (
 )
 
 
+@owns_models
 class Leg:
     """One way of operating, for a stretch of a
     [`Campaign`][repyability.Campaign]: a mission flown a number of
@@ -402,6 +404,7 @@ def _handed_on(node: Hashable, before: Any, after: Any) -> str:
     )
 
 
+@owns_models
 @refuse_removed_names
 class Campaign:
     """Legs in order, for one or more members, the state at the end of

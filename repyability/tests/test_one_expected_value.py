@@ -110,7 +110,7 @@ def test_a_plain_run_s_mean_is_its_own():
 
 
 def test_a_conditional_mean_and_its_split():
-    rbd = repairable_kinds()["imperfect repair"]
+    rbd = repairable_kinds()["fitted ARA process"]
     cost = rbd.cost(300.0, mc_samples=100, seed=0)
     assert cost.conditional is not None and cost.conditional.whole
     interval = agrees(cost)

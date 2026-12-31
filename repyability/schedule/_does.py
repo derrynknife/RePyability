@@ -11,10 +11,12 @@ from typing import Any, List, Optional
 import numpy as np
 
 from repyability.utils import checks
+from repyability.utils.own_models import owns_models
 
 from ._task import Task, _done_at
 
 
+@owns_models
 @dataclass(frozen=True)
 class Replaces:
     """What a task does: it replaces ``part`` with a new one every time it
@@ -49,6 +51,7 @@ class Replaces:
         return "replaces the part with a new one"
 
 
+@owns_models
 @dataclass(frozen=True)
 class Finds:
     """What a task does: it tests ``device``, a protective device (a
@@ -129,6 +132,7 @@ class Finds:
         return "tests the device for a hidden failure"
 
 
+@owns_models
 @dataclass(frozen=True)
 class Inspects:
     """What a task does: it inspects ``part`` for a warning that comes

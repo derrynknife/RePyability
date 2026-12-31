@@ -5,20 +5,20 @@ groups", in "Repairable systems")."""
 import functools
 from collections import Counter
 from dataclasses import dataclass, replace
-from typing import Dict, Hashable, List, Tuple
+from typing import Any, Dict, Hashable, List, Tuple
 
 import numpy as np
 import surpyval as surv
 
 from repyability import RepairableRBD
 from repyability.tests.accuracy import waves
-from repyability.tests.accuracy.any_life import a_shape
+from repyability.tests.accuracy.any_life import a_life, a_shape
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.lives import drawn_again
-from repyability.tests.accuracy.repairable import a_time
-from repyability.tests.accuracy.standard import Answer, drawn
+from repyability.tests.accuracy.repairable import TAKES, a_time
+from repyability.tests.accuracy.standard import RANGE, Answer, drawn, within
 from repyability.tests.accuracy.systems import Stages
-from repyability.tests.accuracy.transform import Shape
+from repyability.tests.accuracy.transform import Repaired, Shape, agreed
 
 HOW = "every state followed (chain.Chain), its rules from the guide"
 
@@ -523,3 +523,166 @@ def in_the_long_run(rng):
             lambda: pair.rbd().mean_unavailability(),
             0.0,
         )
+
+
+@dataclass(frozen=True)
+class Either:
+    """A time of one of two laws (scipy's), the second for the share
+    ``slow``: as ``Shape`` asks for a law."""
+
+    quick: Any
+    other: Any
+    slow: float
+
+    def _of(self, name, *given):
+        one, two = (getattr(e, name)(*given) for e in (self.quick, self.other))
+        return (1 - self.slow) * one + self.slow * two
+
+    def mean(self) -> float:
+        return self._of("mean")
+
+    def spread(self) -> float:
+        """The standard deviation over the mean."""
+        return float(np.sqrt(self._of("moment", 2) / self.mean() ** 2 - 1))
+
+    def pdf(self, x):
+        return self._of("pdf", x)
+
+    def cdf(self, x):
+        return self._of("cdf", x)
+
+    def sf(self, x):
+        return self._of("sf", x)
+
+    def ppf(self, p) -> float:
+        """No later than it."""
+        return min(self.quick.ppf(p), self.other.ppf(p))
+
+    def isf(self, p) -> float:
+        """No sooner than it."""
+        return max(self.quick.isf(p), self.other.isf(p))
+
+
+def uneven(rng, mean: float) -> Tuple[Any, Shape]:
+    """A repair of any kind and spread, of about the ``mean``: log-normal,
+    Weibull, gamma or a mixture of two of a kind (most of them quick, say,
+    and a few that wait for a part); at times never less than so long, or a
+    share of them in no time. Its model and its ``Shape``."""
+    kind, params, law = a_shape(rng, mean)
+    if rng.random() < 0.25:
+        slow = float(rng.uniform(0.02, 0.5))
+        longer = mean * 10 ** float(rng.uniform(0, 1.5))
+        while True:
+            other, more, its = a_shape(rng, longer)
+            both = Either(law, its, slow)
+            if other is kind and both.spread() <= RANGE["spread of a life"][1]:
+                break
+        weights = [1 - slow, slow]
+        model = surv.MixtureModel.from_params(kind, [params, more], weights)
+        return model, Shape(both)
+    given, shares = {}, {}
+    if rng.random() < 0.15:
+        shares["offset"] = given["gamma"] = mean * float(rng.uniform(0.1, 3))
+    at_once = no_time(rng) if rng.random() < 0.4 else 0.0
+    if at_once:
+        shares["at_once"] = given["f0"] = at_once
+    return kind.from_params(params, **given), Shape(law, **shares)
+
+
+def long_run_by_hand(
+    rate, ageing, crews, repair: Shape
+) -> Tuple[float, float]:
+    """The unavailability and the failures per unit time of a pair whose
+    units fail at a constant ``rate``, a spare at ``ageing`` times that, for
+    a repair of any law.
+
+    With a crew each, how many are under repair has the chances of Erlang's
+    loss formula, in which nothing of the repair but its mean counts. With
+    one crew, a repair starts with the other unit working, which fails
+    before it is over with some chance (the next repair then starts as it
+    ends), and otherwise both are ready again."""
+    first = rate * (1 + ageing)
+    if crews > 1:
+        one = first * repair.mean
+        two = one * rate * repair.mean / 2
+        whole = 1 + one + two
+        return two / whole, rate * one / whole
+    lasts, chance = repair.points()
+    lasts[1:] += repair.wait()  # (all but those in no time, the first)
+    x = rate * lasts
+    down = np.where(
+        x < 1e-3, x**2 * (0.5 - x / 6 + x**2 / 24), x + np.expm1(-x)
+    )
+    fails = chance @ -np.expm1(-x)
+    cycle = repair.mean + (1 - fails) / first
+    return chance @ down / rate / cycle, fails / cycle
+
+
+@drawn(
+    "closed form: Erlang's loss formula for a crew each, whatever the "
+    "repair's law (B. A. Sevastyanov, Theory of Probability and Its "
+    "Applications 2(1), 1957, pages 104 to 112), and one repair's integral "
+    "for one crew"
+)
+def in_the_long_run_with_any_repair(rng):
+    """A cold, warm or hot pair of units that fail at a constant rate,
+    repaired in a time of any law: log-normal, Weibull, gamma or a
+    mixture."""
+    mean = float(1000 * np.exp(rng.uniform(-1, 1)))
+    ageing = float(rng.choice([0.0, rng.uniform(0.02, 1), 1.0]))
+    crews = int(rng.integers(1, 3))
+    model, repair = uneven(rng, mean * within(rng, TAKES))
+    life = surv.Exponential.from_params([1 / mean])
+    rbd = the_diagram(life, model, crews, dormancy_factor=ageing)
+    down, failures = long_run_by_hand(1 / mean, ageing, crews, repair)
+    yield Answer(
+        "RepairableRBD.mean_unavailability", rbd.mean_unavailability, down
+    )
+    yield Answer(
+        "RepairableRBD.system_failure_frequency",
+        rbd.system_failure_frequency,
+        failures,
+    )
+
+
+@drawn("two units that know nothing of each other, each alone (transform)")
+def hot_with_a_crew_each(rng):
+    """A hot pair with a crew each, of lives and repairs of any law: two
+    units on their own, down where both are. In the long run and over
+    time."""
+    mean = float(1000 * np.exp(rng.uniform(-1, 1)))
+    life, its = a_life(rng, mean, never=False)
+    model, repair = uneven(rng, mean * within(rng, TAKES))
+    rbd = the_diagram(life, model, 2, dormancy_factor=1.0)
+    each = 1 / (its.mean + repair.mean)
+    down = repair.mean * each
+    yield Answer(
+        "RepairableRBD.mean_unavailability", rbd.mean_unavailability, down**2
+    )
+    yield Answer(
+        "RepairableRBD.system_failure_frequency",
+        rbd.system_failure_frequency,
+        2 * down * each,
+    )
+    if repair.offset:  # (which ``Repaired`` does not take)
+        return
+    # (One far ahead takes minutes to follow: up to three lives.)
+    t = np.sort(mean * 10 ** rng.uniform(-3, 0.5, 4))
+    unit = Repaired(its, repair)
+    alone, _, failures, _ = agreed(
+        unit.values(t), unit.values(t, other=True), rtol=1e-5
+    )
+    keep = np.isfinite(alone + failures)  # those it can say
+    if not keep.any():
+        return
+    t, alone, failures = t[keep], alone[keep], failures[keep]
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(t),
+        alone**2,
+    )
+    yield Answer(
+        "RepairableRBD.expected_events node_corrective",
+        lambda: rbd.expected_events(t).node_corrective["pair"],
+        2 * failures,
+    )

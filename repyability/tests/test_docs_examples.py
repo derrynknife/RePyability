@@ -31,8 +31,17 @@ import pytest
 
 from repyability.tests.repository import CHECKOUT, ROOT
 
+#: Every page of the documentation, but not those of the libraries that Lean
+#: keeps beside the proofs once they are built.
 PAGES = (
-    sorted((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md"]
+    [
+        *(
+            page
+            for page in sorted((ROOT / "docs").rglob("*.md"))
+            if ".lake" not in page.parts
+        ),
+        ROOT / "README.md",
+    ]
     if CHECKOUT
     else []
 )

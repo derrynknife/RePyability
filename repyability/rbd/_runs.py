@@ -1330,7 +1330,9 @@ def _twin_simpler(diagram, node, spec: dict) -> Tuple[Any, str]:
             if schedule.policy == "block"
             else "replacement on condition"
         )
-    restored = node in diagram._restoring and "preventive" not in drop
+    restored = "preventive" not in drop and r.refusal(
+        partial(_requirements._require_served, diagram, node, over_time=True)
+    )
     if not drop and not restored:
         return spec, ""
     simpler = {key: value for key, value in spec.items() if key not in drop}
@@ -1634,7 +1636,10 @@ def _exact_means(
     """The system's own expected values over the window, where the
     exact methods work them out (#187): its mean availability, if it is
     priced its expected cost, and against a ``demand`` the fraction of
-    it delivered (see ``_twin_exact``); else None."""
+    it delivered (see ``_twin_exact``); else None, as where they take long to
+    (``_curves.slow_over_time``)."""
+    if _curves.slow_over_time(diagram, {*working, *broken}):
+        return None
     try:
         return _twin_exact(
             diagram,
@@ -1677,7 +1682,7 @@ def _conditional_applies(
     ):
         return []
     try:
-        return diagram._conditional_modules(set(working), set(broken))
+        return diagram._conditional_modules(set(working), set(broken), state)
     except NotImplementedError:
         return []
 

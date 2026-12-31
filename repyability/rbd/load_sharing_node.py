@@ -25,27 +25,30 @@ Engine (per Monte-Carlo replicate) -- a cumulative-exposure event loop::
         drop the failing unit
     group lifetime = t
 
-For identical units with an Exponential baseline the group lifetime is
-exact (hypoexponential: exponential stages one after another, a Markov
-chain); for other identical units it is numerical
-(``_two_way_tables.LoadSharingSurvival``); for
-different units only the simulations take it (like some ``StandbyModel``
-arrangements).
+For units with Exponential baselines the group lifetime is exact, a Markov
+chain of which are left (``_markov_standby.MarkovLoadSurvival``: of identical
+ones, exponential stages one after another). For other identical units it is
+numerical (``_two_way_tables.LoadSharingSurvival``), and so it is for
+different ones, by when each that has failed did
+(``_unlike_groups.UnlikeLoadSurvival``), but where it can lose more than five:
+only the simulations take those (like some ``StandbyModel`` arrangements).
 """
 
-from typing import Any
+from typing import Any, Optional
 
 import numpy as np
 
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._dependent_lifetimes import node_density
 from ._life_routes import LifeRoutes
-from ._markov_standby import MAX_STATES, MarkovStandbySurvival
+from ._markov_standby import MarkovLoadSurvival, TooManyStates
 from ._model_utils import is_exponential
 from ._sampling import RowSampler, column, inverse_sampler
 from ._two_way_tables import LoadSharingSurvival
+from ._unlike_groups import UnlikeLoadSurvival
 from .standby_node import drawn_mean
 
 _AFT_KIND = "Accelerated Failure Time"
@@ -58,45 +61,27 @@ def _baseline(model):
     )
 
 
-def _identical_exponential_stage_rates(models, load, k, baselines, phi_table):
-    """Stage failure rates for identical Exponential-baseline units, or None.
+def _exponential_rates(baselines, phi_table) -> Optional[np.ndarray]:
+    """Each unit's failure rate (a row) while 1, 2, ... units share the load,
+    or None where a baseline is not Exponential.
 
-    When every unit is the same AFT model with an Exponential baseline of rate
-    ``lambda``, the group passes through stages ``s = N, N-1, ..., k`` alive.
-    In stage ``s`` each survivor's residual exposure is Exponential
-    (memoryless) and accrues at rate ``phi(L / s)``, so its residual *time* is
-    ``Exponential(lambda * phi(L / s))`` and the ``s`` survivors' next failure
-    is ``Exponential(s * lambda * phi(L / s))``. The group lifetime sums these
-    independent stage times -- a hypoexponential with those rates. With
-    ``phi == 1`` the rates are ``s * lambda`` (``s = N..k``): exactly the
-    ``(N-k+1)``-th order statistic of ``N`` i.i.d. Exponentials, i.e. the
-    ordinary k-out-of-n parallel result.
+    An exponential unit's residual exposure is exponential whatever it has
+    had, and it accrues at ``phi(L / s)``: so while ``s`` units are left it
+    fails at its baseline's rate times that. Of identical units the group's
+    lifetime is then a sum of independent stages at the rates
+    ``s * lambda * phi(L / s)``, for ``s = N, ..., k``; with ``phi == 1`` it
+    is the ``(N - k + 1)``-th order statistic of ``N`` i.i.d. Exponentials,
+    i.e. the ordinary k-out-of-n parallel result.
     """
-    n = len(models)
-    lam = None
-    for base in baselines:
-        if not is_exponential(base):
-            return None
-        mean = float(np.atleast_1d(base.mean())[0])
-        if mean <= 0.0:
-            return None
-        rate = 1.0 / mean
-        if lam is None:
-            lam = rate
-        elif not np.isclose(rate, lam):
-            return None
-    if lam is None:
+    if not all(is_exponential(base) for base in baselines):
         return None
-    # phi must be identical across units at every stage for the closed form.
-    rates = []
-    for s in range(n, k - 1, -1):
-        phi_s = phi_table[0, s - 1]
-        if not np.allclose(phi_table[:, s - 1], phi_s):
-            return None
-        rates.append(s * lam * phi_s)
-    return np.asarray(rates, dtype=float)
+    means = np.array([float(np.ravel(base.mean())[0]) for base in baselines])
+    if np.any(means <= 0.0):
+        return None
+    return phi_table / means[:, None]
 
 
+@owns_models
 @refuse_removed_names
 class LoadSharingModel(LifeRoutes):
     """A load-sharing arrangement of coupled AFT units as one RBD node.
@@ -112,10 +97,13 @@ class LoadSharingModel(LifeRoutes):
 
     The survival function is set up once, at construction:
 
-    - **Exact**, when every unit's baseline is Exponential with one common
-      rate ``lambda`` and the units' ``phi`` agree at every stage: the
+    - **Exact**, when every unit's baseline is Exponential: a Markov chain
+      of which units are left, however many of them may be lost. Of
+      identical units, with one rate ``lambda`` and one ``phi``, the
       lifetime is hypoexponential with stage rates
-      ``s * lambda * phi(L / s)`` for ``s = N, ..., k`` survivors.
+      ``s * lambda * phi(L / s)`` for ``s = N, ..., k`` survivors. (A chain
+      of more than 200 states, as eight units all different may make, is
+      worked out as other units are.)
     - **Numerical**, for other identical units (one baseline and one
       ``phi``): every survivor ages alike, so the units fail in the order
       of their exposures to failure, and the lifetime's distribution is
@@ -124,7 +112,14 @@ class LoadSharingModel(LifeRoutes):
       the package's
       [accuracy](https://derrynknife.github.io/RePyability/accuracy/), or
       it warns.
-    - **None** for different units: ``sf``, ``ff``, ``cs`` and ``mean()``
+    - **Numerical** too, for different units, of which the group can lose
+      up to five (``N - k <= 5``): given when each unit that has failed
+      did, the others are independent, so the distribution is an integral
+      over those times. As close as for identical units; it takes about a
+      second where up to three may be lost, some five where four may, and
+      half a minute or more where five may.
+    - **None** for different units of which it can lose more than five, not
+      all Exponential: ``sf``, ``ff``, ``cs`` and ``mean()``
       refuse, and ``is_simulated`` is True. Its lifetimes are still drawn
       by ``random``, so a diagram with it is simulated: ``random``,
       ``mean(method="simulate")`` and ``unreliability_interval`` of a
@@ -244,15 +239,16 @@ class LoadSharingModel(LifeRoutes):
             ]
         )
 
-        rates = _identical_exponential_stage_rates(
-            models, self.load, self.k, self._baselines, self._phi_table
-        )
+        rates = _exponential_rates(self._baselines, self._phi_table)
         self._sf_model: Any = None
-        if rates is not None and len(rates) <= MAX_STATES:
-            # The group's stages, one after another as units in cold standby
-            # are, each surely.
-            sure = [1.0] * (len(rates) - 1)
-            self._sf_model = MarkovStandbySurvival(rates, 1, 0.0, sure, sure)
+        if rates is not None and np.all(np.isfinite(rates)):
+            # Exponential units: a Markov chain, unless it is too large.
+            try:
+                self._sf_model = MarkovLoadSurvival(rates, self.k)
+            except TooManyStates:
+                pass
+        if self._sf_model is not None:
+            pass
         elif self._identical():
             # Identical units age alike, so they fail in the order of their
             # exposures to failure (see LoadSharingSurvival).
@@ -261,6 +257,13 @@ class LoadSharingModel(LifeRoutes):
                 [self._phi_table[0, s - 1] for s in range(self.N, 0, -1)],
                 self.N,
                 self.k,
+            )
+        elif UnlikeLoadSurvival.takes(
+            self._baselines, self._phi_table, self.k
+        ):
+            # By when each unit that has failed did (see _by_failures).
+            self._sf_model = UnlikeLoadSurvival(
+                self._baselines, self._phi_table, self.k
             )
 
     def _identical(self) -> bool:
@@ -390,9 +393,9 @@ class LoadSharingModel(LifeRoutes):
     def mean(self, mc_samples=None, seed=None, *, method=None):
         """Mean lifetime (MTTF) of the group.
 
-        Exact (the hypoexponential mean, the sum of the stage means) when
-        the closed form applies, and numerical for identical units (the
-        integral of the survival function). A group of different units has
+        Exact (the Markov chain's mean) for Exponential units, and else
+        numerical (the integral of the survival function). A group of other
+        different units that can lose more than five has
         neither (see ``is_simulated``), and refuses, unless asked for an
         estimate: the mean of ``mc_samples`` new draws of ``random``.
         ``method="simulate"`` estimates it so whatever the group.
@@ -438,7 +441,7 @@ class LoadSharingModel(LifeRoutes):
         """Survival function (reliability) of the group.
 
         Evaluates the exact hypoexponential closed form, or, for other
-        identical units, the numerical one. An RBD calls this for the
+        units, the numerical one. An RBD calls this for the
         node's reliability.
 
         Parameters
@@ -457,7 +460,8 @@ class LoadSharingModel(LifeRoutes):
         Raises
         ------
         NotImplementedError
-            For different units (see ``is_simulated``).
+            For different units of which it can lose more than five (see
+            ``is_simulated``).
         """
         if self._sf_model is None:
             raise self._no_reliability()
@@ -547,7 +551,9 @@ class LoadSharingModel(LifeRoutes):
     @property
     def is_simulated(self) -> bool:
         """Whether only simulations take the group: its units are
-        different, so no exact or numerical method gives its reliability,
+        different, not all Exponential, and it can lose more than five of
+        them (or one never ages, or does at once, or may fail at one given
+        instant), so no exact or numerical method gives its reliability,
         ``sf``, ``ff``, ``cs`` and ``mean()`` refuse, and a diagram with it
         is simulated."""
         return self._sf_model is None
@@ -561,8 +567,18 @@ class LoadSharingModel(LifeRoutes):
             if what == "mean life"
             else ""
         )
+        lost = self.N - self.k
+        case = (
+            f"different units, of which it can lose {lost}: up to "
+            f"{UnlikeLoadSurvival.most} are worked out"
+        )
+        if lost <= UnlikeLoadSurvival.most:
+            case = (
+                "different units, one of which never ages, or does at once, "
+                "or whose failures start or stop all at once"
+            )
         return NotImplementedError(
-            "This LoadSharingModel (units that are different) has no exact "
+            f"This LoadSharingModel ({case}) has no exact "
             f"or numerical {what}.{own} A diagram with it is simulated: "
             "random, mean(method='simulate') and unreliability_interval of a "
             "NonRepairableRBD, or availability and cost of a RepairableRBD."

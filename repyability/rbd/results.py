@@ -3600,7 +3600,9 @@ class ExpectedConsequence(_ResultMapping):
     (the total risk), and each outcome's part of it.
 
     Returned by
-    [`EventTree.expected_consequence`][repyability.EventTree.expected_consequence].
+    [`EventTree.expected_consequence`][repyability.EventTree.expected_consequence],
+    and, with the spread of each value but the consequences,
+    [`expected_consequence_uncertainty`][repyability.EventTree.expected_consequence_uncertainty].
 
     Attributes
     ----------
@@ -3608,6 +3610,9 @@ class ExpectedConsequence(_ResultMapping):
         The expected consequence per unit time (fatalities a year, say):
         the sum over the outcomes of each one's frequency times its
         consequence. A float for a number ``t``, an array for an array.
+        Asked how sure it is, an
+        [`UncertaintyResult`][repyability.UncertaintyResult], as is each of
+        the ``contributions``, ``shares`` and ``frequencies``.
     contributions : dict
         ``{outcome: frequency times consequence}``, which add up to
         ``total``.
@@ -5723,7 +5728,8 @@ class SparesAllocation(_ResultMapping):
         system. Where every part is needed (a series system), the
         product over parts of ``(1 - EBO / (N Z))^Z``. With
         ``cannibalise=True``, the mean number of its systems that the
-        parts it has can make up, over ``N``.
+        parts it has can make up, over ``N``. With
+        ``waiting_demand="system"``, one less the ``EBO / N`` of every part.
     base_backorders : dict
         Each base's expected backorders of each part, ``{base: {part:
         backorders}}``.
@@ -5738,8 +5744,9 @@ class SparesAllocation(_ResultMapping):
         negative binomial) or ``"metric"`` (a Poisson pipeline).
     objective : str
         What the front it is a point of removes per unit of spend:
-        ``"backorders"`` or ``"availability"`` (the fleet availability
-        lost to holes); ``"given"`` for a stock given, not chosen, and
+        ``"backorders"``, ``"availability"`` (the fleet availability
+        lost to holes) or ``"log-availability"`` (the bases' logarithms of
+        it); ``"given"`` for a stock given, not chosen, and
         ``"cost"`` for the one that costs the least with the systems it
         leaves waiting (``RepairableRBD.repair_levels``).
     models : dict
@@ -5748,9 +5755,11 @@ class SparesAllocation(_ResultMapping):
         van Houtum and Serin 2015), ``"lateral supply"`` (a pool of bases
         as one shelf, how often each has a spare of its own by Axsäter
         1990 as adapted by Kranenburg 2006) or ``"lateral supply and
-        emergency orders"``.
+        emergency orders"``; and ``", waiting demand slowed"`` after it with
+        a ``waiting_demand`` other than ``"full"``.
     met_from : dict
-        For a part with emergency orders or sent from base to base, the
+        For a part with emergency orders or sent from base to base, or with
+        a ``waiting_demand`` other than ``"full"``, the
         share of each base's demands met from its own ``"shelf"``, by
         another base of its ``"pool"``, by an emergency order from the
         ``"depot"`` and by one from ``"outside"``, and the share that has

@@ -1,11 +1,13 @@
 """
 Tests the imperfect-repair (generalized-renewal / Kijima) support in the
-``Repairable`` component: sourcing E[N(t)] from a simulation-backed
-``GeneralizedRenewal`` model rather than an analytic ``cif``.
+``Repairable`` component: sourcing E[N(t)] from a ``GeneralizedRenewal``
+model's ``mcf``, worked out or simulated, rather than an analytic ``cif``.
 
-The exact anchors use the ``q = 1`` (minimal-repair) limit, where the
-generalized-renewal process reduces to the baseline's cumulative hazard and the
-optimal overhaul interval has a closed form.
+The exact anchors are the two ends of the range. At ``q = 1`` (minimal repair)
+the generalized-renewal process reduces to the baseline's cumulative hazard and
+the optimal overhaul interval has a closed form; at ``q = 0`` (perfect repair)
+it is a renewal process, whose expected count is a closed form for an Erlang
+life.
 """
 
 import warnings
@@ -13,9 +15,16 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
-from surpyval.recurrent import CrowAMSAA, GeneralizedRenewal
+from surpyval.recurrent import (
+    ARI,
+    CoxLewis,
+    CrowAMSAA,
+    GeneralizedOneRenewal,
+    GeneralizedRenewal,
+)
 
 from repyability.maintenance import FailureLimitPolicy
+from repyability.rbd.routes import Refused
 from repyability.repairable import (
     Repairable,
     minimal_repair_time_to_nth_failure,
@@ -30,11 +39,187 @@ def _gr(q, alpha=100.0, beta=2.0, kijima="ii"):
 
 
 def test_is_simulated_flag():
-    # A generalized-renewal (mcf-only) model is simulation-backed...
-    assert Repairable(_gr(0.5)).is_simulated is True
-    # ...while an analytic cumulative-intensity model (cif) is not.
+    # surpyval works out a generalized-renewal model's expected failures, and
+    # an analytic cumulative-intensity model (cif) states its own...
+    assert Repairable(_gr(0.5)).is_simulated is False
     analytic = Repairable(CrowAMSAA.from_params([0.5, 1.6]))
     assert analytic.is_simulated is False
+    # ...while those of a life counted in whole periods, and of a model of
+    # one's own, are only simulated.
+    counted = GeneralizedRenewal.from_params(
+        [0.02], 0.5, kijima="i", dist=surv.Geometric
+    )
+    for model in (counted, _CutShort(np.inf, "unused")):
+        unit = Repairable(model)
+        assert unit.is_simulated is True
+        unit.set_repair_and_overhaul_costs(1.0, 5.0)
+        assert unit.analysis_routes()["cost"].route == "simulated"
+        assert unit.cost(50.0, seed=1) == unit.cost(50.0, seed=1) >= 5.0
+
+
+def test_minimal_repair_s_overhaul_is_worked_out_to_its_closed_form():
+    """At ``q = 1`` the best interval is ``alpha * (co / (cr * (beta - 1)))
+    ** (1 / beta)``, whatever the unit of time."""
+    cr, co = 2.0, 9.0
+    for alpha in (1e-4, 100.0, 1e7):
+        for beta in (1.6, 2.0, 3.5):
+            for kijima in ("i", "ii"):
+                rep = Repairable(_gr(1.0, alpha, beta, kijima))
+                rep.set_repair_and_overhaul_costs(cr, co)
+                best = alpha * (co / (cr * (beta - 1.0))) ** (1.0 / beta)
+                rate = (cr * (best / alpha) ** beta + co) / best
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    policy = rep.optimal_overhaul_policy()
+                assert policy.interval == pytest.approx(best, rel=1e-4)
+                assert policy.cost_rate == pytest.approx(rate, rel=1e-7)
+                assert rep.cost_rate(best) == pytest.approx(rate, rel=1e-7)
+
+
+def test_perfect_repair_s_costs_are_the_renewals_of_an_erlang():
+    """At ``q = 0`` each repair renews the unit, and the renewals of a life of
+    two exponential stages of rate ``r`` are ``r t / 2 - (1 - exp(-2 r t)) /
+    4`` by ``t``."""
+    r = 0.02
+    rep = Repairable(
+        GeneralizedRenewal.from_params(
+            [2.0, r], 0.0, kijima="ii", dist=surv.Gamma
+        )
+    )
+    rep.set_repair_and_overhaul_costs(3.0, 5.0)
+    t = np.array([0.5, 20.0, 100.0, 700.0])
+    renewals = r * t / 2 - (1 - np.exp(-2 * r * t)) / 4
+    np.testing.assert_allclose(rep.cost(t) - 5.0, 3.0 * renewals, rtol=1e-5)
+    np.testing.assert_allclose(
+        rep.cost_rate(t), (3.0 * renewals + 5.0) / t, rtol=1e-6
+    )
+
+
+def test_no_age_up_to_the_horizon_costs_less_than_the_worked_out_optimum():
+    """The search stops where its failures so far show that nothing further
+    out can cost less: here against every age. A narrow life's cost rate dips
+    before each failure, so the least of the early dips is not the best."""
+    narrow = GeneralizedRenewal.from_params(
+        [4.6, 0.05], 0.1, kijima="i", dist=surv.LogNormal
+    )
+    for model, co in (
+        (narrow, 30.0),
+        (_gr(0.5, beta=4.0, kijima="i"), 5.0),
+        (_gr(0.9, beta=3.0), 40.0),
+        (ARI.from_params([100.0, 2.5], 0.6), 8.0),
+    ):
+        rep = Repairable(model)
+        rep.set_repair_and_overhaul_costs(1.0, co)
+        policy = rep.optimal_overhaul_policy()
+        ages = np.linspace(1.0, 1300.0, 1500)
+        assert np.all(rep.cost_rate(ages) >= policy.cost_rate * (1 - 1e-6))
+
+
+def test_a_worked_out_optimum_costs_less_than_any_age_beside_it():
+    for model in (_gr(0.5, kijima="i"), _gr(0.9, beta=5.0, kijima="i")):
+        rep = Repairable(model)
+        rep.set_repair_and_overhaul_costs(1.0, 5.0)
+        policy = rep.optimal_overhaul_policy()
+        beside = policy.interval * np.array([0.98, 0.99, 1.01, 1.02])
+        assert np.all(rep.cost_rate(beside) > policy.cost_rate)
+        # Half as far off costs a quarter as much: the minimum of a smooth
+        # curve, and not the nearest of some ages.
+        excess = rep.cost_rate(beside) - policy.cost_rate
+        np.testing.assert_allclose(
+            excess[[0, 3]] / excess[[1, 2]], 4, atol=0.4
+        )
+
+
+@pytest.mark.parametrize("unit", [1e-5, 1.0, 1e5])
+@pytest.mark.parametrize(
+    "baseline, params, best",
+    [
+        # Minimal repair of a power law, and one whose failures die out,
+        # where the horizon is 15 times the median first failure, of those
+        # of its units that fail at all.
+        (CrowAMSAA, (100.0, 2.0), 100.0 * 5.0**0.5),
+        (CoxLewis, (np.log(0.02), -0.01), None),
+    ],
+)
+def test_an_intensity_s_search_goes_by_its_own_time_scale(
+    unit, baseline, params, best
+):
+    first, second = params
+    params = (
+        [first * unit, second]
+        if baseline is CrowAMSAA
+        else [first - np.log(unit), second / unit]
+    )
+    rep = Repairable(ARI.from_params(params, 0.0, baseline=baseline))
+    rep.set_repair_and_overhaul_costs(1.0, 5.0)
+    if best is not None:
+        found = rep.find_optimal_overhaul_interval()
+        assert found == pytest.approx(best * unit, rel=1e-4)
+        return
+    # P(fail by t) = 1 - exp(-2 (1 - exp(-0.01 t))), half of its end's.
+    half = np.log(1.0 - 0.5 * -np.expm1(-2.0))
+    median = -100.0 * np.log1p(half / 2.0)
+    with pytest.warns(UserWarning, match="still falling"):
+        found = rep.find_optimal_overhaul_interval()
+    assert found == pytest.approx(15.0 * median * unit, rel=1e-6)
+
+
+def test_only_a_number_of_histories_asks_for_the_simulation():
+    rep = Repairable(_gr(0.5, kijima="i"))
+    rep.set_repair_and_overhaul_costs(1.0, 5.0)
+    state = np.random.get_state()[1].copy()
+    policy = rep.optimal_overhaul_policy()
+    assert policy == rep.optimal_overhaul_policy(seed=3)
+    np.testing.assert_array_equal(state, np.random.get_state()[1])
+    simulated = rep.optimal_overhaul_policy(seed=3, mc_samples=1000)
+    assert simulated != policy
+    assert simulated.cost_rate == pytest.approx(policy.cost_rate, rel=0.02)
+    # What is simulated is the model's own simulation, with that seed.
+    enf = _gr(0.5, kijima="i").mcf([150.0], items=400, random_state=3)
+    assert rep.cost(150.0, seed=3, mc_samples=400) == 5.0 + enf[0]
+
+
+def test_infinitely_many_failures_have_no_best_overhaul():
+    """Each life is a tenth shorter than the one before, so that infinitely
+    many fit in any time with some chance: every interval costs infinitely
+    much, and the refusal says what to ask instead."""
+    rep = Repairable(
+        GeneralizedOneRenewal.from_params(
+            [100.0, 2.0], -0.1, dist=surv.Weibull
+        )
+    )
+    rep.set_repair_and_overhaul_costs(1.0, 5.0)
+    with pytest.warns(UserWarning, match="infinite"):
+        assert rep.cost(50.0) == np.inf
+    with pytest.raises(Refused, match="infinite however short") as error:
+        rep.optimal_overhaul_policy()
+    assert "optimal_failure_limit_policy" in str(error.value)
+    may_refuse = rep.analysis_routes()["optimal_overhaul_policy"].may_refuse
+    assert "optimal_failure_limit_policy" in may_refuse
+    assert rep.optimal_failure_limit_policy(seed=1, mc_samples=50).cost_rate
+
+
+def test_a_time_too_long_to_be_worked_out_says_to_simulate_it():
+    class TooFar(type(_gr(0.5))):
+        """A model whose expected failures are worked out to 400 only."""
+
+        def mcf(self, x, *args, **kwargs):
+            if kwargs.get("method") == "exact" and np.max(x) > 400.0:
+                raise ValueError("The lifetime ... finer steps ...")
+            return super().mcf(x, *args, **kwargs)
+
+    model = _gr(1.0)
+    model.__class__ = TooFar
+    rep = Repairable(model)
+    rep.set_repair_and_overhaul_costs(1.0, 5.0)
+    with pytest.raises(NotImplementedError, match="give mc_samples="):
+        rep.cost(500.0)
+    assert "mc_samples=" in rep.analysis_routes()["cost"].may_refuse
+    assert rep.cost(500.0, seed=1, mc_samples=200) > 5.0
+    # The search is shortened to where it can be worked out.
+    assert rep.find_optimal_overhaul_interval() == pytest.approx(
+        100.0 * 5.0**0.5, rel=1e-4
+    )
 
 
 def test_requires_cif_or_mcf():
@@ -334,3 +519,23 @@ def test_the_simulations_seed_goes_by_random_state():
     rep.cost([50.0], seed=7, mc_samples=50)
     rep.expected_time_to_nth_failure(1, seed=7, mc_samples=50)
     assert ("mcf", 7) in model.seen and ("count", 7) in model.seen
+
+
+def test_the_time_to_a_failure_that_may_never_come_is_refused():
+    # Each repair takes some of a falling intensity away, and once it has
+    # taken all of it the unit never fails again: surpyval refuses to
+    # simulate it to a number of failures, and its reason is passed on,
+    # with what to ask instead.
+    unit = Repairable(ARI.from_params([100.0, 0.7], 0.5))
+    unit.set_repair_and_overhaul_costs(1.0, 10.0)
+    routes = unit.analysis_routes()
+    for name, ask in (
+        ("expected_time_to_nth_failure", {"n": 3}),
+        ("find_optimal_replacement_failure_count", {}),
+        ("optimal_failure_limit_policy", {}),
+    ):
+        with pytest.raises(Refused, match="stop failing for good") as error:
+            getattr(unit, name)(seed=1, mc_samples=20, **ask)
+        assert "Ask for optimal_overhaul_policy" in str(error.value)
+        assert "overhaul policy instead" in routes[name].may_refuse
+    assert unit.cost_rate(200.0, seed=1, mc_samples=200) > 0

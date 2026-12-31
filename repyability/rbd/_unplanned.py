@@ -381,6 +381,7 @@ def maintenance_effect(
     engine,
 ):
     """See ``RepairableRBD.maintenance_effect``."""
+    from repyability.rbd import _curves
     from repyability.utils.checks import is_number, one_of
     from repyability.utils.checks import seed as checked
 
@@ -405,7 +406,8 @@ def maintenance_effect(
     t = float(t)
     if not (t > 0.0 and math.isfinite(t)):
         raise ValueError(f"t must be a positive, finite time; got {t!r}.")
-    if method != "simulate":
+    slow = _curves.slow_over_time(rbd, working | broken)
+    if method == "exact" or (method is None and not slow):
         try:
             return _window_effect(rbd, twin, t, state, working, broken)
         except NotImplementedError:
@@ -695,6 +697,7 @@ def effect_route(rbd, out: dict):
     ``expected_cost``) are and the split is (``require_split``); else
     simulated, or refused as the simulation is. The long run's route is
     in its reason."""
+    from repyability.rbd import _curves
     from repyability.rbd import routes as r
 
     twin_made = r.refusal(partial(without_planned_work, rbd))
@@ -708,9 +711,10 @@ def effect_route(rbd, out: dict):
     )
     window = [out[name] for name in names] + [twin_out[name] for name in names]
     split = r.refusal(partial(require_split, rbd))
-    exact = not split and all(
+    worked_out = not split and all(
         route.route in (r.EXACT, r.NUMERICAL) for route in window
     )
+    exact = worked_out and not _curves.slow_over_time(rbd)
     long_run = out["mean_unavailability"]
     if long_run.route == r.REFUSED:
         later = f"In the long run (t None) it refuses: {long_run.reason}"
@@ -756,5 +760,6 @@ def effect_route(rbd, out: dict):
         "from one seed (the same streams), the split followed path by "
         "path"
         + (f", as the exact methods refuse: {why}" if why else "")
+        + (_curves.ASKED_FOR if worked_out else "")
         + f". {later}",
     )

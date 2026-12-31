@@ -212,7 +212,8 @@ def test_a_weibull_pair_with_no_repair_lives_as_the_load_sharing_model():
     result = rbd.availability(t_simulation=window, mc_samples=4000, seed=7)
     # The group's lives are about 1e-4 of a probability off (numerical).
     close(result.mean_availability, float(expected), mean_se(result, window))
-    assert rbd.analysis_routes()["mean_availability"].route == "refused"
+    # (Its stages take no repair of a fixed time over a window.)
+    assert rbd.analysis_routes()["mission_availability"].route == "refused"
 
 
 # -- blocks of identical units ------------------------------------------------

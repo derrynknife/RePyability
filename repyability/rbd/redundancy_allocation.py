@@ -69,6 +69,7 @@ from typing import (
 import numpy as np
 from scipy.optimize import minimize
 
+from repyability.utils.own_models import owns_models
 from repyability.utils.roots import last_within
 
 # What one copy uses: one amount, or one per resource.
@@ -94,6 +95,7 @@ SERIES_STATE_LIMIT = 2_000_000
 DESIGN_LIMIT = 100_000
 
 
+@owns_models
 @dataclass(frozen=True)
 class ComponentOption:
     """A candidate component type for a node, in redundancy allocation.

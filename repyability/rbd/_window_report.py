@@ -17,6 +17,7 @@ from typing import Sequence, Tuple
 
 import numpy as np
 
+from repyability.rbd import _curves
 from repyability.rbd.results import CostByWindow, EventsByWindow
 from repyability.utils.checks import real_array
 
@@ -174,18 +175,21 @@ def cost_by_window(
     # be below 0.
     seed = shared_seed(seed)
 
-    # Where the exact methods refuse the diagram, the means are the
-    # simulations' own.
-    try:
-        exact = rbd.expected_cost(
-            stops,
-            working_nodes=working_nodes,
-            broken_nodes=broken_nodes,
-            method=method,
-            state=state,
-        ).mean
-    except NotImplementedError:
-        exact = None
+    # Where the exact methods refuse the diagram, or take long, the means are
+    # the simulations' own.
+    exact = None
+    held = {*(working_nodes or ()), *(broken_nodes or ())}
+    if not _curves.slow_over_time(rbd, held):
+        try:
+            exact = rbd.expected_cost(
+                stops,
+                working_nodes=working_nodes,
+                broken_nodes=broken_nodes,
+                method=method,
+                state=state,
+            ).mean
+        except NotImplementedError:
+            pass
     if engine == "auto":
         engine = _whole_engine(
             rbd, stops, mc_samples, working_nodes, broken_nodes, state

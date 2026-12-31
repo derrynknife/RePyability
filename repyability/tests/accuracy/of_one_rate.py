@@ -13,15 +13,18 @@ from typing import Iterator, NamedTuple, Optional, Tuple
 
 import numpy as np
 import surpyval as surv
-from scipy.special import gammainc, gammaincc, gammaln, xlogy
+from scipy.special import gammainc, gammaincc, gammaincinv, gammaln, xlogy
 
-from repyability import NodeState, RepairableRBD
+from repyability import NodeState, NonRepairable, RepairableRBD
 from repyability.tests.accuracy.standard import Answer, drawn
 
 HOW = "chances of gamma times, by how many have failed and were dead"
+OVER_THE_FIRST = HOW + ", over when the first fails (quadrature)"
 
 #: The dead ones counted: that many live ones never follow more.
 _DEAD = np.arange(400.0)
+#: The points of the Gauss-Legendre rule over when a used unit fails.
+_NODES, _WEIGHTS = np.polynomial.legendre.leggauss(80)
 
 
 class Values(NamedTuple):
@@ -58,8 +61,10 @@ class OfOneRate:
     ``shape``, and is repaired in one of shape ``mends``, both of ``rate``. A
     share ``dead`` of the units is dead on arrival. The one at 0 is new, or
     has ``failed`` just then, or is ``known`` to work (of a life of shape 1
-    and no guarantee: whatever its age). It is to be replaced at an ``age``,
-    if any, that is past every time asked for: which changes nothing."""
+    and no guarantee: whatever its age), or is ``used`` (and of no
+    guarantee): it works at the age ``spent``, at a rate of 1. It is to be
+    replaced at an ``age``, if any, that is past every time asked for: which
+    changes nothing. A repair of shape 0 takes no time."""
 
     shape: float
     mends: float
@@ -68,6 +73,7 @@ class OfOneRate:
     dead: float = 0.0
     start: str = "new"
     age: Optional[float] = None
+    spent: float = 0.0
 
     def _dead_among(self, live: int) -> np.ndarray:
         """The chance of so many dead ones before the ``live``-th live one
@@ -102,6 +108,8 @@ class OfOneRate:
 
     def values(self, t: float) -> Values:
         """What it does by ``t``, and then."""
+        if self.start == "used":
+            return self._used(t)
         found = np.zeros(4)
         if self.start == "failed":
             repair, x = np.array([self.mends]), self.rate * t
@@ -117,12 +125,54 @@ class OfOneRate:
             ]
         return Values(*found)
 
+    def _used(self, t: float) -> Values:
+        """That of one ``used``: its own failure, and from then on what one
+        that has just failed does, over when that is."""
+        x, shape = self.rate * t, np.array([self.shape])
+        lasts = over(shape, self.spent)[1][0]
+        nodes, share = 0.5 * (_NODES + 1.0), 0.5 * _WEIGHTS
+
+        def in_time(end: float) -> Tuple[np.ndarray, np.ndarray]:
+            """The rule's points from now until ``end``, and the chance that
+            it fails about each: evenly in the log of its age, as how likely
+            it is to fail goes as a power of that."""
+            most = np.log1p(end / self.spent)
+            own = self.spent * np.expm1(most * nodes)
+            ages = self.spent + own
+            dense = np.array([ending(shape, age)[0] for age in ages])
+            return own, share * most * ages * dense / lasts
+
+        by = in_time(x)[1].sum()
+        # What it does soon after goes as powers of the time since: evenly,
+        # in a power of it as small, where it fails in the later half.
+        power = 4.0 / min(1.0, self.shape, self.mends or 1.0)
+        since = 0.5 * x * nodes**power
+        dense = [ending(shape, self.spent + x - s)[0] for s in since]
+        later = share * power * 0.5 * x * nodes ** (power - 1.0)
+        later = later * dense / lasts
+        own, sooner = in_time(0.5 * x)
+        failed = replace(self, start="failed")
+        since = np.append(since, x - own)
+        after = np.array([failed.values(s / self.rate) for s in since])
+        then = np.append(later, sooner) @ after
+        rate = self.rate * ending(shape, self.spent + x)[0] / lasts
+        # (Mended at once, the dead ones that follow it fail as it does, and
+        # it is no sooner down than it is up.)
+        rate /= 1.0 - self.dead if self.mends == 0.0 else 1.0
+        mending = rate if self.mends == 0.0 else 0.0
+        return Values(*(then + np.array([by, rate, mending, 0.0])))
+
+    def life(self):
+        """Its life, as surpyval has it."""
+        gamma = surv.Gamma.from_params
+        return gamma([self.shape, self.rate], gamma=self.sure, f0=self.dead)
+
     def diagram(self) -> RepairableRBD:
         """It, as RePyability is given it."""
-        gamma = surv.Gamma.from_params
-        life = gamma([self.shape, self.rate], gamma=self.sure, f0=self.dead)
-        repair = gamma([self.mends, self.rate])
-        spec = {"reliability": life, "repairability": repair}
+        repair = "instant"
+        if self.mends:
+            repair = surv.Gamma.from_params([self.mends, self.rate])
+        spec = {"reliability": self.life(), "repairability": repair}
         if self.age is not None:
             spec["preventive"] = {"interval": self.age, "duration": "instant"}
         return RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
@@ -134,6 +184,7 @@ class OfOneRate:
             "new": None,
             "failed": {"a": NodeState(alive=False)},
             "known": {"a": NodeState(age=0.3 / self.rate)},
+            "used": {"a": NodeState(age=self.spent / self.rate)},
         }
         return states[self.start]
 
@@ -230,4 +281,43 @@ def in_its_first_moments(rng):
             ],
             -unit.rate if start == "known" else 0.0,
             size=unit.rate,
+        )
+
+
+@drawn(OVER_THE_FIRST)
+def soon_after_a_used_one_starts(rng):
+    """In the first moments, and over the first few lives, of a unit that has
+    been in service for a while: repaired, or replaced at once as it fails,
+    by ones that may fail far sooner than it."""
+    unit = a_unit(rng, guaranteed=False)
+    at_once = bool(rng.random() < 0.5)
+    spent = float(gammaincinv(unit.shape, rng.uniform(0.05, 0.95)))
+    unit = replace(unit, start="used", spent=spent)
+    if at_once:
+        unit = replace(unit, mends=0.0)
+    t = np.sort(10.0 ** rng.uniform(-7.0, 1.0, 7) / unit.rate)
+    right = Values(*np.array([unit.values(x) for x in t]).T)
+    given, state = functools.cache(unit.diagram), unit.state
+    yield Answer(
+        "RepairableRBD.expected_events node_failures",
+        lambda: given().expected_events(t, state=state).node_failures["a"],
+        right.failures,
+    )
+    yield Answer(
+        "RepairableRBD.failure_frequency",
+        lambda: given().failure_frequency(t, state=state),
+        right.failing,
+    )
+    if at_once:
+        part = NonRepairable(unit.life())
+        yield Answer(
+            "NonRepairable.failures",
+            lambda: part.failures(t, age=spent / unit.rate).expected_failures,
+            right.failures,
+        )
+    else:
+        yield Answer(
+            "RepairableRBD.point_unavailability",
+            lambda: given().point_unavailability(t, state=state),
+            right.down,
         )

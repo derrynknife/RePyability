@@ -35,8 +35,10 @@ from repyability.rbd import routes
 from repyability.rbd._streams import shared_seed
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.routes import Refused
+from repyability.rbd.uncertainty import covariance_of
 from repyability.utils import checks
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 
 #: Gauss-Hermite nodes over the frailty's normal score.
 _FRAILTY_NODES = 40
@@ -607,6 +609,7 @@ _AGE = "replace at age"
 _COUNT = "replace at failure"
 
 
+@owns_models
 @refuse_removed_names
 class RepairOrReplace:
     """Repair again or replace? A fleet's repeat failures and write-offs
@@ -874,7 +877,14 @@ class RepairOrReplace:
 
         model = self.model
         try:
-            cov = np.asarray(model.covariance(), dtype=float)
+            cov = np.asarray(
+                covariance_of(
+                    model,
+                    "The joint frailty model",
+                    "leave the bands out (uncertainty=False)",
+                ),
+                dtype=float,
+            )
         except (ValueError, np.linalg.LinAlgError):
             return (
                 None,

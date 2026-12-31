@@ -48,8 +48,9 @@ the same as the system drawn flat, or by simulation from its own runs on
 the same seed (nothing in the parent changes them, but a shutdown that
 stands it still or a group that renews it, refused). A part may pool
 spares across levels (`parts={"seal": ["p", ("q", "a")]}`): their demands
-are independent, so its count is their sum. (The long-run stock and the
-simulated shelf still refuse a part across levels.)
+are independent, so its count is their sum. (So does the simulated shelf,
+[below](#how-many-to-hold-to-be-sure); the long-run stock still refuses a part
+across levels.)
 
 The seals' count is Poisson, as for any constant failure rate with instant
 replacement. The pumps' is not:
@@ -250,20 +251,47 @@ sure["pump"].by_stock[2]["no_stockout"]   # -> 0.8169
   shelf empty the task is put off until the spare is in, the unit running
   on as it is; should it fail first, the failure takes the spare ordered
   for the task, and waits for it.
+- **An inspection that finds a unit due** (replacement on condition) takes a
+  spare. With the shelf empty the unit runs on until one comes, or until it
+  fails, with no inspection between; the inspection is paid for on its day.
+- **A maintenance group's stop**, or a shutdown that renews units early,
+  renews those that are old enough with the spares on the shelf, in the
+  group's order. One with none is left as it is: nothing is ordered for it, as
+  it is not due, and it keeps its own date. Work that is due waits for its own
+  spare as above, whatever the others do, and opens a stop when it is done.
 - **A test that finds a hidden failure** takes a spare, and the repair
-  starts once the test is over and the spare is in.
+  starts once the test is over and the spare is in. With repair crews, the
+  crew that tests it goes on with the repair if the spare is in by then.
+  Otherwise it leaves, and the repair asks for one once the spare is in.
 - **A fleet** (`fleet=20`) draws on one shelf: its systems are run as one
   diagram of their components (refused where repair crews, maintenance or
   common-cause groups, shutdowns or sub-systems would couple them).
 - **A sub-system's components** each have a shelf of their own, keyed
-  `(node, component)`, run in the sub-system's own loop. A shelf shared
-  across levels (a top-level component and a sub-system's) is refused, as
-  the two loops' demands would come out of time order.
-- `parts=` pools shelves. The shelf is simulated in Python only (the
-  compiled engine refuses it), and not yet for replacement on condition,
-  maintenance groups, a sub-system's tasks, tests or crews, nor (with
-  repair crews) for tested units or a unit a shutdown pauses, which are
-  refused with the reason.
+  `(node, component)`, run in the sub-system's own loop with its own tasks,
+  tests and crews. With `parts=` one shelf serves components at several
+  levels, each demand met in its turn. At one instant the failures of the top
+  level are taken first, and then the sub-systems in the diagram's order. Three
+  pumps, one at the top and two in a skid, for a year in which each fails once
+  on average and a spare takes twelve weeks:
+
+  ```python
+  swapped = {"reliability": surv.Exponential.from_params([1 / 8760.0]),
+             "repairability": "instant"}
+  skid = RepairableRBD([("s", "p1"), ("p1", "p2"), ("p2", "t")],
+                       {"p1": swapped, "p2": swapped})
+  plant = RepairableRBD([("s", "p"), ("p", "skid"), ("skid", "t")],
+                        {"p": swapped, "skid": skid})
+  plant.spares_stock(
+      2016.0, method="simulate", horizon=8760.0, no_stockout=0.9, seed=1,
+      parts={"pump": ["p", ("skid", "p1"), ("skid", "p2")]})["pump"].stock   # -> 3
+  ```
+- `parts=` pools shelves. A shelf is not simulated yet, with repair crews,
+  for a unit a shutdown pauses, which is refused with the reason.
+- **How fast.** With numba, the [compiled
+  loop](simulation.md#the-compiled-engine) runs the shelves of a system's own
+  components, plain or replaced at an age or on a block, to the same results.
+  Shelves with crews, tests, inspections, groups, sub-systems or emergency
+  orders run in Python.
 
 To keep a bad year's *downtime* under a limit rather than avoid every
 stock-out, the spares are a lever of `least_spend_for_downtime` (see
@@ -287,7 +315,7 @@ its `"stock"` at the start, its `"lead_time"`, and optionally
 `"repairs"` (whether a failure repaired imperfectly takes a spare). Every
 simulation then runs with it: `availability()`, `cost()`,
 `simulate_timelines()`, `spares_demand(method="simulate")` and the rest,
-on the rules above, in Python.
+on the rules above.
 
 ```python
 stocked = dict(pump, spares={"stock": 2, "lead_time": 2016.0})
@@ -308,14 +336,10 @@ with a pump always on hand, to 0.9854.
   `repairs` are the lever's defaults, so `spares={"pump": {"price":
   1500.0}}` is enough. A node's copies draw on its shelf.
 - **A sub-system's component** keeps its shelf in the sub-system's own
-  loop, as `(node, component)` above. A shelf two levels down is refused.
+  loop, as `(node, component)` above, with the sub-system's own tasks, tests
+  and crews, at any depth.
 - **What it does not take** is refused when the diagram is built, saying
-  what to do: replacement on condition (replace at an age or on a block,
-  whose task waits for its spare), a maintenance group or a shutdown's
-  renewals (take the unit out of them), tests with repair crews (no
-  crews, so each repair has its own), and, in a sub-system, tasks, tests
-  or repair crews (simulate the sub-system as a diagram of its own). The
-  diagram saves and loads with its shelves.
+  what to do. The diagram saves and loads with its shelves.
 
 ## Bases and a depot
 
@@ -414,7 +438,24 @@ front[-1].availability               # -> 0.7217
   `spares_stock` slows it (a system waiting makes no demand): the two
   agree where backorders are few, which is where a target puts the stock.
   With one base that repairs everything itself, the base's pipeline is
-  `spares_stock`'s `on_order` for a constant failure rate.
+  `spares_stock`'s `on_order` for a constant failure rate. To slow it here
+  too, see [below](#demand-while-systems-wait).
+
+- **A front by availability that is sure.** With one base whose systems need
+  every part, the logarithm of the availability is a sum over the parts, so
+  marginal analysis on it is sure of the best:
+  `objective="log-availability"` gives points each with the highest
+  availability of any stock at its spend or less. A stock between two of its
+  points may still be cheaper for a target between theirs. The other
+  objectives' points were not always the best: of 1,846 by `"availability"`
+  on drawn single bases of two parts 56 fell short, and of 2,693 by
+  `"backorders"` 300, by up to 0.34 and 0.11. With several bases what is sure
+  is the product of the bases' availabilities, each as often as it has systems: the most at each spend. No
+  base is left down for another's sake, and the *fleet's* availability is then
+  often short of what another stock gives, by 0.05 on average in 1,119 points
+  on drawn pairs of bases: take `"availability"` for that, which was 0.002
+  short on average, and at worst 0.20. Nothing here is sure of the best
+  availability of several bases together.
 
 ### A base's own times
 
@@ -455,6 +496,77 @@ as_before.spend                      # -> 246000.0
 as_before.availability               # -> 0.9196
 as_before.base_availability["south"]  # -> 0.8633
 ```
+
+A base may work its systems harder than the others too. A part's
+`"demand_factor"` multiplies its demand, for every base or by base, and a
+`"demand_rate"` may be given by base. With the south flying twice as much:
+
+```python
+harder = {name: {**part, "demand_factor": {"north": 1.0, "south": 2.0}}
+          for name, part in parts.items()}
+as_before = system.spares_allocation(
+    bases, harder, depot_stock=held.depot_stock, base_stock=held.base_stock)
+as_before.base_availability["south"]  # -> 0.7845
+more = system.spares_allocation(bases, harder, target_availability=0.95)
+more.spend                           # -> 332000.0
+more.base_stock["south"]             # {'pump': 2, 'valve': 1, 'controller': 2}
+```
+
+### Demand while systems wait
+
+A system that waits for a pump fails no more pumps. Where a fleet is small or
+spares are few that matters: the demand taken as going on is more than there
+is. `waiting_demand` says what a system goes on asking for while it waits:
+every part (`"full"`, the default), every part but those it waits for
+(`"part"`), or, being down, nothing (`"system"`):
+
+```python
+stock = {"depot_stock": held.depot_stock, "base_stock": held.base_stock}
+for said in ("full", "part", "system"):
+    print(system.spares_allocation(bases, parts, waiting_demand=said, **stock)
+          .availability)             # 0.9578, 0.9618, 0.9648
+system.spares_front(bases, parts, budget=0.0)[0].availability   # -> 0.5631
+system.spares_front(bases, parts, budget=0.0,
+                    waiting_demand="system")[0].availability     # -> 0.6565
+fewer = system.spares_allocation(
+    bases, parts, target_availability=0.95, waiting_demand="system")
+fewer.spend                          # -> 218000.0
+```
+
+At a stock for 95% the demand going on hides 0.4 to 0.7 of a percent of
+availability, and here the last 28,000 of the spend. With nothing held it
+hides 9 percent.
+
+- **How it is worked out.** With `k` of a part in a base's pipeline and `s`
+  held, `(k − s)+` of the base's `P` places wait, and the other `P − (k − s)+`
+  ask. Where parts come back independently of one another, the chance of `k` is
+  then that at the full demand times `1 − (j − s)+ / P` for every `j` below
+  `k`, scaled to add up to 1, whatever the times' distributions. That is exact
+  for a constant failure rate where nothing is held at the depot or a base
+  repairs all of its own (a machine repairman's formula, `spares_stock`'s at
+  one site). Behind a depot with stock it is taken of VARI-METRIC's pipeline
+  as well, and the depot is asked for the less that the bases ask for on
+  average.
+- **`"system"`** is for a system that needs every part. One that waits is then
+  down and fails nothing else, so it waits for one part alone, and the
+  availability is one less the systems that wait, not a product over the
+  parts. Each part's demand comes from the systems that wait for no other.
+- **How far off it is.** Behind a depot with stock, the availability of 12
+  single bases was off by 0.002 on average and 0.011 at most, against the chain
+  of every state of each (with the demand going on, by up to 0.19). Where a
+  grounded system asks for nothing it is exact for a base with no depot stock
+  that holds nothing itself, and approximate once some is held: at 111 drawn
+  bases of one to eight systems, each asking for up to 6 parts in a repair
+  time, it was off by 0.0005 on average, and by 0.006 at most, at a base of one
+  system. For 20 bases in 10 simulated fleets it was off by 0.002 on average
+  for `"part"` and 0.004 for `"system"`, the simulations' own error in that.
+- **The front** adds one spare at a time to the base where it leaves the
+  fewest waiting, for each stock at the depot, which is not a proof of the
+  fewest. For `"system"` its stocks are those that `"part"` chooses, valued as
+  `"system"`. The results' `models` say that the demand was slowed.
+- Not with parts within parts, emergency orders, spares sent between bases or
+  `cannibalise=True` (refused). An emergency order is there so that no system
+  waits for long.
 
 ### Redundant parts
 
@@ -508,11 +620,37 @@ owed.spend                           # -> 278000.0
   reached, which is not a proof for the whole stock; and the split of
   every part between the depot and the bases is chosen again at each
   point.
+- **A base that is never up**, as it waits for two parts in every place it
+  has, gains nothing from the spares of one of them. While a base is so, a
+  step of several parts at once is looked for: the one that gains the most per
+  dollar of those along the best way to bring such a base up. It is taken unless
+  the steps of one part, which are listed as far as they cost less, gain more
+  for the same money. With one base alone that starts so, whose systems need
+  every part, every point is the best, as by `"log-availability"`. With several
+  that is not promised (see the next point for how far off it was). It takes
+  time: 11 s for ten bases and ten parts, one base so, and 5 s with none.
+- **A budget between two points** of the front is spent: where the front's next
+  step costs more than what is left, `spares_allocation(budget=...)` goes on with
+  the best steps that do not, until none gains anything. `spares_front` gives
+  the points that are the best for their money whatever the budget, so its last
+  one within a budget may leave some of it, or all where its first step is a
+  long one. With one part, `spares_allocation` buys the best there is at every
+  budget. With several that is not promised. By availability, against every
+  stock, on drawn fleets of two bases of one to five systems:
+    - two parts with prices from 1 to 39, a base never up at the start: 2,249
+      of 2,504 budgets bought the best there is, and the stock was 0.003 less
+      available than that on average, and 0.21 at most;
+    - the same with every base up at the start: 350 of 376, 0.0004 and 0.02;
+    - two or three parts with prices from 1 to 3, a base never up at the start:
+      370 of 400, 0.001 and 0.09.
 - A part given by its `"demand_rate"` that is no component of the
   diagram is needed by every system. A part's `"nodes"` say where it
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.
-- A diagram with a sub-system is refused: draw its components in the
-  diagram itself.
+- **A sub-system's parts** (a nested `RepairableRBD`'s) are named `(node,
+  component)`, in a part's `"nodes"` or as its name, as `spares_demand` names
+  them: `"nodes": ["p3", ("skid", "p1"), ("skid", "p2")]`. The values are those
+  of the system drawn flat. A sub-system two levels down is `(node, (node,
+  component))`.
 
 ### Emergency orders over echelons
 
@@ -1059,6 +1197,12 @@ until each is as the one before, which gives where a unit is at any place, and
 its replacements are followed from there. The `calendar` pumps' stock takes a
 few seconds, the `shelf` pumps' a fraction of one.
 
+A unit that its maintenance [restores only
+partly](system-maintenance.md#planned-maintenance-that-restores-partly), by
+age, takes a spare at each failure and at each task that replaces it. Both the
+demand and the stock are worked out where its tasks take no time or a fixed
+one.
+
 A [Markov component](repairable.md#markov-components)'s replacements are its
 chain's moves from a working state to a failed one. The chance of each number
 of them is followed along the chain, beside the state it is in, over a span
@@ -1073,6 +1217,8 @@ refuse, with the reason:
 - a component with **hidden failures** whose tests can last as long as
   their interval;
 - a **standby group**, whose units' failures depend on each other;
+- a component that its maintenance **restores only partly** in a time that
+  varies, or by any policy but `"age"`;
 - any component while **repair crews** can keep components waiting.
 
 `spares_demand(method="simulate")` counts their spares in simulations of

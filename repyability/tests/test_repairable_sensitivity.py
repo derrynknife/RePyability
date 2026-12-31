@@ -409,17 +409,18 @@ def test_what_it_refuses():
         imperfect.parameter_sensitivity()
 
 
-def test_the_q_of_a_minimally_repaired_unit_is_left_out_over_time():
-    # Minimal repair (q = 1) is the one imperfect repair the values over
+def test_the_q_of_kijima_2_minimal_repair_is_left_out_over_time():
+    # Minimal repair (q = 1) is the one Kijima II repair the values over
     # time take, so the derivative in q does not exist there: the
     # sensitivities over time leave the lever out (they reported nan),
-    # while levers() still lists it for with_levers.
+    # while levers() still lists it for with_levers. Under Kijima I it is
+    # its difference from below (test_the_q_of_kijima_1_over_time).
     W = surv.Weibull.from_params
     rbd = a_b_then_c(
         a={
             "reliability": W([10.0, 1.5]),
             "repairability": surv.LogNormal.from_params([1.5, 0.5]),
-            "repair": {"model": "kijima1", "q": 1.0},
+            "repair": {"model": "kijima2", "q": 1.0},
         },
         b=exponential(0.01, 0.1),
         c=exponential(0.02, 0.1),
@@ -442,11 +443,38 @@ def test_the_q_of_a_minimally_repaired_unit_is_left_out_over_time():
     assert moved.analysis_routes()["point_availability"].route == "refused"
 
 
+@pytest.mark.parametrize("q", [0.5, 1.0])
+def test_the_q_of_kijima_1_over_time(q):
+    def rbd(q):
+        return a_b_then_c(
+            a={
+                "reliability": surv.Weibull.from_params([10.0, 1.5]),
+                "repairability": surv.LogNormal.from_params([1.5, 0.5]),
+                "repair": {"model": "kijima1", "q": q},
+            },
+            b=exponential(0.01, 0.1),
+            c=exponential(0.02, 0.1),
+        )
+
+    low, high = q - 1e-3, min(q + 1e-3, 1.0)
+    x = [20.0]
+    change = rbd(high).point_availability(x) - rbd(low).point_availability(x)
+    slope = rbd(q).parameter_sensitivity(x=x)["a"]["repair.q"]
+    assert slope == pytest.approx(change / (high - low), rel=2e-3)
+
+
 #: The step the levers are moved by below, as a share of their values:
 #: large enough that a difference of the whole system's values keeps its
 #: digits (it loses them to cancellation as the step shrinks, where the
 #: component's own difference does not).
 STEP = 1e-2
+
+
+#: What shapes the times of a group that is followed in a few stages, which
+#: leave out as small a change as a slope takes (it is refused, as nan).
+SHAPES_OF_STAGES = {
+    ("standby group of three, two needed, gamma", "a", "reliability.alpha"),
+}
 
 
 def _rebuilt_difference(rbd, lever, of: str) -> float:
@@ -504,6 +532,9 @@ def test_a_lever_of_one_component_against_the_diagram_rebuilt(kind, of):
                 continue
             rebuilt = _rebuilt_difference(rbd, lever, of)
             value = found[lever.key][lever.name]
+            if (kind, lever.key, lever.name) in SHAPES_OF_STAGES:
+                assert math.isnan(value), lever
+                continue
             if math.isnan(rebuilt) or math.isnan(value):
                 assert math.isnan(rebuilt) and math.isnan(value), lever
                 continue

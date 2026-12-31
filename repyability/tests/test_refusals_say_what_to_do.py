@@ -50,7 +50,7 @@ ELSEWHERE = {
     "never reach its failure": "wrapped",
     "a unit whose life changes": "wrapped",
     "its later age replacements": "wrapped",
-    "minimally repaired, it may fail": "wrapped",
+    "not renewed by its repairs, it may fail": "wrapped",
     "which loads as a": "wrapped",
     "would load without": "wrapped",
     # They say what is taken, or what goes on without it.

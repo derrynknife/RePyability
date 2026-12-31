@@ -14,6 +14,7 @@ import surpyval as surv
 from repyability import RBD, RepairableRBD
 from repyability.rbd import _compiled, _crews, _event_loop
 from repyability.rbd import routes as r
+from repyability.schedule import DutySchedule
 
 E, W, L = (
     surv.Exponential.from_params,
@@ -280,3 +281,114 @@ def test_a_number_of_crews_that_is_none_is_refused_by_name(crews):
         RepairableRBD(
             [("s", "a"), ("a", "t")], {"a": spec}, repair_crews=crews
         )
+
+
+# -- a hidden failure that no test is left to find takes no crew ------------
+
+NEVER = X(1e9)
+
+#: Of a spare that fails at 1,000 h (in operating hours, on a plan), what
+#: leaves its failure with no test to find it. None of them is a job for a
+#: crew: only the pump beside it ever needs one.
+UNFOUND = {
+    "after the last dated stop": dict(
+        inspection={"shutdown": "outage"}, dated=[300.0, 900.0]
+    ),
+    "tests end with the plan": dict(
+        inspection={"interval": 700.0, "basis": "operating"}, runs_to=1200.0
+    ),
+    "missed, no full test before the plan ends": dict(
+        inspection={
+            "interval": 350.0,
+            "coverage": 0.0,
+            "full_test": 1400.0,
+            "basis": "operating",
+        },
+        runs_to=1200.0,
+    ),
+    "upgraded before the next test": dict(
+        inspection={"interval": 6000.0},
+        upgrade={"at": 5000.0, "reliability": NEVER},
+    ),
+    "missed, upgraded before a full test": dict(
+        inspection={"interval": 700.0, "coverage": 0.0, "full_test": 7000.0},
+        upgrade={"at": 5000.0, "reliability": NEVER},
+    ),
+}
+
+
+def beside_a_spare(crews, spare=1000.0, dated=None, runs_to=None, **more):
+    """A pump beside a spare whose failures are hidden (see ``UNFOUND``)."""
+    if runs_to is not None:
+        more["duty"] = DutySchedule("hours", (0.0, runs_to), (1.0, 0.0))
+    stops = {"outage": {"times": dated, "duration": 0.0}}
+    return RepairableRBD(
+        [("s", "pump"), ("s", "spare"), ("pump", "t"), ("spare", "t")],
+        {
+            "pump": {
+                "reliability": E([1 / 500]),
+                "repairability": E([1 / 10]),
+            },
+            "spare": {
+                "reliability": X(spare),
+                "repairability": E([1 / 10]),
+                **more,
+            },
+        },
+        shutdowns=None if dated is None else stops,
+        repair_crews=crews,
+    )
+
+
+def histories(rbd, engine="python"):
+    run = rbd.simulate_timelines(8760.0, mc_samples=60, seed=1, engine=engine)
+    assert run.engine == engine
+    return {
+        key: value for key, value in run.to_dict().items() if key != "engine"
+    }
+
+
+@pytest.mark.parametrize("unfound", UNFOUND.values(), ids=UNFOUND)
+def test_a_failure_no_test_will_find_takes_no_crew(unfound):
+    one, two = (beside_a_spare(crews, **unfound) for crews in (1, 2))
+    assert _crews._crews_limited(one) and not _crews._crews_limited(two)
+    assert histories(one) == histories(two)
+    # So the pump is down as it is alone, a two-state chain from new.
+    run = one.availability(8760.0, mc_samples=1000, seed=1)
+    lam, mu = 1 / 500, 1 / 10
+    gone = -math.expm1(-(lam + mu) * 8760.0) / (lam + mu)
+    down = lam / (lam + mu) * (8760.0 - gone)
+    # (About 17.5 repairs of 10 h: a standard deviation near 59 h.)
+    error = math.sqrt(2 * 17.5 * 10.0**2 / 1000)
+    assert run.node_downtime["pump"] / 1000 == pytest.approx(
+        down, abs=4 * error
+    )
+
+
+@pytest.mark.parametrize(
+    "unfound", [name for name in UNFOUND if "dated" not in UNFOUND[name]]
+)
+def test_stepping_takes_no_crew_for_a_failure_no_test_will_find(unfound):
+    def changes(crews):
+        # A nested diagram is stepped from one change of its state to the
+        # next: once its spare has failed, the pump's changes.
+        rbd = beside_a_spare(crews, **UNFOUND[unfound])
+        outer = RepairableRBD([("s", "both"), ("both", "t")], {"both": rbd})
+        return outer.simulate_timelines(
+            8760.0, mc_samples=60, seed=1, engine="python"
+        ).to_dict()
+
+    assert changes(1) == changes(2)
+
+
+@pytest.mark.parametrize(
+    "unfound",
+    [
+        "tests end with the plan",
+        "missed, no full test before the plan ends",
+    ],
+)
+def test_both_engines_take_no_crew_once_the_tests_have_ended(unfound):
+    pytest.importorskip("numba")
+    rbd = beside_a_spare(1, **UNFOUND[unfound])
+    assert histories(rbd, "numba") == histories(rbd)

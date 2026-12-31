@@ -212,20 +212,35 @@ def _worst(reason: str, *parts) -> tuple:
 def unit_routes(unit: "Repairable") -> r.AnalysisRoutes:
     """See ``Repairable.analysis_routes``."""
     costs = unit._require_costs
-    known = not unit.is_simulated
-    counted = (
-        "the process's own expected failures by a time (cif)"
-        if known
-        else "the failures of simulated histories (the model's mcf)"
-    )
-    cost = r.checked(
-        r.EXACT if known else r.SIMULATED, f"From {counted}.", costs
-    )
+    known = unit._analytic
+    far = ""
+    if known:
+        priced = r.EXACT
+        counted = "the process's own expected failures by a time (cif)"
+    elif unit.is_simulated:
+        priced = r.SIMULATED
+        counted = "the failures of simulated histories (the model's mcf)"
+    else:
+        priced = r.NUMERICAL
+        counted = "the failures expected between imperfect repairs (surpyval)"
+        far = (
+            "where a time is so long, or a lifetime changes so fast, that "
+            "the failures by it are not worked out: give mc_samples= to "
+            "simulate them."
+        )
+    cost = r.checked(priced, f"From {counted}.", costs, may_refuse=far)
     overhaul = r.checked(
-        r.NUMERICAL if known else r.SIMULATED,
+        r.NUMERICAL if known else priced,
         "The cheapest interval, by a search of the cost rate, from "
         f"{counted}.",
         costs,
+        may_refuse=(
+            "where the expected number of failures is infinite however short "
+            "the time, as where each repair leaves the unit much worse: ask "
+            "for optimal_failure_limit_policy."
+            if far
+            else ""
+        ),
     )
     if not known:
         nth, how = r.SIMULATED, "The mean of simulated times to the failure."
@@ -236,7 +251,7 @@ def unit_routes(unit: "Repairable") -> r.AnalysisRoutes:
     endless = (
         "where the intensity falls so that the failure may never come: its "
         "expected time is infinite, so ask for an overhaul policy instead."
-        if known and nth == r.NUMERICAL
+        if nth != r.EXACT
         else ""
     )
     limit = r.checked(

@@ -41,6 +41,7 @@ from repyability.utils.checks import (
     simulation_options,
     structure_method,
 )
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from . import _barlow_proschan, _ccf_modules
@@ -76,6 +77,7 @@ from ._overrides import unit_life
 from ._sampling import (
     RowSampler,
     column,
+    drawn_lives,
     inverse_sampler,
     replayed_sampler,
     row_sampler,
@@ -384,6 +386,7 @@ def _check_model(node, model) -> None:
     )
 
 
+@owns_models
 class NonRepairableRBD(RBD):
     """A reliability block diagram (RBD) of non-repairable components.
 
@@ -762,14 +765,13 @@ class NonRepairableRBD(RBD):
         )
         self.structure_check["all_distributions_fixed"] = self._fixed_probs
 
-        # Record whether the system reliability can be solved analytically
-        # (equivalently with the BDD), or whether it requires simulation
-        # because one or more nodes are simulation-based (e.g. standby nodes).
-        non_analytic_nodes = self.get_non_analytic_nodes()
+        # Whether the system reliability is worked out, or only simulated.
         self.structure_check["is_analytically_solvable"] = (
-            len(non_analytic_nodes) == 0
+            self.is_analytically_solvable()
         )
-        self.structure_check["non_analytic_nodes"] = non_analytic_nodes
+        self.structure_check["non_analytic_nodes"] = (
+            self.get_non_analytic_nodes()
+        )
 
     _SIMULATE_INSTEAD = (
         "random, mean(method='simulate'), mean_time_to_failure_interval and "
@@ -3129,7 +3131,8 @@ class NonRepairableRBD(RBD):
             switched in, in the order of the node's options, as operating
             copies fail (a [`StandbyModel`][repyability.StandbyModel]: exact
             for Exponential units, numerical for others, and refused with
-            three or more required and options that differ);
+            four or more required and more than five spares that differ, or
+            three for some lives);
             ``"choose"``: whichever of the two is better, chosen for each
             node by the optimiser. Cold standby needs lifetime models, not
             fixed probabilities.
@@ -5086,10 +5089,11 @@ class NonRepairableRBD(RBD):
 
         Such a node is a [`StandbyModel`][repyability.StandbyModel] or
         [`LoadSharingModel`][repyability.LoadSharingModel] with no closed
-        form or numerical method (see their ``is_simulated``), or a repeated
-        node or nested RBD of one: only the simulations take it, and the
-        analyses that need its reliability refuse. ``analysis_routes`` says
-        how each analysis of the RBD is computed.
+        form or numerical method (see their ``is_simulated``), a repeated
+        node or nested RBD of one, or a nested RBD too meshed to work out:
+        only the simulations take it, and the analyses that need its
+        reliability refuse. ``analysis_routes`` says how each analysis of
+        the RBD is computed.
 
         Returns
         -------
@@ -5104,7 +5108,11 @@ class NonRepairableRBD(RBD):
         return non_analytic
 
     def is_analytically_solvable(self) -> bool:
-        """Whether every node has an exact or numerical reliability.
+        """Whether the system reliability is worked out, not only simulated.
+
+        It is where every node has an exact or numerical reliability and the
+        diagram itself is not too meshed to work out (its
+        ``structure_check["is_too_meshed"]``).
 
         The exact system reliability (``sf`` and the methods built on it)
         is worked out from each node's own ``sf(t)``: a closed form for
@@ -5122,13 +5130,14 @@ class NonRepairableRBD(RBD):
         Returns
         -------
         bool
-            True if no node's reliability is simulated; False otherwise
-            (``get_non_analytic_nodes`` lists which).
+            True if the system reliability is worked out; False if only the
+            simulations take the diagram, for its nodes
+            (``get_non_analytic_nodes`` lists which) or for its structure.
 
         Examples
         --------
-        One cold spare for one unit is worked out numerically; two units of
-        three needed working, with one warm spare, has no reliability but
+        One cold spare for one unit is worked out numerically; four units
+        working with six warm spares that differ have no reliability but
         the simulations':
 
         >>> import surpyval as surv
@@ -5139,18 +5148,21 @@ class NonRepairableRBD(RBD):
         ... )
         >>> pair.is_analytically_solvable()
         True
-        >>> trio = NonRepairableRBD(
+        >>> spares = [surv.Weibull.from_params([80 + i, 2]) for i in range(6)]
+        >>> units = [unit] * 4 + spares
+        >>> ten = NonRepairableRBD(
         ...     [("s", "a"), ("a", "t")],
-        ...     {
-        ...         "a": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)
-        ...     },
+        ...     {"a": StandbyModel(units, k=4, dormancy_factor=0.5)},
         ... )
-        >>> trio.is_analytically_solvable()
+        >>> ten.is_analytically_solvable()
         False
-        >>> trio.get_non_analytic_nodes()
+        >>> ten.get_non_analytic_nodes()
         {'a': 'StandbyModel'}
         """
-        return len(self.get_non_analytic_nodes()) == 0
+        return not (
+            self.structure_check["is_too_meshed"]
+            or self.get_non_analytic_nodes()
+        )
 
     def analysis_routes(self) -> Dict[str, "AnalysisRoute"]:
         """How each analysis of this RBD is computed, found without running
@@ -5175,17 +5187,19 @@ class NonRepairableRBD(RBD):
 
         Examples
         --------
-        Two units needed of three, with the third a warm spare, have no
-        exact or numerical reliability, so what is built on it is refused,
-        and the simulations take the diagram:
+        Four units working with six warm spares that differ have no exact
+        or numerical reliability, so what is built on it is refused, and the
+        simulations take the diagram:
 
         >>> import surpyval as surv
         >>> from repyability import NonRepairableRBD, StandbyModel
         >>> unit = surv.Weibull.from_params([100, 2])
+        >>> spares = [surv.Weibull.from_params([80 + i, 2]) for i in range(6)]
+        >>> units = [unit] * 4 + spares
         >>> rbd = NonRepairableRBD(
         ...     [("s", "a"), ("a", "b"), ("b", "t")],
         ...     {
-        ...         "a": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5),
+        ...         "a": StandbyModel(units, k=4, dormancy_factor=0.5),
         ...         "b": unit,
         ...     },
         ... )
@@ -6098,17 +6112,7 @@ class NonRepairableRBD(RBD):
                             NodeFailure(float(lives[0, j]), member)
                         )
                     continue
-                # .random(1) returns a 1-element array; take the scalar so
-                # the event time orders the PriorityQueue and assigns into
-                # ``out`` (NumPy >= 2 rejects assigning a 1-element array to
-                # a scalar).
-                model = self.reliabilities[drawn]
-                one = np.asarray(model.random(1))
-                time = float(one.reshape(-1)[0])
-                if is_fixed_probability(model):
-                    # surpyval draws an event indicator: the node fails at
-                    # the start (a lifetime of 0) or never, as sf takes it.
-                    time = 0.0 if time else np.inf
+                time = drawn_lives(self.reliabilities[drawn], 1).item()
                 event_queue.put(NodeFailure(time, drawn))
 
             working_nodes = {k: True for k in self._components()}

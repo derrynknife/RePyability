@@ -66,6 +66,7 @@ from repyability.utils.checks import (
     real_array,
     whole_number,
 )
+from repyability.utils.own_models import owns_models
 
 #: Running, ageing and able to fail (the default).
 WORKING = "working"
@@ -82,6 +83,7 @@ NOT_NEEDED = "not_needed"
 STATES = (WORKING, STANDBY, GUARANTEED, NOT_NEEDED)
 
 
+@owns_models
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class BlockSetting:
     """How one block of the diagram behaves in one phase of a mission.
@@ -324,6 +326,7 @@ def setting_from_dict(d: Mapping[str, Any]) -> BlockSetting:
     )
 
 
+@owns_models
 @dataclasses.dataclass(frozen=True)
 class MissionPhase:
     """One phase of a mission drawn as one diagram (see

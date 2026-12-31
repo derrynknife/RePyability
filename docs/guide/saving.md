@@ -34,7 +34,7 @@ path = Path(tempfile.mkdtemp()) / "plant.json"
 rbd.to_json(path)                       # written; returns None
 NonRepairableRBD.from_json(path).sf(30) == rbd.sf(30)   # True
 type(RBD.from_dict(data)).__name__   # 'NonRepairableRBD': the base class dispatches on type
-data["type"], data["repyability_version"]   # ('NonRepairableRBD', '0.22')
+data["type"], data["repyability_version"]   # ('NonRepairableRBD', '0.23')
 ```
 
 What is saved:
@@ -216,7 +216,10 @@ The nodes can change a route:
   exact when no member is renewed early, unless two members are replaced on
   a clock (block replacement, or never failing before an instant age
   replacement): their replacements can share a stop, and `cost()` counts
-  that.
+  that. Maintenance that [restores a unit only
+  partly](system-maintenance.md#planned-maintenance-that-restores-partly) is
+  numerical too where it goes by age and a failure renews the unit; the exact
+  methods refuse it otherwise.
 - **Hidden failures.** Their values are exact in closed form for a
   constant failure rate and tests and repairs in no time, and numerical
   otherwise: summed over the test intervals for any other life, and, with
@@ -226,10 +229,10 @@ The nodes can change a route:
   exact methods refuse.
 - **Standby groups.** A group's long-run values are exact from its own Markov
   chain when its units' lives and repair times are exponential, and its values
-  over time numerical, from the same chain followed by uniformization. A pair
-  of units with any other lives and repairs is numerical in the long run, and
-  over time but for a warm pair whose switch can fail (see [Standby
-  groups](repairable.md#standby-groups)); a larger group of them is refused.
+  over time numerical, from the same chain followed by uniformization. A group
+  of units with any other lives and repairs is numerical, in the long run and
+  over time (see [Standby groups](repairable.md#standby-groups)); one of too
+  many units, mostly four or more, is refused.
 - **Repair crews.** Fewer `repair_crews` than components make components wait
   for each other. With exponential lives and repairs, the long-run values
   and the importance measures are then exact from a Markov chain of the
@@ -248,6 +251,14 @@ The nodes can change a route:
   exact methods refuse, but for the first failure, and the simulations follow
   the same rules, in Python. One that runs on without what it needs changes
   no route.
+- **A load or a duty that changes with the clock.** A component under a
+  covariate schedule or path, or on a duty plan that changes, has a life that
+  depends on when each unit goes in. Its values over time are numerical from
+  new, where it is repaired as new and has no task, tests, maintenance group or
+  shutdown (on a duty plan, also with tasks in no time counted in operating
+  time, where its repairs take none). The long run, the exact first failure and
+  the spares counts refuse it, and the simulations take it (see [Covariates
+  that change over time](repairable.md#covariates-that-change-over-time)).
 - **Spares.** The spares counts need each component's replacements to be a
   renewal process, or to fall on a calendar: under block replacement they
   are counted block interval by block interval, and with hidden failures on
@@ -258,8 +269,9 @@ The nodes can change a route:
   counted along its chain. Standby groups, renewals at a
   maintenance group's stops and waiting for repair crews make them refuse,
   and `spares_demand(method="simulate")` counts them instead.
-- **Imperfect repair.** `Repairable` policies are analytic for a power-law
-  process and simulated for imperfect repair.
+- **Imperfect repair.** `Repairable`'s costs and overhaul policies are
+  analytic for a power-law process and numerical for imperfect repair, whose
+  failure limits are simulated.
 
 **For your own diagram, ask it.** `analysis_routes()` gives each analysis's
 route, the reason and the nodes that decide it, without running any of them.
@@ -305,7 +317,8 @@ pair = NonRepairable(StandbyModel([bearing, bearing]), planned_cost=1, unplanned
 routes = pair.analysis_routes()
 routes["optimal_replacement_policy"].route   # -> 'numerical'
 routes["cost_distribution"].route            # -> 'numerical'
-StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
+spares = [surv.Weibull.from_params([800 + 20 * i, 1.5]) for i in range(6)]    # four running, six spares that differ
+StandbyModel([bearing] * 4 + spares, k=4, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
 ```
 
 ## Performance

@@ -1,15 +1,17 @@
 import numpy as np
 
 from repyability.utils.checks import whole_number
+from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._dependent_lifetimes import InTurnSurvival, node_density
 from ._from_zero import from_zero
 from ._life_routes import LifeRoutes
-from ._sampling import RowSampler, column, inverse_sampler
+from ._sampling import RowSampler, column, drawn_lives, inverse_sampler
 from .standby_node import is_perfect_switching, switch_success_probs
 
 
+@owns_models
 class RepeatedStandbyNode(LifeRoutes):
     """Cold standby of identical copies of one component, as one node.
 
@@ -110,10 +112,10 @@ class RepeatedStandbyNode(LifeRoutes):
         # imperfect switching a spare only contributes if every switch up to
         # and including its own has succeeded.
         with numpy_seed(seed):
-            x_random = np.asarray(self.model.random(size), dtype=float)
+            x_random = drawn_lives(self.model, size)
             if is_perfect_switching(self.switching_probability):
                 for _ in range(self.repeats - 1):
-                    x_random = x_random + self.model.random(size)
+                    x_random = x_random + drawn_lives(self.model, size)
             else:
                 probs = switch_success_probs(
                     self.switching_probability, self.repeats
@@ -122,7 +124,7 @@ class RepeatedStandbyNode(LifeRoutes):
                 for p in probs:
                     running = running & (np.random.random(size) < p)
                     x_random = x_random + np.where(
-                        running, self.model.random(size), 0.0
+                        running, drawn_lives(self.model, size), 0.0
                     )
         return x_random
 

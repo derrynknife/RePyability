@@ -67,9 +67,10 @@ class AnalysisRoute:
         ``first_failure_sf`` and ``mean_time_to_first_failure`` of a
         ``RepairableRBD``: ``"series"`` (a product of the components'
         survival functions), ``"chain"`` (the Markov chain of exponential
-        components) or ``"phases"`` (the chain with the other lives and
-        repairs followed over time, which takes the longest). "" where
-        there is one way.
+        components), ``"phases"`` (the chain with the other lives and
+        repairs followed over time) or ``"dates"`` (the chain followed from
+        one test, or planned replacement, to the next). "" where there is
+        one way.
     """
 
     route: str
@@ -249,6 +250,8 @@ def model_route(model) -> Tuple[str, str]:
     if isinstance(model, RepeatedNode):
         return model_route(model.model)
     if isinstance(model, NonRepairableRBD):
+        if model.structure_check["is_too_meshed"]:
+            return REFUSED, str(model._too_meshed())
         inner = {n: model_route(m) for n, m in model.reliabilities.items()}
         refusals = [how for route, how in inner.values() if route == REFUSED]
         if refusals:

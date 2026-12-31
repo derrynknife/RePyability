@@ -1,8 +1,9 @@
 """Standby and load-sharing arrangements without simulation (#135, #138,
 #139): hot standby exactly as k-out-of-n, warm standby with one unit
-operating by integrals over when each unit is called on, cold standby with
-several operating a place at a time where the spares are alike (with
-imperfect switching) and two lives at a time where they differ, and load
+operating by integrals over when each unit is called on, standby with
+several operating a place at a time where the spares are alike (cold or
+warm, with imperfect switching) and two lives at a time where they differ
+(two operating, cold), and load
 sharing of identical units by integrals over the ages at their failures.
 
 Each is checked against a closed form where there is one (parallel and
@@ -20,7 +21,7 @@ import numpy as np
 import pytest
 import scipy.integrate as si
 import surpyval as surv
-from scipy import stats
+from scipy import special, stats
 
 from repyability import (
     DegradingNode,
@@ -32,16 +33,14 @@ from repyability import (
 )
 from repyability.rbd import routes
 from repyability.rbd._dependent_lifetimes import (
-    ColdStandbySurvival,
+    AlikeSparesSurvival,
     InTurnSurvival,
     KOutOfNSurvival,
 )
 from repyability.rbd._markov_standby import MarkovStandbySurvival
 from repyability.rbd._two_times import two_times
-from repyability.rbd._two_way_tables import (
-    ColdPairSurvival,
-    LoadSharingSurvival,
-)
+from repyability.rbd._two_way_tables import LoadSharingSurvival
+from repyability.rbd._unlike_groups import UnlikeSparesSurvival
 from repyability.rbd.serialisation import rbd_from_dict, rbd_to_dict
 
 W, E = surv.Weibull.from_params, surv.Exponential.from_params
@@ -183,7 +182,7 @@ def test_cold_units_operating_together_with_spares_all_alike():
     x = np.array([0.1, 20.0, 80.0, 200.0, 400.0])
     # Exponential: two at a time, two spares, is Erlang(3, 2 * rate). The
     # closed form is used for those, so ask for the places' own directly.
-    places = ColdStandbySurvival([E([0.01])] * 4, 2, [1.0] * 2, [1.0] * 2)
+    places = AlikeSparesSurvival([E([0.01])] * 4, 2, [1.0] * 2, [1.0] * 2)
     erlang = stats.gamma(a=3, scale=50.0)
     np.testing.assert_allclose(places.sf(x), erlang.sf(x), rtol=1e-5)
     np.testing.assert_allclose(places.ff(x), erlang.cdf(x), rtol=1e-5)
@@ -220,12 +219,140 @@ def test_one_spare_for_two_places_is_its_integral():
 def test_places_with_first_units_of_other_kinds_are_the_chains():
     # Three operating, all different, and three spares alike.
     rates, s, p = [0.01, 0.03, 0.005] + [0.02] * 3, [0.9, 1.0, 0.8], [0.7] * 3
-    places = ColdStandbySurvival([E([r]) for r in rates], 3, s, p)
+    places = AlikeSparesSurvival([E([r]) for r in rates], 3, s, p)
     chain = MarkovStandbySurvival(rates, 3, 0.0, s, p)
     x = np.array([1e-3, 1.0, 20.0, 80.0, 200.0, 600.0])
     np.testing.assert_allclose(places.sf(x), chain.sf(x), rtol=1e-5)
     np.testing.assert_allclose(places.ff(x), chain.ff(x), rtol=1e-5)
     assert places.mean() == pytest.approx(chain.mean(), rel=1e-6)
+
+
+# -- warm standby, several operating, the spares all alike -------------------
+
+
+@pytest.mark.parametrize("dormancy", [0.05, 0.4, 1.0])
+@pytest.mark.parametrize("s, p", [(1.0, 1.0), (0.9, 0.7), (0.8, 1.0)])
+def test_warm_places_are_the_chains(dormancy, s, p):
+    # Three operating, all different, and three spares alike: of
+    # exponential units the chain is exact, so ask for the places' own.
+    rates = [0.01, 0.03, 0.005] + [0.02] * 3
+    places = AlikeSparesSurvival(
+        [E([r]) for r in rates], 3, [s] * 3, [p] * 3, dormancy
+    )
+    chain = MarkovStandbySurvival(rates, 3, dormancy, [s] * 3, [p] * 3)
+    x = np.array([1e-3, 1.0, 20.0, 80.0, 200.0, 600.0])
+    np.testing.assert_allclose(places.sf(x), chain.sf(x), rtol=1e-5)
+    np.testing.assert_allclose(places.ff(x), chain.ff(x), rtol=1e-5)
+    assert places.mean() == pytest.approx(chain.mean(), rel=1e-6)
+
+
+def test_warm_places_meet_hot_and_cold_standby():
+    x = np.array([0.5, 20.0, 60.0, 150.0, 300.0])
+    # As hot spares age as those running, k of the n are to last.
+    hot = AlikeSparesSurvival([PUMP] * 5, 2, [1.0] * 3, [1.0] * 3, 1.0)
+    each = KOutOfNSurvival([PUMP] * 5, 2)
+    np.testing.assert_allclose(hot.sf(x), each.sf(x), rtol=1e-5)
+    np.testing.assert_allclose(hot.ff(x), each.ff(x), rtol=1e-5)
+    # Spares that hardly age are as good as cold.
+    cold = StandbyModel([PUMP] * 5, k=2)
+    nearly = StandbyModel([PUMP] * 5, k=2, dormancy_factor=1e-9)
+    np.testing.assert_allclose(nearly.sf(x), cold.sf(x), rtol=1e-6)
+    np.testing.assert_allclose(nearly.ff(x), cold.ff(x), rtol=1e-6)
+
+
+def test_one_warm_spare_for_two_places_is_its_integral():
+    # Called on at u, the spare has aged by d u: it is dead by then, or runs
+    # to t if its life is longer than d u + (t - u).
+    a, b, spare, d = PUMP, LN([4.2, 0.6]), W([80.0, 0.7]), 0.35
+    model = StandbyModel([a, b, spare], k=2, dormancy_factor=d)
+
+    def one(first, other, t):
+        def at(u):
+            return first.df(u) * spare.sf(t - (1.0 - d) * u)
+
+        return other.sf(t) * si.quad(at, 0, t, epsrel=1e-11, limit=500)[0]
+
+    t = np.array([5.0, 40.0, 90.0, 200.0])
+    right = [a.sf(v) * b.sf(v) + one(a, b, v) + one(b, a, v) for v in t]
+    np.testing.assert_allclose(model.sf(t), right, rtol=1e-5)
+
+
+def in_powers(shape, dormancy, spares, x, terms=60):
+    """The chance that one place, of units of the Weibull life ``1 -
+    exp(-t ** shape)``, has ended by the times ``x`` with 0, 1, ...
+    ``spares`` warm spares: a power series in ``t ** shape``, term by term.
+
+    ``1 - exp(-t ** b)`` is the sum of ``f_i t ** (b i)``. Where the place
+    ends by ``u`` with chance ``u ** (b j)``, one spare more ends by ``t``
+    with the integral of ``f_i (t - r u) ** (b i)`` over that chance, ``r``
+    one less the dormancy: ``f_i 2F1(-b i, b j; b j + 1; r)`` times
+    ``t ** (b (i + j))``."""
+    n = np.arange(terms)
+    first = -((-1.0) ** n) / special.factorial(n)
+    first[0] = 0.0
+    i, j = np.meshgrid(n, n[1:], indexing="ij")
+    each = first[:, None] * special.hyp2f1(
+        -shape * i, shape * j, shape * j + 1.0, 1.0 - dormancy
+    )
+    series, powers = [first], np.asarray(x)[:, None] ** (shape * n)
+    for _ in range(spares):
+        after = np.zeros(terms)
+        for a, b in zip(i.ravel(), j.ravel()):
+            if a + b < terms:
+                after[a + b] += each[a, b - 1] * series[-1][b]
+        series.append(after)
+    return [powers @ s for s in series]
+
+
+@pytest.mark.parametrize("shape, dormancy", [(2.0, 0.5), (0.8, 0.2), (3, 0.9)])
+@pytest.mark.parametrize("unit", [1e-6, 1.0, 1e6])
+def test_warm_weibull_spares_are_their_power_series(shape, dormancy, unit):
+    # No integral is added up in it: each term has its closed form. And two
+    # places alive with two spares or fewer taken between them.
+    x = np.array([0.02, 0.2, 0.6, 1.0, 1.5])
+    by = np.array(in_powers(shape, dormancy, 2, x))
+    taken = np.diff(1.0 - by, axis=0, prepend=0.0)
+    right = sum(
+        taken[a] * taken[b] for a in range(3) for b in range(3) if a + b <= 2
+    )
+    model = StandbyModel(
+        [W([100.0 * unit, shape])] * 4, k=2, dormancy_factor=dormancy
+    )
+    np.testing.assert_allclose(model.sf(100.0 * unit * x), right, rtol=1e-5)
+    place = StandbyModel(
+        [W([100.0 * unit, shape])] * 3, dormancy_factor=dormancy
+    )
+    np.testing.assert_allclose(place.ff(100.0 * unit * x), by[2], rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "units, k, given",
+    [
+        ([PUMP] * 6, 3, {"dormancy_factor": 0.2}),
+        (
+            [W([50.0, 1.5]), W([200.0, 3.0])] + [LN([4.0, 0.6])] * 2,
+            2,
+            {"dormancy_factor": 0.7, "start_probability": 0.8},
+        ),
+        # Some dead on arrival, and some that never fail.
+        (
+            [W([100.0, 2.0], f0=0.05, lfp_p=0.9)] * 5,
+            2,
+            {"dormancy_factor": 0.5, "switching_probability": 0.9},
+        ),
+    ],
+    ids=["three of six", "of different kinds", "dead or never to fail"],
+)
+def test_warm_places_agree_with_simulation(units, k, given):
+    model = StandbyModel(units, k=k, **given)
+    assert routes.model_route(model)[0] == routes.NUMERICAL
+    if math.isfinite(model.mean()):
+        return agrees_with_simulation(model)
+    lives = model.random(MILLION, seed=7)
+    for t in (0.0, 20.0, 80.0, 300.0, 1e4):
+        q = float(model.ff(t))
+        error = math.sqrt(q * (1.0 - q) / MILLION)
+        assert abs(np.mean(lives <= t) - q) < 4.5 * error
 
 
 @pytest.mark.parametrize(
@@ -296,7 +423,7 @@ def test_two_different_cold_units_operating(units, switching):
 )
 def test_two_operating_with_spares_that_differ(units):
     model = StandbyModel(units, k=2)
-    assert isinstance(model._sf_model, ColdPairSurvival)
+    assert isinstance(model._sf_model, UnlikeSparesSurvival)
     lives = model.random(MILLION, seed=7)
     # Dead on arrival at once as often as it is so of three of them.
     assert abs(model.ff(0.0) - np.mean(lives == 0.0)) < 1e-3
@@ -321,9 +448,10 @@ def test_two_operating_followed_through_where_they_are_as_likely_to_last():
     ]
     switches = [0.8602060810353382, 0.5241488061449318]
     model = StandbyModel(units, k=2, switching_probability=switches)
-    # By the accuracy page's integral over which units fail first.
+    # By integrals over when the first two fail, on 10 and on 14 points to a
+    # panel, which agree to 1e-9 of themselves.
     t = np.array([1315.53795113, 3359.7362318, 9685.91777687])
-    right = [8.85494261e-02, 1.14083889e-02, 7.64620913e-05]
+    right = [8.85495598e-02, 1.14084388e-02, 7.64630177e-05]
     np.testing.assert_allclose(model.sf(t), right, rtol=1e-5)
     np.testing.assert_allclose(model.ff(t) + model.sf(t), 1.0, rtol=1e-12)
 
@@ -337,7 +465,7 @@ def test_two_operating_followed_through_where_they_are_as_likely_to_last():
     ],
 )
 def test_two_operating_with_exponential_spares_are_the_chain(rates, s, p):
-    pair = ColdPairSurvival([E([r]) for r in rates], s, p)
+    pair = UnlikeSparesSurvival([E([r]) for r in rates], 2, s, p)
     chain = MarkovStandbySurvival(rates, 2, 0.0, s, p)
     x = 150.0 * np.array([1e-4, 0.01, 0.2, 1.0, 3.0, 8.0])
     np.testing.assert_allclose(pair.sf(x), chain.sf(x), rtol=5e-5)
@@ -349,19 +477,33 @@ def test_two_operating_with_exponential_spares_are_the_chain(rates, s, p):
     "units, s, p",
     [
         ([PUMP] * 4, 1.0, 1.0),
-        ([LN([4.0, 0.1])] * 4, 1.0, 1.0),
+        ([LN([4.0, 0.25])] * 4, 1.0, 1.0),
         ([E([0.01]), PUMP, W([60.0, 0.7]), W([60.0, 0.7])], 0.9, 0.8),
     ],
-    ids=["alike", "all but fixed", "steep starts"],
+    ids=["alike", "narrow", "steep starts"],
 )
-def test_two_operating_two_lives_at_a_time_or_a_place_at_a_time(units, s, p):
+def test_two_operating_by_who_has_failed_or_a_place_at_a_time(units, s, p):
     # Of spares that are alike both ways give the same.
-    pair = ColdPairSurvival(units, [s] * 2, [p] * 2)
-    places = ColdStandbySurvival(units, 2, [s] * 2, [p] * 2)
+    pair = UnlikeSparesSurvival(units, 2, [s] * 2, [p] * 2)
+    places = AlikeSparesSurvival(units, 2, [s] * 2, [p] * 2)
     x = places.mean() * np.array([0.02, 0.2, 0.7, 1.0, 1.5, 3.0])
     np.testing.assert_allclose(pair.sf(x), places.sf(x), rtol=1e-4, atol=1e-15)
     np.testing.assert_allclose(pair.ff(x), places.ff(x), rtol=1e-4, atol=1e-15)
     assert pair.mean() == pytest.approx(places.mean(), rel=1e-5)
+
+
+def test_lives_all_but_fixed_are_not_told_to_the_least_chances():
+    # By when each unit has failed, where the lives hardly vary a chance of
+    # 1e-8 is off by a thousandth of itself, and says so; the likelier ones
+    # are right.
+    units, sure = [LN([4.0, 0.1])] * 4, [1.0, 1.0]
+    pair = UnlikeSparesSurvival(units, 2, sure, sure)
+    places = AlikeSparesSurvival(units, 2, sure, sure)
+    x = places.mean() * np.array([0.8, 0.9, 1.0, 1.1, 1.2])
+    with pytest.warns(RuntimeWarning, match="all but fixed"):
+        got = np.stack([pair.ff(x), pair.sf(x), pair.df(x)])
+    right = np.stack([places.ff(x), places.sf(x), places.df(x)])
+    np.testing.assert_allclose(got, right, rtol=5e-5)
 
 
 def test_two_operating_that_end_faster_than_any_of_their_units():
@@ -395,14 +537,13 @@ def test_two_operating_with_units_that_never_fail():
         assert abs(np.mean(drawn <= x) - q) < 4.5 * math.sqrt(q / MILLION)
 
 
-def test_three_operating_with_different_spares_are_only_simulated():
+def test_three_operating_with_different_spares():
     units = [PUMP, W([80.0, 1.5]), PUMP, W([90.0, 3.0]), PUMP]
     model = StandbyModel(units, k=3)
-    assert model.is_simulated
-    assert routes.model_route(model)[0] == routes.REFUSED
-    with pytest.raises(NotImplementedError, match="and different spares"):
-        model.sf(10.0)
-    # With one spare, or spares that are alike, it is worked out.
+    assert not model.is_simulated
+    assert routes.model_route(model)[0] == routes.NUMERICAL
+    agrees_with_simulation(model)
+    # With one spare, or spares that are alike, a place at a time.
     assert not StandbyModel(units[:4], k=3).is_simulated
     agrees_with_simulation(StandbyModel(units[:4] + units[3:4], k=3))
 
@@ -508,10 +649,12 @@ def test_weibull_units_sharing_a_load():
     agrees_with_simulation(group)
 
 
-def test_different_units_sharing_a_load_are_only_simulated():
-    group = LoadSharingModel([aft("weibull"), aft("exponential")], load=2.0)
+def test_many_different_units_sharing_a_load_are_only_simulated():
+    units = [aft("weibull")] * 6 + [aft("exponential")]
+    assert not LoadSharingModel(units, load=2.0, k=2).is_simulated
+    group = LoadSharingModel(units, load=2.0)
     assert group.is_simulated
-    with pytest.raises(NotImplementedError, match="units that are different"):
+    with pytest.raises(NotImplementedError, match="of which it can lose 6"):
         group.sf(10.0)
 
 
@@ -558,8 +701,14 @@ DENSITIES = {
         lambda t: 0.32 * gammas(2.0)(t) + 0.64 * gammas(4.0)(t),
     ),
     "alike, two operating": (
-        lambda: ColdStandbySurvival([E([0.01])] * 4, 2, [1.0] * 2, [1.0] * 2),
+        lambda: AlikeSparesSurvival([E([0.01])] * 4, 2, [1.0] * 2, [1.0] * 2),
         gammas(3.0),
+    ),
+    "alike, warm, two operating": (
+        lambda: AlikeSparesSurvival(
+            [E([0.01])] * 4, 2, [1.0] * 2, [1.0] * 2, 0.5
+        ),
+        in_stages(0.03, 0.025, 0.02),
     ),
     "all at once": (
         lambda: KOutOfNSurvival([PUMP] * 3, 2),
@@ -585,7 +734,7 @@ def test_how_fast_each_fails(build, density):
 
 def test_two_operating_with_different_spares_fail_as_fast_as_their_chain():
     rates, sure = [0.01, 0.03, 0.02, 0.005], [1.0] * 2
-    pair = ColdPairSurvival([E([rate]) for rate in rates], sure, sure)
+    pair = UnlikeSparesSurvival([E([rate]) for rate in rates], 2, sure, sure)
     chain = MarkovStandbySurvival(rates, 2, 0.0, sure, sure)
     x = np.array([0.3, 5.0, 20.0, 60.0, 150.0, 300.0])
     np.testing.assert_allclose(pair.df(x), chain.df(x), rtol=5e-4)
@@ -704,14 +853,49 @@ def test_how_fast_it_fails_between_two_ways_of_failing():
     right += dead**2 * 2.0 * np.exp(-2.0 * x)
     alike = StandbyModel([lasting] * 2 + [quick] * 2, k=2)
     np.testing.assert_allclose(alike.df(x), right, rtol=1e-6)
-    # Two run and the spares differ: not worked out as a sum, and said so.
+
+    # Two run and the spares differ, which end one after the other as a sum of
+    # two exponentials.
+    def both_end(t):
+        return 2.0 * (np.exp(-t) - np.exp(-2.0 * t))
+
+    worn = [
+        si.quad(
+            lambda u: runs.df(u) * both_end(t - u),
+            0.0,
+            t,
+            points=[t / 2.0, max(t - 5.0, 0.0)],
+            epsabs=0.0,
+            epsrel=1e-10,
+        )[0]
+        for t in x
+    ]
+    right = 2.0 * dead * (1.0 - dead) * both_end(x)
+    right += 2.0 * (1.0 - dead) ** 2 * np.array(worn)
+    right += dead**2 * 3.0 * np.exp(-3.0 * x)
     differ = StandbyModel([lasting] * 2 + [quick, E([2.0])], k=2)
+    np.testing.assert_allclose(differ.df(x), right, rtol=1e-5)
+
+
+class NoDensity:
+    """A life that has no density of its own."""
+
+    def __init__(self, model):
+        self.sf, self.ff, self.mean = model.sf, model.ff, model.mean
+
+
+def test_how_fast_it_fails_is_not_told_where_next_to_nothing_does():
+    # As above, but of units with no density of their own, whose chances how
+    # fast they fail is read off.
+    units = [NoDensity(W([1000.0, 6.0], f0=0.01))] * 2 + [E([1.0])] * 2
+    model = StandbyModel(units, k=2)
+    x = np.array([5.0, 10.0, 15.0, 20.0, 25.0, 40.0])
     with pytest.warns(RuntimeWarning, match="next to nothing fails"):
-        differ.df(x)
+        model.df(x)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        differ.df(np.array([0.0, 0.1, 1.0, 500.0, 1000.0, 1e5]))
-        differ.sf(x), differ.ff(x)
+        model.df(np.array([0.0, 0.1, 1.0, 500.0, 1000.0, 1e5]))
+        model.sf(x), model.ff(x)
 
 
 def test_how_fast_it_fails_at_first_where_some_lives_end_before_0():

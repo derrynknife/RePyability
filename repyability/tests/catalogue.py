@@ -353,7 +353,15 @@ def nonrepairable_kinds():
         "simulated standby": NonRepairableRBD(
             EDGES,
             {
-                "a": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5),
+                "a": only_simulated(),
+                **rest,
+            },
+        ),
+        "numerical warm standby": NonRepairableRBD(
+            EDGES,
+            {
+                # Two operating and two warm spares, alike.
+                "a": StandbyModel([unit] * 4, k=2, dormancy_factor=0.5),
                 **rest,
             },
         ),
@@ -408,7 +416,7 @@ def nonrepairable_kinds():
             {
                 "a": NonRepairableRBD(
                     [("s", "x"), ("x", "t")],
-                    {"x": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)},
+                    {"x": only_simulated()},
                 ),
                 **rest,
             },
@@ -1303,6 +1311,43 @@ def repairable_kinds():
                     repair_cost=5.0,
                 )
             ),
+            # A shelf with the planned work that waits for it: a unit
+            # renewed at its group's stops only with a spare that is in,
+            # and one replaced on condition once its spare is.
+            "shelves of spares, a group and on condition": RepairableRBD(
+                EDGES,
+                {
+                    "a": unit(
+                        spares={"stock": 1, "lead_time": 200.0},
+                        preventive={"interval": 300.0, "opportunity": 100.0},
+                        group="g",
+                    ),
+                    "b": unit(group="g"),
+                    "c": unit(
+                        spares={"stock": 0, "lead_time": 60.0},
+                        preventive={
+                            "interval": 100.0,
+                            "policy": "condition",
+                            "threshold": 0.1,
+                            "inspection_cost": 1.0,
+                        },
+                    ),
+                },
+                maintenance_groups={"g": {"setup_cost": 2.0}},
+            ),
+            # Tested by a crew that leaves while the spare is on its way.
+            "a shelf of spares, tests and crews": RepairableRBD(
+                EDGES,
+                {
+                    "a": unit(
+                        spares={"stock": 0, "lead_time": 60.0},
+                        inspection={"interval": 100.0, "duration": E([0.5])},
+                    ),
+                    "b": unit(),
+                    "c": unit(),
+                },
+                repair_crews=1,
+            ),
             # A sub-system's component on a shelf of its own, in the
             # sub-system's loop: the system's exact methods refuse it
             # through the sub-system's.
@@ -1310,6 +1355,25 @@ def repairable_kinds():
                 RepairableRBD(
                     [("s", "x"), ("x", "t")],
                     {"x": unit(spares={"stock": 0, "lead_time": 100.0})},
+                )
+            ),
+            # Two levels down, with tests and a crew of the sub-system's.
+            "a shelf of spares two levels down, tests and a crew": system(
+                RepairableRBD(
+                    [("s", "x"), ("x", "t")],
+                    {
+                        "x": RepairableRBD(
+                            [("s", "y"), ("y", "z"), ("z", "t")],
+                            {
+                                "y": unit(
+                                    spares={"stock": 1, "lead_time": 100.0},
+                                    inspection={"interval": 50.0},
+                                ),
+                                "z": unit(),
+                            },
+                            repair_crews=1,
+                        )
+                    },
                 )
             ),
             # A repair that waits a time first, fixed or not: the unit
@@ -1582,6 +1646,21 @@ def repairable_kinds():
                     replace_cost=10.0,
                 )
             ),
+            "imperfect repair, replaced at its failures": system(
+                unit(
+                    repair={"model": "kijima1", "q": 0.5},
+                    replace_after=3,
+                    repair_cost=1.0,
+                    replace_cost=10.0,
+                )
+            ),
+            "imperfect repair that settles": system(
+                unit(
+                    repair={"model": "kijima2", "q": 0.5},
+                    repair_cost=1.0,
+                    replace_cost=10.0,
+                )
+            ),
             "minimal repair in no time": system(
                 {
                     "reliability": life,
@@ -1615,6 +1694,19 @@ def repairable_kinds():
                     },
                     repair_cost=1.0,
                     replace_cost=10.0,
+                )
+            ),
+            "maintenance restores partly, by age, each third replaces": system(
+                unit(
+                    preventive={
+                        "interval": 300.0,
+                        "duration": E([0.5]),
+                        "cost": 2.0,
+                        "restoration": {"model": "kijima2", "q": 0.5},
+                        "replace_every": 3,
+                        "replacement_cost": 8.0,
+                    },
+                    repair_cost=1.0,
                 )
             ),
             "maintenance restores partly, every third replaces": system(
@@ -1695,9 +1787,7 @@ def repairable_kinds():
             ),
             "simulated standby life": system(
                 {
-                    "reliability": StandbyModel(
-                        [life] * 3, k=2, dormancy_factor=0.5
-                    ),
+                    "reliability": only_simulated(),
                     "repairability": repair,
                 }
             ),
@@ -1832,6 +1922,15 @@ def repairable_kinds():
                     ),
                 )
             ),
+            "covariate path, proportional hazards": system(
+                unit(
+                    reliability=ph(),
+                    covariates=surv.CovariatePath.from_points(
+                        [0.0, 200.0], [[1.0], [2.0]]
+                    ),
+                    repair_cost=1.0,
+                )
+            ),
             "operated part of the time": system(
                 unit(duty=0.25, preventive={"interval": 300.0})
             ),
@@ -1862,6 +1961,16 @@ def repairable_kinds():
                         "cost": 2.0,
                     },
                     replace_cost=10.0,
+                )
+            ),
+            # Repaired as new in a time that passes on the calendar, and
+            # not maintained (numerical over time).
+            "on a duty plan that changes, repaired over a time": system(
+                unit(
+                    duty=DutySchedule(
+                        "hours", (0.0, 40.0, 100.0), (1.0, 0.0, 0.5)
+                    ),
+                    repair_cost=1.0,
                 )
             ),
             # Repaired and maintained in no time on such a plan: its
@@ -2011,6 +2120,20 @@ def repairable_kinds():
             ),
             "standby group, Weibull": system(
                 unit(standby={"dormancy_factor": 0.5}, repair_cost=3.0),
+                downtime_cost_rate=5.0,
+            ),
+            "standby group of three, two needed, gamma": system(
+                {
+                    "reliability": surv.Gamma.from_params([2.0, 0.004]),
+                    "repairability": surv.Exponential.from_params([0.1]),
+                    "standby": {
+                        "units": 3,
+                        "k": 2,
+                        "dormancy_factor": 0.3,
+                        "switching_probability": 0.9,
+                    },
+                    "repair_cost": 3.0,
+                },
                 downtime_cost_rate=5.0,
             ),
             "cold standby pair, Weibull, one crew, fixed repairs": (
@@ -3100,8 +3223,10 @@ def event_tree_kinds():
 
 
 def only_simulated():
-    """Two units running with a warm spare, which only simulations take."""
-    return StandbyModel([W([100, 2])] * 3, k=2, dormancy_factor=0.5)
+    """Three units running with two warm spares, the life of one of which
+    stops all at once, which only simulations take."""
+    units = [W([100, 2])] * 4 + [surv.Uniform.from_params([0.0, 150.0])]
+    return StandbyModel(units, k=3, dormancy_factor=0.5)
 
 
 def life_kinds():
@@ -3118,6 +3243,15 @@ def life_kinds():
         "standby, hot": StandbyModel([wearing] * 3, k=2, dormancy_factor=1.0),
         "standby, one at a time": StandbyModel([wearing] * 2),
         "standby, two running": StandbyModel([wearing] * 3, k=2),
+        "standby, two running, warm": StandbyModel(
+            [wearing] * 4, k=2, dormancy_factor=0.5
+        ),
+        "standby, two running, warm, spares that differ": StandbyModel(
+            [wearing] * 3 + [W([80, 1.5])], k=2, dormancy_factor=0.5
+        ),
+        "standby, three running, spares that differ": StandbyModel(
+            [wearing] * 4 + [W([80, 1.5])], k=3, dormancy_factor=0.5
+        ),
         "standby, only simulated": only_simulated(),
         "standby of units only simulated": StandbyModel(
             [only_simulated(), wearing]
@@ -3140,6 +3274,15 @@ def life_kinds():
         ),
         "sharing a load, different": LoadSharingModel(
             [aft(), weibull_aft()], load=2.0
+        ),
+        "sharing a load, different, a chain": LoadSharingModel(
+            [aft()] * 3 + [aft().with_params([0.005, 1.0])], load=2.0
+        ),
+        "sharing a load, different, three lost": LoadSharingModel(
+            [aft()] * 3 + [weibull_aft()], load=2.0
+        ),
+        "sharing a load, different and only simulated": LoadSharingModel(
+            [aft()] * 6 + [weibull_aft()], load=2.0
         ),
         "degrading": DegradingNode([(1.0, wearing), (0.5, steady)]),
         "degrading, one stage": DegradingNode([(1.0, wearing)]),

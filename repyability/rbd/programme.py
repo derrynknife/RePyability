@@ -70,6 +70,7 @@ from repyability.rbd.results import (
 )
 from repyability.utils import checks
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.own_models import owns_models
 
 #: What a task's interval is counted in.
 OPERATING, MISSIONS, CALENDAR = "operating", "missions", "calendar"
@@ -112,6 +113,7 @@ def _job_time(value: Any, what: str) -> Any:
     return from_zero(value)
 
 
+@owns_models
 @dataclasses.dataclass(frozen=True)
 class ProgrammeTask:
     """Work a [`MissionProgramme`][repyability.MissionProgramme] does on
@@ -316,6 +318,7 @@ class Played:
         return float(age)
 
 
+@owns_models
 @refuse_removed_names
 class MissionProgramme:
     """A fleet that flies one mission again and again: aircraft on a sortie

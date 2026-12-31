@@ -29,6 +29,7 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 
 from repyability.utils.checks import is_number, one_of, real_array
+from repyability.utils.vectors import WITHIN
 
 from ._common import _sf_values
 from ._covariate_schedule import ClockLife
@@ -567,8 +568,9 @@ class DemandTimesLife(ClockLife):
     def life_left(self, t0: float, age: float, u: float) -> float:
         """The time from ``t0`` to the demand that fails a unit put into
         service then, from the uniform ``u`` (see ``demands_survived``);
-        ``inf`` if it survives the last."""
-        first = int(np.searchsorted(self.times, t0, side="right"))
+        ``inf`` if it survives the last. A demand that only rounding puts
+        after ``t0`` is at it."""
+        first = int(np.searchsorted(self.times, t0 * WITHIN, side="right"))
         k = first + self.demands_survived(u)
         if k >= self.times.size:
             return math.inf
@@ -1172,7 +1174,13 @@ class LifeWithPlannedDemands(ClockLife):
         left = 0.0 - math.log(u) if u > 0.0 else math.inf
         if not math.isfinite(left):
             return math.inf
-        k = int(np.searchsorted(self._knots, t0, side="right"))
+        if age == 0.0:
+            # New: dead on arrival, or it has outlived that share.
+            left -= float(self._life("Hf", np.zeros(1))[0])
+            if not left > 0.0:
+                return 0.0
+        # (A demand that only rounding puts after t0 is at it.)
+        k = int(np.searchsorted(self._knots, t0 * WITHIN, side="right"))
         s = 0.0
         while True:
             rate = float(self._rates[k])

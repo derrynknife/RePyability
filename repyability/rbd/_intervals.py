@@ -26,7 +26,12 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import gammaincc
 
-from repyability.rbd import _crews, _discounted_long_run, _requirements
+from repyability.rbd import (
+    _crews,
+    _discounted_long_run,
+    _requirements,
+    _virtual_age,
+)
 from repyability.rbd._block_replacement import _Duration
 from repyability.rbd._common import _crew_salaries, _discount_rate
 from repyability.rbd._mean_lifetime import model_breaks
@@ -1102,7 +1107,10 @@ class _Search:
         up, down = (diagram.expected_cost_rate(**each) for each in held)
         most, least = (diagram.mean_availability(**each) for each in held)
         prices = diagram.costs.get(node, {})
-        price = _mean_cost(prices.get(f"{action}_cost", 0.0))
+        # (A task that replaces a unit the others restore partly may have a
+        # price of its own.)
+        priced = {f"{action}_cost"} | ({"replacement_cost"} & prices.keys())
+        price = min(_mean_cost(prices.get(key, 0.0)) for key in priced)
         fixing = sum(
             _mean_cost(prices.get(key, 0.0))
             for key in diagram.PER_FAILURE_COST_KEYS
@@ -1362,7 +1370,8 @@ def _searched_replacements(
         """A cycle ends at a replacement with the chance of reaching its
         age, and lasts no longer than that and the repair or the
         replacement; repaired minimally until then, with every repair there
-        may be on the way."""
+        may be on the way. Restored only partly at each such age, it goes on
+        to another at least after the first."""
         imperfect = rbd._imperfect.get(node)
         if imperfect and _requirements._minimal_cycle_blocker(rbd, node):
             return None
@@ -1372,7 +1381,16 @@ def _searched_replacements(
 
         def at_least(interval: float) -> Tuple[float, float, float]:
             age = interval / per_given
-            if imperfect:
+            if imperfect and imperfect.q < 1.0:
+                times = _virtual_age.failure_times(
+                    part.reliability, imperfect.q
+                )
+                failures, _, reaching = times.cycle(
+                    imperfect.replace_after, age
+                )[1:]
+                repair = _mean_time(part.time_to_replace)
+                lasts = age + (failures * repair if repair else 0.0)
+            elif imperfect:
                 n = imperfect.replace_after or math.inf
                 h = float(np.ravel(part.reliability.Hf(np.array([age])))[0])
                 reaching = float(gammaincc(n, h)) if n < math.inf else 1.0
@@ -1380,6 +1398,8 @@ def _searched_replacements(
                 lasts = age + (min(h, n) * repair if repair else 0.0)
             else:
                 reaching = float(np.ravel(part.reliability_function(age))[0])
+                if node in rbd._restoring:
+                    reaching /= 1.0 + reaching
                 lasts = age
             return lasts + off, reaching / (lasts + off), 0.0
 

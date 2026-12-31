@@ -53,6 +53,9 @@ from repyability.rbd._runs import (  # noqa: E402,F401
 )
 from repyability.rbd.routes import AnalysisRoute
 
+#: What is asked over time of the ranges' quantities.
+_OVER_TIME = ("point_availability", "mission_availability", "expected_npv")
+
 
 def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     """See ``RepairableRBD.analysis_routes``."""
@@ -347,20 +350,6 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         ),
         _curves._over_time(rbd),
     )
-    first_failure = r.refusal(partial(_first_failure._require_exact, rbd))
-    give(
-        ("first_failure_sf", "mean_time_to_first_failure"),
-        (
-            r.refused(first_failure)
-            if first_failure
-            else r.AnalysisRoute(
-                r.NUMERICAL,
-                _first_failure.exact_route(rbd),
-                may_refuse=_first_failure.may_refuse(rbd),
-                solver=_first_failure._require_exact(rbd),
-            )
-        ),
-    )
     give(
         ("availability_rate",),
         (
@@ -431,6 +420,13 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             "the expected system failures: " + window.reason,
         )
     give(("first_failure_bounds", "mean_time_to_first_failure_bound"), bounds)
+    try:
+        first_failure = _first_failure.exact_route(
+            rbd, bounds.route != r.REFUSED
+        )
+    except (NotImplementedError, r.Refused) as error:
+        first_failure = r.refused(str(error))
+    give(("first_failure_sf", "mean_time_to_first_failure"), first_failure)
     # Its mean looks ahead with no end.
     unsettled = r.refusal(partial(_requirements._require_tested_settle, rbd))
     if bounds.route != r.REFUSED:
@@ -727,7 +723,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "Axsäter's approximation; with cannibalise=True, the "
                 "systems that "
                 "a base's parts can make up, from the chances of each "
-                "part's holes"
+                "part's holes; with waiting_demand, each pipeline slowed as "
+                "a machine repairman's is"
                 + (
                     "."
                     if _echelons._every_part_needed(rbd)
@@ -867,7 +864,15 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # The expected values over the window, where the methods over time
     # work them out, need no simulation, and a run takes them (#187).
     exact_means = ""
-    if all(
+    slow = _curves.slow_over_time(rbd)
+    if slow:
+        exact_means = (
+            " mission_availability, expected_events and expected_cost work "
+            "out its expected values over the window, which may take a minute "
+            "(a group's units are followed in stages): a run's means are not "
+            "these."
+        )
+    elif all(
         out[name].route in (r.EXACT, r.NUMERICAL)
         for name in ("mission_availability", "expected_events")
         + (("expected_cost",) if rbd.has_costs else ())
@@ -881,11 +886,11 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             "percentiles, the chance of no failure."
         )
     # Or a run's means are taken given its modules' histories (#189).
-    if not exact_means:
+    if slow or not exact_means:
         modules = _runs._conditional_applies(rbd)
         if modules:
             names = ", ".join(map(repr, modules))
-            exact_means = (
+            exact_means += (
                 " By default a run's means take each "
                 "simulation's expected values given the histories of "
                 f"{names}, the rest exact given their states, which "
@@ -905,8 +910,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     )
     # A diagram too meshed to work out has no exact expected values,
     # so compare simulates it.
-    if rbd._too_meshed() is None and all(
-        route.route in (r.EXACT, r.NUMERICAL) for route in needed
+    if (
+        rbd._too_meshed() is None
+        and not slow
+        and all(route.route in (r.EXACT, r.NUMERICAL) for route in needed)
     ):
         out["compare"] = r.AnalysisRoute(
             (
@@ -1053,6 +1060,13 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "The components' models drawn from their uncertainty, "
                 f"and each draw's diagram's {method} worked out as its "
                 f"own ({own.route})." + ranged,
+                may_refuse=(
+                    "a group of units that is followed in stages is refused, "
+                    "if its own models are drawn: "
+                    + _repairable_uncertainty._AFRESH
+                    if slow and method in _OVER_TIME
+                    else ""
+                ),
             )
         )
     sensitivity = out["parameter_sensitivity"]

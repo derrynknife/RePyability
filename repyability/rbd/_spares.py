@@ -74,6 +74,7 @@ import numpy as np
 
 from repyability.rbd import (
     _crews,
+    _long_run,
     _markov_chain,
 )
 from repyability.rbd import _montecarlo as montecarlo
@@ -109,6 +110,7 @@ from repyability.rbd._on_dates import (
     shares,
     takes_time,
 )
+from repyability.rbd._partial_maintenance import to_first_failure
 from repyability.rbd._renewals import NEVER, Replacements
 from repyability.rbd.results import (
     SparesDemand,
@@ -208,7 +210,11 @@ def count(model, end: float) -> np.ndarray:
         return _failures(model, "new", end)
     if isinstance(model, Tested):
         return _found_by(model, end)
-    if not takes_time(model) and model.life is not NEVER:
+    if (
+        not takes_time(model)
+        and model.life is not NEVER
+        and model.component is not None
+    ):
         from repyability.maintenance._window_cost import used_by
 
         age = isinstance(model, Replacements)
@@ -511,13 +517,7 @@ def _replacements(rbd, node, long_run: bool = False):
     if node in rbd._inspection:
         return _tested_replacements(rbd, node, simulate, long_run)
     if node in rbd._restoring:
-        raise NotImplementedError(
-            f"Component {node!r} is restored only partly by its "
-            "preventive maintenance "
-            f"({_requirements._restoration_phrase(rbd, node)}), so its "
-            "replacements are not a renewal process of lives as new: "
-            f"{simulate}"
-        )
+        return _served_replacements(rbd, node, simulate, long_run)
     schedule = rbd._preventive.get(node)
     if schedule is not None and schedule.plan is not None:
         raise NotImplementedError(
@@ -584,6 +584,50 @@ def _replacements(rbd, node, long_run: bool = False):
         # does is outside it.
         age, lasts, kept = length, NEVER, work
     return Replacements(lasts, work, kept, age, mean_cycle, component, node)
+
+
+def _served_replacements(rbd, node, simulate: str, long_run: bool):
+    """A component that its planned tasks restore only partly: its
+    replacements are at its failures, and at each task that replaces it (a task
+    that restores it uses no spare); raise if they are not counted so."""
+
+    def refuse(why: str) -> NotImplementedError:
+        return NotImplementedError(
+            f"Component {node!r} is restored only partly by its preventive "
+            f"maintenance ({_requirements._restoration_phrase(rbd, node)}), "
+            f"and {why}, with which its replacements are not counted: "
+            f"{simulate}"
+        )
+
+    why = _requirements._served_blocker(rbd, node, False)
+    if why is not None:
+        raise refuse(why)
+    component, schedule = rbd.components[node], rbd._preventive[node]
+    takes: Optional[float] = 0.0
+    if schedule.duration is not None:
+        takes = _fixed_length(schedule.duration)
+    if takes is None:
+        raise refuse("its tasks take a time that varies")
+    tasks = _requirements._served(rbd, node)
+    try:
+        lasts, age = to_first_failure(component.reliability, tasks, takes)
+    except NotImplementedError as error:
+        raise refuse(str(error)) from None
+    mean_cycle = _long_run._maintenance_cycle(rbd, node, schedule)[1]
+    cycle = _long_run._served_cycle(rbd, node)
+    ends = cycle.failures + cycle.replaced > 0.0
+    if long_run and not (ends and 0.0 < mean_cycle < math.inf):
+        raise _no_long_run(node)
+    kept = None if schedule.duration is None else time_of(schedule.duration)
+    return Replacements(
+        lasts,
+        time_of(component.time_to_replace),
+        kept,
+        age,
+        mean_cycle,
+        None,
+        node,
+    )
 
 
 def _tested_replacements(rbd, node, simulate: str, long_run: bool) -> "Tested":
@@ -1296,14 +1340,11 @@ def spares_stock_simulated(
     )
     montecarlo.check_count(n, False, "mc_samples")
     seed = _npv_runs._seed(seed)
-    chosen, pools, counted = _spares_counted(rbd, nodes, parts)
+    chosen, pools, counted = _spares_counted(rbd, nodes, parts, True)
     if nodes is None and parts is None:
         # Each sub-system's components too, on shelves of their own in
         # its own loop, as (node, component).
-        for node in _nested(rbd):
-            inner = rbd.components[node]
-            chosen += [(node, c) for c in _spares_nodes(inner, None)]
-            counted += [(node, c) for c in _spares_nodes(inner, None)]
+        chosen = counted = _shelves.components(rbd)
     for node in counted:
         _shelves.require(rbd, node, "spares_stock(method='simulate')")
     members: Dict[Hashable, Tuple[Hashable, ...]] = {
@@ -1364,8 +1405,8 @@ def spares_stock_simulated(
             False,
             seed,
         )
-        runs = tally.shelves
-        assert runs is not None  # a run with shelves records them
+        assert tally.shelves is not None  # a run with shelves records them
+        runs = list(tally.shelves)
         for name in left:
             rows = [run[name] for run in runs]
             values = _shelf_values(rows, end, level)

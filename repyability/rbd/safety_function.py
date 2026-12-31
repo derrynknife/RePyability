@@ -27,6 +27,7 @@ import dataclasses
 import json
 import math
 from dataclasses import dataclass
+from functools import partial
 from typing import (
     Any,
     Dict,
@@ -67,6 +68,7 @@ from repyability.utils.checks import (
 )
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
+from repyability.utils.own_models import owns_models
 
 #: The demand modes of IEC 61508-4, and the measure each one's SIL is
 #: read from.
@@ -334,6 +336,7 @@ def _repair_model(value, name: str):
         ) from None
 
 
+@owns_models
 @dataclass(frozen=True)
 class SafetyChannel:
     """One channel of a safety function, as plain data: its failure rates
@@ -831,6 +834,7 @@ def _alike(stage: _Stage, name: str) -> None:
         )
 
 
+@owns_models
 @refuse_removed_names
 class SafetyFunction:
     """A safety function: channels voted M-out-of-N, with proof tests,
@@ -1485,7 +1489,13 @@ class SafetyFunction:
         mode : {"low_demand", "high_demand", "continuous"}
             The demand mode. In low demand the level is read from the
             PFDavg; in high demand and continuous mode from the PFH
-            (every dangerous failure of the function, ``pfh()``).
+            (every dangerous failure of the function, ``pfh()``). IEC
+            61508-6's formulas leave out the failures that a detected
+            failure completes, as they take it to be answered by bringing
+            the equipment to a safe state. Where yours is, build the
+            function with ``detected_trips=True``, or its level can come
+            out one too low: see [detected failures that
+            trip](../guide/safety-functions.md#detected-failures-that-trip).
         hours_per_unit : float, optional
             How many hours one unit of the channels' time is, for the
             PFH's bands, which are per hour. By default 1: rates per
@@ -2361,10 +2371,17 @@ class SafetyFunction:
         for each rate drawn (``vote`` None) and each vote's fraction
         (``vote`` the vote in this function's structure)."""
         if uncertainty is None:
+            lives = {
+                name: channel.dangerous_undetected
+                for name, channel in self.channels.items()
+                if not is_number(channel.dangerous_undetected)
+            }
+            undrawn = _uncertainty.left_out(
+                lives, partial(_uncertainty.input_label, "channel")
+            )
             fits: Dict[int, List[Hashable]] = {}
-            for name, channel in self.channels.items():
-                life = channel.dangerous_undetected
-                if not is_number(life) and _uncertainty.is_fit(life):
+            for name, life in lives.items():
+                if name not in undrawn:
                     fits.setdefault(id(life), []).append(name)
             if not fits:
                 raise routes.Refused(

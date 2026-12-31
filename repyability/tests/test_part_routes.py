@@ -136,6 +136,15 @@ def test_a_life_s_routes_follow_what_it_is_made_of():
         "standby, hot": ("exact", "numerical"),
         "standby, one at a time": ("numerical", "numerical"),
         "standby, two running": ("numerical", "numerical"),
+        "standby, two running, warm": ("numerical", "numerical"),
+        "standby, two running, warm, spares that differ": (
+            "numerical",
+            "numerical",
+        ),
+        "standby, three running, spares that differ": (
+            "numerical",
+            "numerical",
+        ),
         "standby, only simulated": refused,
         "standby of units only simulated": refused,
         "standby, hot, of standbys": ("numerical", "numerical"),
@@ -146,7 +155,10 @@ def test_a_life_s_routes_follow_what_it_is_made_of():
         "repeated, of units only simulated": refused,
         "sharing a load, closed form": ("exact", "numerical"),
         "sharing a load, alike": ("numerical", "numerical"),
-        "sharing a load, different": refused,
+        "sharing a load, different": ("numerical", "numerical"),
+        "sharing a load, different, a chain": ("exact", "numerical"),
+        "sharing a load, different, three lost": ("numerical", "numerical"),
+        "sharing a load, different and only simulated": refused,
         "degrading": ("numerical", "exact"),
         "degrading, one stage": ("exact", "exact"),
         "degrading, a stage only simulated": refused,
@@ -395,7 +407,7 @@ def test_a_repaired_unit_s_routes_follow_its_process():
         "minimal repair": ("exact", "numerical", "exact", "exact"),
         "minimal repair, no power law": other,
         "minimal repair, failures that die out": other,
-        "imperfect repair": ("simulated", "simulated", "simulated", "refused"),
+        "imperfect repair": ("numerical", "numerical", "simulated", "refused"),
         "no costs": ("refused", "refused", "exact", "refused"),
     }
 

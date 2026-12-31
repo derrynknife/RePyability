@@ -18,7 +18,7 @@ pip install -e .[dev]              # add ,fast for numba, ,docs for mkdocs
 pre-commit install                 # run the formatters and linters on commit
 ```
 
-RePyability needs Python 3.11 or later and surpyval 0.35 or later.
+RePyability needs Python 3.11 or later and surpyval 0.36 or later.
 
 ## Branches and the one automated test run
 
@@ -87,6 +87,24 @@ one seed of each drawn one.
   the maintainer by itself, never among the faults.
 - **The standard changes** only between releases, on the maintainer's
   decision, with a new version number and a line in the `CHANGELOG`.
+
+## The proofs
+
+[docs/proofs/lean](docs/proofs/lean/README.md) proves, in
+[Lean](https://lean-lang.org), that the way a diagram's reliability is worked
+out (the reduction, the decision diagrams and their replay: `modular.py`,
+`bdd.py`, `shannon.py`, `min_path_sets.py`) gives what adding up every
+combination of working and failed parts gives. A proof covers the method and
+not the Python, so `python scripts/check_against_lean.py` runs the Python
+beside a calculator that is proven right, on 7,200 random diagrams.
+
+- Run it after a change to one of those files, and before each release. It
+  needs Lean, which the tests do not, and takes a minute or two on four
+  cores.
+- A change of the method (a new rule, another way to make the steps) goes
+  into the Lean first; the README's table says which definition stands for
+  which function. A change of the order in which rules are used, vertices
+  taken or elements pivoted on needs no new proof: the theorems hold for any.
 
 ## What must agree
 
@@ -157,8 +175,11 @@ nothing. To release:
    Update the version in `docs/guide/saving.md`. Check the accuracy standard
    and write its table with
    `python -m repyability.tests.accuracy --drawn 20 --jobs 4 --write`, which
-   writes nothing if any result misses. Merge to `dev`, then open the pull
-   request from `dev` into `main`, which runs the full suite.
+   writes nothing if any result misses. Check diagrams against the proven
+   calculator with `python scripts/check_against_lean.py`, with numba
+   installed so that the compiled search is checked too. Merge to `dev`,
+   then open the pull request from `dev` into `main`, which runs the full
+   suite.
 2. Once it has passed, merge it and run the `release` workflow on main
    with the version: Actions → release → Run workflow, or
    `gh workflow run release.yml --ref main -f version=X.Y`. Add

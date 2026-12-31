@@ -21,6 +21,7 @@ from repyability import (
 )
 from repyability.rbd import routes
 from repyability.rbd._mean_lifetime import mean_lifetime, model_knots
+from repyability.tests import catalogue
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -241,10 +242,7 @@ def test_the_report_routes_the_mttf_through_the_nodes():
     assert (
         series(E([0.01])).analysis_routes()["mean"].route == routes.NUMERICAL
     )
-    simulated = series(
-        StandbyModel([W([100, 2])] * 3, k=2, dormancy_factor=0.5)
-    )
-    report = simulated.analysis_routes()
+    report = series(catalogue.only_simulated()).analysis_routes()
     assert report["mean"].route == routes.REFUSED
     assert report["mean"].nodes == (0,)
     assert routes.mean_route(PerfectReliability)[0] == routes.EXACT

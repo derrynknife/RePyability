@@ -240,7 +240,7 @@ def test_the_unit_of_time_does_not_matter():
         (
             "a sure switch",
             pair(
-                W([1000.0, 2.5]),
+                W([1000.0, 2.5], f0=0.1),
                 E([0.01]),
                 dormancy_factor=0.5,
                 switching_probability=0.9,

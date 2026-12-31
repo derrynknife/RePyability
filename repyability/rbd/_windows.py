@@ -915,8 +915,8 @@ def _own_cost(
                 ("inspection_cost", "inspection", "inspections"),
             ):
                 if category == "replace" and node in rbd._imperfect:
-                    # Minimally repaired (the only imperfect repair
-                    # with exact values), it is never replaced: its
+                    # Imperfectly repaired, it has values over time only
+                    # where it is never replaced: its
                     # repairs are charged only as repairs, as the
                     # simulation charges them.
                     continue
@@ -927,6 +927,13 @@ def _own_cost(
                             _mean_cost(node_costs[key]) * events[kind],
                         )
                     )
+        if "replacement_cost" in node_costs and node in curves:
+            # Of a unit its tasks restore only partly, one that replaces it is
+            # charged this instead.
+            each = _mean_cost(node_costs["replacement_cost"])
+            each -= _mean_cost(node_costs.get("preventive_cost", 0.0))
+            replaced = curves[node].replacing(ends)
+            charges.append(("preventive", each * replaced))
         if "capital_cost" in node_costs:
             # An upgrade's capital cost, charged at its time whatever the
             # unit's state.

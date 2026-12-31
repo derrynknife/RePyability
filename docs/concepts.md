@@ -373,11 +373,35 @@ the units put into it one after another. When the spares are all alike the
 positions are independent, so the number of failures by `t` is a sum of `k`
 counts, each from the sums of that position's lives, and the arrangement
 fails at the `n − k + 1`-th. When the spares differ, which one goes where
-depends on the order of failures. With two operating, all that matters of the
-unit still running when a spare is called on is how much longer it runs, so
-the chances from then on are a table of that and the time asked about, worked
-out from the last spare back to the first. With three or more, and warm with
-`k ≥ 2` (the spares' ages too), they are simulated.
+depends on the order of failures. But given *when* each failure came,
+`u₁ < u₂ < …`, how old every unit is by each of them is known, whichever units
+failed, and the units' lives are independent. So the density of the
+arrangement's failing at `t` is an integral over those times of a sum over who
+failed at which of them, each term a product of the units' densities and
+chances of lasting
+([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean)).
+It is one integral more for each spare, and is worked out for up to five that
+differ, cold, warm or hot, however many units operate.
+
+With two or three operating there is a quicker way, for lives without a
+guaranteed period, a step or an end. An exponential life has no memory, so
+units of exponential lives are followed by numbers alone, however old they
+are. Any other life is written as a sum of some 15 to 45 exponentials,
+close enough to it over the ages that matter, and the arrangement is then
+followed through time by linear equations, with a number for each way of
+taking one exponential from each running unit. That such sums come as close as is wanted, and the answer with them,
+is proven too; how close they came is checked each time, by working it out
+again with closer ones. It takes more than 40 spares behind two units, and up
+to 16 behind three.
+
+For the other lives, with two operating and more than three spares, when the
+two running units are to fail is followed from one spare to the next, rounded
+to a grid of times, and the right answer lies between the two that rounding
+down and rounding up give (proven too). What is left is simulated: four or more
+operating with more than five spares that differ, or three where a life is of
+those the quicker way leaves out, and some with four or five spares and several
+guaranteed periods, which
+[would take hours](guide/redundancy-models.md#how-long-spares-that-differ-take).
 
 ## Dependent failures: load sharing
 
@@ -404,9 +428,13 @@ Three regimes:
   (`is_simulated == False`).
 - **Numerical.** Other identical units all age alike, so they fail in the
   order of their exposures to failure, and a recursion over the failures
-  gives the lifetime's distribution (`is_simulated == False`).
-- **Simulation only.** Different units have no survival curve: the group
-  draws lifetimes from the cumulative-exposure event loop for the system's
+  gives the lifetime's distribution (`is_simulated == False`). Different
+  units do not, but how old each is depends only on when others have failed,
+  whichever they were: where the group can lose up to five of them, an
+  integral over those times gives it. (Of units with Exponential baselines, a
+  Markov chain does, however many it can lose.)
+- **Simulation only.** Different units of which it can lose more than five
+  have no survival curve: the group draws lifetimes from the cumulative-exposure event loop for the system's
   simulations, and the analyses that need its reliability refuse
   (`is_simulated == True`).
 
@@ -841,9 +869,51 @@ resets the virtual age `v` after an operating interval `x`: in Kijima I to
 `v + q·x` (the repair keeps a fraction `q` of the age added since the last
 repair), in Kijima II to `q·(v + x)` (it keeps a fraction `q` of the whole
 age). `q = 0` is perfect repair (a renewal) and `q = 1` minimal repair.
-`E[N(t)]` then has no closed form and is estimated by simulating the process,
-and the same overhaul policy applies. Replacing at the *N*-th failure instead
-gives `C(N) = (c_r (N − 1) + c_o) / E[T_N]`.
+`E[N(t)]` then has no closed form and is worked out numerically, one failure
+after another, and the same overhaul policy applies. Replacing at the *N*-th
+failure instead gives `C(N) = (c_r (N − 1) + c_o) / E[T_N]`.
+
+## The models a diagram is given
+
+A diagram takes a copy of each model it is given, as the model is when the
+diagram is built. So if you change a model in place afterwards
+(`life.params = ...`, or a write into that array), a new diagram gives the
+answers of the changed model, and a diagram already built goes on giving those
+of the model it was built with. The same goes for everything else that takes
+models: fault and event trees, networks, missions, campaigns, programmes,
+safety functions, `NonRepairable`, `StandbyModel`, plans, and the maintenance
+and schedule functions.
+
+```python
+import surpyval as surv
+from repyability import NonRepairableRBD
+
+life = surv.Exponential.from_params([0.01])
+before = NonRepairableRBD([("in", "pump"), ("pump", "out")], {"pump": life})
+life.params = [0.02]
+after = NonRepairableRBD([("in", "pump"), ("pump", "out")], {"pump": life})
+round(before.mean()), round(after.mean())   # -> (100, 50)
+```
+
+One model given to several nodes, or to several diagrams, is still one model:
+its copy is the same until you change it. The copy is not the object you gave,
+so `diagram.reliabilities["pump"] is life` is false, and a model you read from a
+diagram is the diagram's own: change yours, not that one.
+
+What is followed is what a model holds:
+
+- **surpyval's models**, of every kind: their parameters, shares, offsets and
+  weights, a Bayesian fit's posterior, a regression's covariates, and a model
+  held by another. The data a fit was fitted to is shared, not copied: fit again
+  if it changes.
+- **An object of your own class** with `sf` and `ff`: its attributes, when they
+  are numbers, arrays, lists, dicts or models. A change that is not in one of
+  these is not followed (inside another object that it holds, in the class
+  itself, or in a variable that its functions read), nor is any change of an
+  object that cannot be copied, or whose class has `__slots__`: give a new
+  object instead.
+- **RePyability's own objects** (a `StandbyModel`, a diagram used as a life)
+  hold copies already: build a new one from the changed models.
 
 ## Scope
 

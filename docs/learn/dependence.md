@@ -299,9 +299,11 @@ How `StandbyModel` gets its answer depends on the case:
 | Identical exponential units, perfect switch, any $\kappa$ | Exact formula |
 | Hot ($\kappa = 1$), any units | Exact: $k$-out-of-$n$ |
 | One unit working at a time (`k=1`), cold or warm: any lifetimes, any switch | Numerical: when each unit is called on, one after another |
-| Cold, `k=2` or more working together, the spares all alike | Numerical: the failures in each working position |
-| Cold, `k=2`, spares that differ | Numerical: from the last spare back to the first |
-| Anything else: warm with `k=2` or more, or cold with `k=3` or more and spares that differ | None: `is_simulated` is `True`, its `sf`, `ff`, `cs` and `mean()` raise `NotImplementedError`, and the system's simulations draw its lifetimes |
+| `k=2` or more working together, the spares all alike, cold or warm | Numerical: the failures in each working position |
+| `k=2` or `k=3` working together, spares that differ (up to 43, or 16) | Numerical: each unit's life written as a sum of exponentials |
+| The same with guaranteed periods, or lives that end in a step or are all but fixed; or `k=4` or more: up to five spares that differ | Numerical: an integral over when each unit that has failed did |
+| `k=2`, more than three spares that differ, with such lives | Numerical: when the two working units will fail, from one spare to the next |
+| Anything else: `k=4` or more, or `k=3` with such lives, and over five spares that differ (or four or five, and several guaranteed periods) | None: `is_simulated` is `True`, its `sf`, `ff`, `cs` and `mean()` raise `NotImplementedError`, and the system's simulations draw its lifetimes |
 
 Exponential units in any arrangement are exact (a Markov chain). The
 [guide](../guide/redundancy-models.md#standby-cold-warm-and-hot) has every
@@ -359,9 +361,10 @@ group.is_simulated    # False: exact for identical exponential units
 A [`LoadSharingModel`][repyability.LoadSharingModel] takes one fitted AFT
 model per unit, the total `load` $L$, and `k`, the number of units the group
 needs; while $s$ units survive, each carries $L/s$. For identical
-exponential units the result is exact, and for other identical units
-numerical. Different units have no exact or numerical reliability
-(`is_simulated` is `True`): the system's simulations draw their lifetimes
+exponential units the result is exact, and for others numerical. Different
+units of which the group can lose more than five have no exact or numerical
+reliability (`is_simulated` is `True`): the system's simulations draw their
+lifetimes
 (see [Concepts](../concepts.md#dependent-failures-load-sharing)).
 
 **By hand**, the stage picture applies again. A `RegressionNode` holds a

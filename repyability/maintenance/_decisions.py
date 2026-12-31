@@ -74,10 +74,11 @@ import numpy as np
 from scipy.integrate import IntegrationWarning, quad
 from scipy.optimize import minimize_scalar
 
-from repyability.maintenance._options import require_life
+from repyability.maintenance._options import check_part, require_life
 from repyability.rbd.results import UncertaintyResult, _ResultMapping
 from repyability.utils import checks
 from repyability.utils.deprecation import refuses_removed_names
+from repyability.utils.own_models import owns_models
 from repyability.utils.roots import last_within
 
 #: Terms of a failure-finding sum, and the share of the unavailability
@@ -189,6 +190,7 @@ class RunToFailure(_ResultMapping):
     cost_rate: Optional[float]
 
 
+@owns_models
 def run_to_failure(part) -> RunToFailure:
     """The long-run numbers for replacing a part only when it fails.
 
@@ -213,6 +215,7 @@ def run_to_failure(part) -> RunToFailure:
     >>> numbers.mean_life, numbers.cost_rate
     (500.0, 1.8)
     """
+    check_part(part, "part")
     mean = _mean_life(part.reliability)
     ttr = _replacement_time(part)
     cycle = mean + ttr
@@ -276,6 +279,7 @@ class ScheduledReplacement(_ResultMapping):
     worth_it: Optional[bool]
 
 
+@owns_models
 def scheduled_replacement(
     part,
     interval=None,
@@ -359,6 +363,7 @@ def scheduled_replacement(
     >>> round(plan.interval, 1), plan.basis
     (1079.0, 'target')
     """
+    check_part(part, "part")
     limited = (
         target_failure_probability is not None
         or target_failure_rate is not None
@@ -855,6 +860,7 @@ def _tail(part, tau, start, last, total, mean):
 
 
 def _check_protective(part) -> None:
+    check_part(part, "protective")
     require_life(part, "failure finding needs")
 
 
@@ -948,6 +954,7 @@ def _finding(part, tau, basis, how: _Tests, prices) -> FailureFinding:
     )
 
 
+@owns_models
 def failure_finding(
     protective,
     test_interval,
@@ -1365,6 +1372,7 @@ def _typical_life(model) -> float:
     return float(np.ravel(model.qf(share))[0])
 
 
+@owns_models
 @refuses_removed_names
 def optimal_failure_finding_interval(
     protective,
@@ -1890,6 +1898,7 @@ def _on_condition_inputs(
     )
 
 
+@owns_models
 def on_condition(
     pf_interval,
     inspection_interval,
@@ -1969,6 +1978,7 @@ def on_condition(
     return _on_condition(pf_interval, tau, "given", *inputs)
 
 
+@owns_models
 def optimal_on_condition_interval(
     pf_interval,
     *,

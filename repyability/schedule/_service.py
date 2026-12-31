@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from repyability.utils.checks import is_number, real_array
+from repyability.utils.own_models import owns_models
 
 from ._recurrence import _midnight
 
@@ -49,6 +50,7 @@ from ._recurrence import _midnight
 MC_SAMPLES = 4000
 
 
+@owns_models
 @dataclass(frozen=True)
 class Condition:
     """What a service does, as a fitted condition: the unit's ``life`` is
@@ -337,6 +339,7 @@ class HazardRatio:
         )
 
 
+@owns_models
 @dataclass(frozen=True)
 class Services:
     """What a task does: it services the unit of ``plan`` (a

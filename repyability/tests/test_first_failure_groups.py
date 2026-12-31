@@ -7,6 +7,8 @@ Checked against chains written out by hand, the bracket of
 ``first_failure_bounds`` and seeded simulations of the diagrams of
 ``test_ccf_over_time.py`` and ``test_repairable_standby.py``."""
 
+import math
+
 import numpy as np
 import pytest
 import surpyval as surv
@@ -142,7 +144,9 @@ def test_a_group_of_members_that_are_not_exponential_is_refused():
     )
     with pytest.raises(NotImplementedError, match="common-cause group") as e:
         rbd.first_failure_sf(10.0)
-    assert "first_failure_bounds" in str(e.value)
+    # (Its bounds are refused too, and so not named; what is simulated is.)
+    assert "first_failure_bounds" not in str(e.value)
+    assert "Shocks" in str(e.value)
     assert rbd.analysis_routes()["first_failure_sf"].route == "refused"
 
 
@@ -249,28 +253,62 @@ def test_a_markov_component_fails_first_when_its_chain_does():
     agrees_with_simulation(pair, 38)
 
 
-def test_a_standby_group_of_units_that_wear_is_refused():
+def test_a_standby_pair_of_units_that_wear():
+    # Cold, and mended in 4 on average: from new, the pair fails when a unit
+    # in use does within the other's repair. A renewal at each switch.
+    life = W([100.0, 2.0])
     spec = {
-        "reliability": W([100.0, 2.0]),
+        "reliability": life,
         "repairability": E([0.25]),
         "standby": {},
     }
     rbd = RepairableRBD([("s", "g"), ("g", "t")], {"g": spec})
-    with pytest.raises(NotImplementedError, match="exponential lives") as e:
-        rbd.mean_time_to_first_failure()
-    assert "first_failure_bounds" in str(e.value)
+    x = np.linspace(0.0, 1500.0, 300_001)
+    middle = 0.5 * (x[1:] + x[:-1])
+    dies = np.diff(life.ff(x))
+    in_time = float(np.sum(dies * np.exp(-0.25 * middle)))
+    mean = float(life.mean())
+    assert rbd.mean_time_to_first_failure() == pytest.approx(
+        mean + mean / in_time, rel=1e-3
+    )
 
 
-def test_tests_and_maintenance_at_fixed_intervals_stay_refused():
-    scheduled = unit(0.01, 0.1) | {"preventive": {"interval": 100.0}}
-    tested = {
-        "reliability": E([0.01]),
-        "repairability": E([0.1]),
-        "inspection": {"interval": 50.0},
-    }
-    for spec, what in ((scheduled, "maintenance"), (tested, "inspections")):
-        rbd = RepairableRBD(PAIR, {"a": spec, "b": unit(0.01, 0.1)})
-        with pytest.raises(NotImplementedError, match=what) as e:
-            rbd.first_failure_sf(10.0)
-        assert "fixed interval" in str(e.value)
-        assert "first_failure_bounds" in str(e.value)
+@pytest.mark.parametrize("mended", [0.1, 1e-3])
+def test_a_pair_that_seldom_fails_is_not_taken_for_one_that_never_does(mended):
+    # By the renewals above: a life that ends within so short a repair, by a
+    # Weibull's first term, (x / 100)^2. It is refused, or it is right.
+    rbd = RepairableRBD(
+        [("s", "g"), ("g", "t")],
+        {
+            "g": {
+                "reliability": W([100.0, 2.0]),
+                "repairability": E([1.0 / mended]),
+                "standby": {},
+            }
+        },
+    )
+    in_time = 2.0 * (mended / 100.0) ** 2
+    mean = 100.0 * math.gamma(1.5)
+    try:
+        given = rbd.mean_time_to_first_failure()
+    except NotImplementedError as error:
+        assert mended < 0.1 and "simulate" in str(error)
+    else:
+        assert given == pytest.approx(mean + mean / in_time, rel=1e-3)
+
+
+def test_replacing_units_that_do_not_wear_changes_nothing():
+    # In no time: the exact chain without it, though the lives are followed
+    # to the age that they are replaced at.
+    plain = RepairableRBD(PAIR, {n: unit(0.01, 0.1) for n in "ab"})
+    times = np.array([10.0, 100.0, 250.0, 2000.0])
+    exact = plain.first_failure_sf(times)
+    for policy in ("age", "block"):
+        work = {"preventive": {"interval": 100.0, "policy": policy}}
+        rbd = RepairableRBD(PAIR, {n: unit(0.01, 0.1) | work for n in "ab"})
+        given = rbd.first_failure_sf(times)
+        off = np.abs(given - exact) / np.minimum(exact, 1.0 - exact)
+        assert off.max() <= 1e-3
+        assert rbd.mean_time_to_first_failure() == pytest.approx(
+            plain.mean_time_to_first_failure(), rel=1e-3
+        )
