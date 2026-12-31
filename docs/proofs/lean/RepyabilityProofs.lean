@@ -14,6 +14,8 @@ import RepyabilityProofs.MethodProof
 import RepyabilityProofs.FoldProof
 import RepyabilityProofs.Coherent
 import RepyabilityProofs.LifeOverTime
+import RepyabilityProofs.CutSets
+import RepyabilityProofs.CutSetsProof
 import RepyabilityProofs.WarmSpares
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.LifeChance
