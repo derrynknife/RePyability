@@ -200,26 +200,36 @@ def slopes_at(
     ``...`` for all), worked out with no other time asked for.
 
     A curve is followed as far as the last time asked for, so a small chance
-    long before it carries the rounding of the far larger ones after it,
-    which may be more than it moves by. The times whose slopes do not settle
-    are therefore asked for again without those whose do, until no more
-    settle."""
+    long before it carries the rounding of the far larger ones after it. By
+    the second step that may be a tenth of what a slope is known to for one
+    a billionth of the largest: those are asked for by themselves. So, again,
+    are the times whose slopes do not settle, without those whose do, until
+    no more settle."""
 
     def surest(which, base):
         return _surest_slope(
             lambda v: at(v, which), value, size, base, first, least
         )
 
-    slope, doubt = surest(..., base)
-    left = doubt > 0.0
-    while left.any() and not left.all():
-        again, still = surest(left, at(value, left))
-        surer = still < doubt[left]
-        slope[left] = np.where(surer, again, slope[left])
-        doubt[left] = np.where(surer, still, doubt[left])
-        if (still > 0.0).all():
-            break
-        left = doubt > 0.0
+    base = np.asarray(base, dtype=float)
+    slope, doubt = np.full(base.shape, np.nan), np.full(base.shape, np.inf)
+    large, left = abs(base), np.ones(base.shape, bool)
+    small = float(np.finfo(float).eps) * SMALLER / first / (SETTLED / 10.0)
+    small = min(small, 1e-3)
+    while left.any():
+        apart = (0.0 < large) & (large < small * large[left].max())
+        asked, left = left & ~apart, left & apart
+        while asked.any():
+            if asked.all():
+                found, still = surest(..., base)
+            else:
+                found, still = surest(asked, at(value, asked))
+            surer = still < doubt[asked]
+            slope[asked] = np.where(surer, found, slope[asked])
+            doubt[asked] = np.where(surer, still, doubt[asked])
+            if (still > 0.0).all():
+                break
+            asked = asked & (doubt > 0.0)
     return np.where(doubt <= NOTHING, slope, np.nan)
 
 

@@ -10,7 +10,7 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
-## [0.23] - 2026-12-30
+## [0.23] - 2026-12-31
 
 A fault in 0.22 to know of, and exact answers for more systems. **If you used
 0.22 for a standby pair whose spare runs, or ages, while it waits, ask for its
@@ -317,6 +317,15 @@ Both warned in 0.22, and raise a `ValueError` that says what to give:
   offset of 30 hours, and still by half ten hours past it. The chance of having
   failed by then, itself next to nothing, was too high for the first half hour
   too. The reliability was right.
+- **How fast a unit's availability changes, in its first instants.** Of a unit
+  that may be dead on arrival, `availability_rate()` could be 0.2% off in the
+  first billionth of an hour or so, on processors without AVX-512: which of its
+  tables are fine enough to be blurred by rounding was told from how even their
+  first steps are, and rounding may come out even.
+- **Slopes long before the last time asked for.** `parameter_sensitivity()` at
+  several times gave the slope of a chance a billionth of the largest asked for
+  with it or less the rounding of that one: 0.02% of the slope, in the case
+  found. Such times are now worked out by themselves.
 - **Failures still to come from an age of a life that may never end.** Of a
   life with a share of units that never fail (`lfp_p` below 1), at an age that
   all but few of the others have failed by, the chance of failing soon after
