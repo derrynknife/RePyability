@@ -10,7 +10,7 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
-## [0.23] - 2026-12-30
+## [0.23] - 2026-12-31
 
 A fault in 0.22 to know of, and exact answers for more systems. **If you used
 0.22 for a standby pair whose spare runs, or ages, while it waits, ask for its

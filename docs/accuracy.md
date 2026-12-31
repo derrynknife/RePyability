@@ -314,7 +314,7 @@ RePyability 0.23 against version 2 of the standard: 90,813 results of 716 proble
 | `FaultTree.ff` | 228 |  |  | 0.0001% |
 | `FaultTree.ff` (simulated) | 20 |  |  | 3.7 standard errors |
 | `FaultTree.fussell_vesely` | 80 |  |  | none |
-| `FaultTree.gate_probabilities` | 222 |  |  | 0.0001% |
+| `FaultTree.gate_probabilities` | 222 |  |  | 0.0002% |
 | `FaultTree.gate_probabilities` (simulated) | 80 |  |  | 3.6 standard errors |
 | `FaultTree.hf` | 102 |  |  | none |
 | `FaultTree.importances` | 6 |  |  | none |
@@ -349,12 +349,12 @@ RePyability 0.23 against version 2 of the standard: 90,813 results of 716 proble
 | `FaultTree.tornado` | 40 |  |  | none |
 | `FaultTree.vesely_rate` | 282 |  |  | 0.000009% |
 | `FaultTree.with_levers` | 40 |  |  | none |
-| `JointNode.Hf` | 21 |  |  | 0.000004% |
+| `JointNode.Hf` | 21 |  |  | 0.000001% |
 | `JointNode.df` | 21 |  |  | 0.000008% |
-| `JointNode.ff` | 21 |  |  | 0.000004% |
+| `JointNode.ff` | 21 |  |  | 0.000001% |
 | `JointNode.hf` | 21 |  |  | 0.000006% |
 | `JointNode.mean` | 7 |  |  | 0.0000001% |
-| `JointNode.qf` | 20 |  |  | 0.000004% |
+| `JointNode.qf` | 20 |  |  | 0.000003% |
 | `JointNode.random` (simulated) | 20 |  |  | 1.6 standard errors |
 | `JointNode.sf` | 21 |  |  | 0.000001% |
 | `LoadSharingModel.cs` | 61 |  |  | 0.007% |
@@ -470,14 +470,14 @@ RePyability 0.23 against version 2 of the standard: 90,813 results of 716 proble
 | `NonRepairable.age_replacement_value` | 165 |  |  | none |
 | `NonRepairable.avg_replacement_time` | 120 |  |  | none |
 | `NonRepairable.compare_replacement_options` | 107 |  |  | 0.0001% |
-| `NonRepairable.cost_by_window` | 465 |  |  | 0.002% |
+| `NonRepairable.cost_by_window` | 465 |  |  | 0.003% |
 | `NonRepairable.cost_by_window` (simulated) | 40 |  |  | 1.3 standard errors |
-| `NonRepairable.cost_distribution` | 156 |  |  | 0.006% |
+| `NonRepairable.cost_distribution` | 156 |  |  | 0.005% |
 | `NonRepairable.cost_distribution` (simulated) | 20 |  |  | 2.4 standard errors |
 | `NonRepairable.cost_of_missed_visit` | 140 |  |  | none |
 | `NonRepairable.cost_of_waiting_for_visit` | 200 |  |  | none |
 | `NonRepairable.cost_rate` | 121 |  |  | none |
-| `NonRepairable.counts_by_window` | 361 |  |  | 0.004% |
+| `NonRepairable.counts_by_window` | 361 |  |  | 0.005% |
 | `NonRepairable.delay_effect` | 160 |  |  | none |
 | `NonRepairable.failure_frequency` | 20 |  |  | none |
 | `NonRepairable.failures` | 140 |  |  | 0.002% |
@@ -544,7 +544,7 @@ RePyability 0.23 against version 2 of the standard: 90,813 results of 716 proble
 | `NonRepairableRBD.random_block` (simulated) | 13 |  |  | 1.9 standard errors |
 | `NonRepairableRBD.redundancy_front` | 80 |  |  | none |
 | `NonRepairableRBD.reliability` | 20 |  |  | 0.00004% |
-| `NonRepairableRBD.reliability_rate` | 60 |  |  | 0.000003% |
+| `NonRepairableRBD.reliability_rate` | 60 |  |  | 0.000004% |
 | `NonRepairableRBD.remaining_life` | 39 |  | 1 | 0.0008% |
 | `NonRepairableRBD.risk_achievement_worth` | 114 |  |  | none |
 | `NonRepairableRBD.risk_reduction_worth` | 80 |  |  | none |
@@ -584,7 +584,7 @@ RePyability 0.23 against version 2 of the standard: 90,813 results of 716 proble
 | `PhasedMission.fussell_vesely` | 116 |  |  | none |
 | `PhasedMission.importances` | 14 |  |  | 0.00001% |
 | `PhasedMission.improvement_potential` | 98 |  |  | 0.003% |
-| `PhasedMission.joint_importance` | 39 |  |  | 0.001% |
+| `PhasedMission.joint_importance` | 39 |  |  | 0.003% |
 | `PhasedMission.mean_time_to_failure` | 90 |  |  | none |
 | `PhasedMission.mean_time_to_failure_uncertainty` | 21 |  |  | 0.004% |
 | `PhasedMission.minimal_cut_sets` | 20 |  |  | none |
@@ -616,7 +616,7 @@ RePyability 0.23 against version 2 of the standard: 90,813 results of 716 proble
 | `PosteriorPredictive.ff` | 41 |  |  | 0.00003% |
 | `PosteriorPredictive.hf` | 41 |  |  | 0.0002% |
 | `PosteriorPredictive.mean` | 41 |  |  | none |
-| `PosteriorPredictive.qf` | 47 |  |  | 0.00002% |
+| `PosteriorPredictive.qf` | 47 |  |  | 0.00004% |
 | `PosteriorPredictive.random` (simulated) | 41 |  |  | 3.2 standard errors |
 | `PosteriorPredictive.sf` | 41 |  |  | 0.00002% |
 | `Recurrence.after` | 500 |  |  | none |
@@ -673,7 +673,7 @@ RePyability 0.23 against version 2 of the standard: 90,813 results of 716 proble
 | `RepairableRBD.expected_cost_rate` | 163 |  |  | 0.04% |
 | `RepairableRBD.expected_cost_rate_uncertainty` | 35 |  |  | 0.05% |
 | `RepairableRBD.expected_cost_rate_uncertainty` (simulated) | 19 |  |  | 1.9 standard errors |
-| `RepairableRBD.expected_events` | 13,766 | 481 | 9 | 0.09% |
+| `RepairableRBD.expected_events` | 13,766 | 481 | 9 | 0.05% |
 | `RepairableRBD.expected_events` (simulated) | 220 | 60 | 2 | 2.8 standard errors |
 | `RepairableRBD.expected_events_by_window` | 193 |  |  | 0.00003% |
 | `RepairableRBD.expected_failures` | 122 |  |  | 0.00002% |
@@ -730,11 +730,11 @@ RePyability 0.23 against version 2 of the standard: 90,813 results of 716 proble
 | `RepairableRBD.replacement_cycle` | 20 |  |  | 0.000002% |
 | `RepairableRBD.risk_achievement_worth` | 79 |  |  | 0.0000004% |
 | `RepairableRBD.risk_reduction_worth` | 83 |  |  | 0.0000002% |
-| `RepairableRBD.simple_allocation` | 60 |  |  | 0.000001% |
+| `RepairableRBD.simple_allocation` | 60 |  |  | 0.000002% |
 | `RepairableRBD.simulate_timelines` (simulated) | 40 |  |  | 2.0 standard errors |
 | `RepairableRBD.simulation_samples` (simulated) | 8 |  |  | 2.5 standard errors |
 | `RepairableRBD.spares_allocation` | 534 |  |  | 0.09% |
-| `RepairableRBD.spares_demand` | 588 |  | 2 | 0.008% |
+| `RepairableRBD.spares_demand` | 588 |  | 2 | 0.01% |
 | `RepairableRBD.spares_front` | 675 |  |  | 0.07% |
 | `RepairableRBD.spares_stock` | 468 |  | 32 | 0.02% |
 | `RepairableRBD.structural_importance` | 40 |  |  | none |
@@ -766,7 +766,7 @@ RePyability 0.23 against version 2 of the standard: 90,813 results of 716 proble
 | `SafetyFunction.spurious_trip_rate` | 100 |  |  | none |
 | `Shocks.causes` | 20 |  |  | none |
 | `StandbyModel.cs` | 114 |  |  | 0.005% |
-| `StandbyModel.df` | 195 |  |  | 0.005% |
+| `StandbyModel.df` | 195 |  |  | 0.006% |
 | `StandbyModel.ff` | 386 |  |  | 0.004% |
 | `StandbyModel.mean` | 208 |  |  | 0.001% |
 | `StandbyModel.random` (simulated) | 137 |  |  | 3.0 standard errors |
