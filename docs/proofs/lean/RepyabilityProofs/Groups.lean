@@ -1,4 +1,4 @@
-import RepyabilityProofs.Total
+import RepyabilityProofs.Law
 
 /-!
 # Groups of parts and their formulas
@@ -182,53 +182,65 @@ theorem howMany_dependsOn (ts : List (Term P)) (E : ℕ → Prop) :
       exact ⟨_, ⟨t, ht, rfl⟩, hi⟩))
   simp only [this]
 
+theorem partsOf_cons (t : Term P) (ts : List (Term P)) :
+    partsOf (t :: ts) = t.parts.toFinset ∪ partsOf ts := by
+  simp [partsOf]
+
 /-- One member more of a group, independent of those before: the chance that a number of them work
 is that of so many without it, or of one fewer with it. -/
-theorem total_howMany_append (hpq : ∀ i ∈ U, p i + q i = 1) {ts : List (Term P)} {t : Term P}
+theorem Law.howMany_append (L : Law P K) {ts : List (Term P)} {t : Term P}
+    (hts : L.whole (partsOf ts)) (ht : L.whole t.parts.toFinset)
     (h : Disjoint (partsOf ts) t.parts.toFinset) (E : ℕ → Prop) :
-    total U p q (fun works => E (howMany ((ts ++ [t]).map (Term.Works works)))) =
-      total U p q (fun works => E (howMany (ts.map (Term.Works works)))) *
-          total U p q (fun works => ¬ t.Works works) +
-        total U p q (fun works => E (howMany (ts.map (Term.Works works)) + 1)) *
-          total U p q t.Works := by
-  rw [← total_and hpq (howMany_dependsOn ts E) t.dependsOn.not h,
-    ← total_and hpq (howMany_dependsOn ts fun n => E (n + 1)) t.dependsOn h, ← total_or]
-  · refine total_congr fun works => ?_
-    rw [List.map_append, howMany_append]
+    L.chance (fun works => E (howMany ((ts ++ [t]).map (Term.Works works)))) =
+      L.chance (fun works => E (howMany (ts.map (Term.Works works)))) *
+          L.chance (fun works => ¬ t.Works works) +
+        L.chance (fun works => E (howMany (ts.map (Term.Works works)) + 1)) *
+          L.chance t.Works := by
+  rw [← L.and hts ht (howMany_dependsOn ts E) t.dependsOn.not h,
+    ← L.and hts ht (howMany_dependsOn ts fun n => E (n + 1)) t.dependsOn h, ← L.or]
+  · refine L.congr fun works => ?_
+    rw [List.map_append, Repyability.howMany_append]
     by_cases ht : t.Works works <;> simp [howMany_cons, ht]
   · tauto
 
-theorem total_compl (hpq : ∀ i ∈ U, p i + q i = 1) (E : (P → Prop) → Prop) :
-    total U p q (fun works => ¬ E works) + total U p q E = 1 := by
-  rw [← total_or (fun _ h h' => h h'), ← total_true hpq]
-  exact total_congr fun works => by simp [em']
-
-/-- What `values_eq` says of a list of independent members. -/
-structure Independent (U : Finset P) (p q : P → K) (ts : List (Term P)) : Prop where
+/-- The members of a group share no part, nothing shared straddles one of them, and `v` gives each
+one's chances of working and of failing. -/
+structure Independent (L : Law P K) (v : Term P → K × K) (ts : List (Term P)) : Prop where
   once : (ts.map Term.parts).flatten.Nodup
-  works : ∀ t ∈ ts, (t.values p q).1 = total U p q t.Works
-  fails : ∀ t ∈ ts, (t.values p q).2 = total U p q fun works => ¬ t.Works works
+  whole : ∀ t ∈ ts, L.whole t.parts.toFinset
+  works : ∀ t ∈ ts, (v t).1 = L.chance t.Works
+  fails : ∀ t ∈ ts, (v t).2 = L.chance fun works => ¬ t.Works works
 
-theorem Independent.init {ts : List (Term P)} {t : Term P}
-    (h : Independent U p q (ts ++ [t])) :
-    Independent U p q ts ∧ Disjoint (partsOf ts) t.parts.toFinset := by
+variable {L : Law P K} {v : Term P → K × K}
+
+theorem Independent.partsOf {ts : List (Term P)} (h : ∀ t ∈ ts, L.whole t.parts.toFinset) :
+    L.whole (partsOf ts) := by
+  induction ts with
+  | nil => simpa [Repyability.partsOf] using L.whole_empty
+  | cons t ts ih =>
+    rw [partsOf_cons]
+    exact L.whole_union (h t (by simp)) (ih fun t' ht => h t' (by simp [ht]))
+
+theorem Independent.init {ts : List (Term P)} {t : Term P} (h : Independent L v (ts ++ [t])) :
+    Independent L v ts ∧ L.whole (Repyability.partsOf ts) ∧ L.whole t.parts.toFinset ∧
+      Disjoint (Repyability.partsOf ts) t.parts.toFinset := by
   have := h.once
   rw [List.map_append, List.flatten_append, List.nodup_append] at this
-  refine ⟨⟨this.1, fun t' ht => h.works t' (by simp [ht]), fun t' ht => h.fails t' (by simp [ht])⟩,
-    ?_⟩
+  have hw : ∀ t' ∈ ts, L.whole t'.parts.toFinset := fun t' ht => h.whole t' (by simp [ht])
+  refine ⟨⟨this.1, hw, fun t' ht => h.works t' (by simp [ht]),
+    fun t' ht => h.fails t' (by simp [ht])⟩, Independent.partsOf hw, h.whole t (by simp), ?_⟩
   rw [Finset.disjoint_left]
   intro i hi hi'
-  exact this.2.2 i (by simpa [partsOf] using hi) i (by simpa using hi') rfl
+  exact this.2.2 i (by simpa [Repyability.partsOf] using hi) i (by simpa using hi') rfl
 
-theorem series_values (hpq : ∀ i ∈ U, p i + q i = 1) {ts : List (Term P)}
-    (h : Independent U p q ts) :
-    Kind.values .series (ts.map (Term.values p q)) =
-      (total U p q fun works => ∀ t ∈ ts, t.Works works,
-       total U p q fun works => ¬ ∀ t ∈ ts, t.Works works) := by
+theorem series_values {ts : List (Term P)} (h : Independent L v ts) :
+    Kind.values .series (ts.map v) =
+      (L.chance fun works => ∀ t ∈ ts, t.Works works,
+       L.chance fun works => ¬ ∀ t ∈ ts, t.Works works) := by
   induction ts using List.reverseRecOn with
-  | nil => simp [Kind.values, total_true hpq, total_false]
+  | nil => simp [Kind.values, L.true, L.false]
   | append_singleton ts t ih =>
-    obtain ⟨h', hd⟩ := h.init
+    obtain ⟨h', hw, hw', hd⟩ := h.init
     have ht1 := h.works t (by simp)
     have ht2 := h.fails t (by simp)
     cases ts with
@@ -243,24 +255,23 @@ theorem series_values (hpq : ∀ i ∈ U, p i + q i = 1) {ts : List (Term P)}
       simp only [length_le_howMany] at dep
       refine Prod.ext ?_ ?_
       · dsimp only
-        rw [← total_and hpq dep t.dependsOn hd]
-        exact total_congr fun works => by simp only [List.forall_mem_append, List.forall_mem_singleton]
+        rw [← L.and hw hw' dep t.dependsOn hd]
+        exact L.congr fun works => by simp only [List.forall_mem_append, List.forall_mem_singleton]
       · dsimp only
-        rw [← total_and hpq dep t.dependsOn.not hd, ← total_or]
-        · refine total_congr fun works => ?_
+        rw [← L.and hw hw' dep t.dependsOn.not hd, ← L.or]
+        · refine L.congr fun works => ?_
           simp only [List.forall_mem_append, List.forall_mem_singleton]
           tauto
         · tauto
 
-theorem parallel_values (hpq : ∀ i ∈ U, p i + q i = 1) {ts : List (Term P)}
-    (h : Independent U p q ts) :
-    Kind.values .parallel (ts.map (Term.values p q)) =
-      (total U p q fun works => ∃ t ∈ ts, t.Works works,
-       total U p q fun works => ¬ ∃ t ∈ ts, t.Works works) := by
+theorem parallel_values {ts : List (Term P)} (h : Independent L v ts) :
+    Kind.values .parallel (ts.map v) =
+      (L.chance fun works => ∃ t ∈ ts, t.Works works,
+       L.chance fun works => ¬ ∃ t ∈ ts, t.Works works) := by
   induction ts using List.reverseRecOn with
-  | nil => simp [Kind.values, total_true hpq, total_false]
+  | nil => simp [Kind.values, L.true, L.false]
   | append_singleton ts t ih =>
-    obtain ⟨h', hd⟩ := h.init
+    obtain ⟨h', hw, hw', hd⟩ := h.init
     have ht1 := h.works t (by simp)
     have ht2 := h.fails t (by simp)
     cases ts with
@@ -279,72 +290,81 @@ theorem parallel_values (hpq : ∀ i ∈ U, p i + q i = 1) {ts : List (Term P)}
         simp only [List.mem_append, List.mem_singleton, or_and_right, exists_or, exists_eq_left]
       refine Prod.ext ?_ ?_
       · dsimp only
-        rw [← total_and hpq dep.not t.dependsOn hd, ← total_or]
-        · refine total_congr fun works => ?_
+        rw [← L.and hw hw' dep.not t.dependsOn hd, ← L.or]
+        · refine L.congr fun works => ?_
           rw [e]
           generalize (∃ t' ∈ a :: ts, t'.Works works) = A
           generalize t.Works works = B
           tauto
         · exact fun works h1 h2 => h2.1 h1
       · dsimp only
-        rw [← total_and hpq dep.not t.dependsOn.not hd]
-        refine total_congr fun works => ?_
+        rw [← L.and hw hw' dep.not t.dependsOn.not hd]
+        refine L.congr fun works => ?_
         rw [e]
         generalize (∃ t' ∈ a :: ts, t'.Works works) = A
         generalize t.Works works = B
         tauto
 
-theorem koon_values (hpq : ∀ i ∈ U, p i + q i = 1) {ts : List (Term P)}
-    (h : Independent U p q ts) {k : ℕ} (hk : 1 ≤ k) :
-    Kind.values (.koon k) (ts.map (Term.values p q)) =
-      (total U p q fun works => k ≤ howMany (ts.map (Term.Works works)),
-       total U p q fun works => ¬ k ≤ howMany (ts.map (Term.Works works))) := by
-  have key : (ts.map (Term.values p q)).foldl (oneMore k)
-        (fun j => if j = 0 then 1 else 0, 0) =
-      (fun j => total U p q fun works => howMany (ts.map (Term.Works works)) = j,
-       total U p q fun works => k ≤ howMany (ts.map (Term.Works works))) := by
+theorem koon_values {ts : List (Term P)} (h : Independent L v ts) {k : ℕ} (hk : 1 ≤ k) :
+    Kind.values (.koon k) (ts.map v) =
+      (L.chance fun works => k ≤ howMany (ts.map (Term.Works works)),
+       L.chance fun works => ¬ k ≤ howMany (ts.map (Term.Works works))) := by
+  have key : (ts.map v).foldl (oneMore k) (fun j => if j = 0 then 1 else 0, 0) =
+      (fun j => L.chance fun works => howMany (ts.map (Term.Works works)) = j,
+       L.chance fun works => k ≤ howMany (ts.map (Term.Works works))) := by
     induction ts using List.reverseRecOn with
     | nil =>
       have hk' : ¬ k ≤ 0 := by omega
-      simp only [List.map_nil, List.foldl_nil, howMany_nil, hk', total_false]
+      simp only [List.map_nil, List.foldl_nil, howMany_nil, hk', L.false]
       refine Prod.ext (funext fun j => ?_) rfl
       by_cases hj : j = 0
-      · simp [hj, total_true hpq]
-      · simp [hj, Ne.symm hj, total_false]
+      · simp [hj, L.true]
+      · simp [hj, Ne.symm hj, L.false]
     | append_singleton ts t ih =>
-      obtain ⟨h', hd⟩ := h.init
+      obtain ⟨h', hw, hw', hd⟩ := h.init
       have ht1 := h.works t (by simp)
       have ht2 := h.fails t (by simp)
       rw [List.map_append, List.foldl_append, ih h', List.map_singleton, List.foldl_cons,
         List.foldl_nil, oneMore, ht1, ht2]
       refine Prod.ext (funext fun j => ?_) ?_
       · dsimp only
-        rw [total_howMany_append hpq hd fun n => n = j]
+        rw [L.howMany_append hw hw' hd fun n => n = j]
         rcases j with _ | j
-        · simp [total_false]
+        · simp [L.false]
         · simp
       · dsimp only
-        rw [total_howMany_append hpq hd fun n => k ≤ n]
-        have e : (total U p q fun works => k ≤ howMany (ts.map (Term.Works works)) + 1) =
-            (total U p q fun works => k ≤ howMany (ts.map (Term.Works works))) +
-              total U p q fun works => howMany (ts.map (Term.Works works)) = k - 1 := by
-          rw [← total_or fun works h1 h2 => by omega]
-          exact total_congr fun works => by omega
-        rw [e, add_mul, ← add_assoc, ← mul_add, total_compl hpq, mul_one]
+        rw [L.howMany_append hw hw' hd fun n => k ≤ n]
+        have e : (L.chance fun works => k ≤ howMany (ts.map (Term.Works works)) + 1) =
+            (L.chance fun works => k ≤ howMany (ts.map (Term.Works works))) +
+              L.chance fun works => howMany (ts.map (Term.Works works)) = k - 1 := by
+          rw [← L.or fun works h1 h2 => by omega]
+          exact L.congr fun works => by omega
+        rw [e, add_mul, ← add_assoc, ← mul_add, L.compl, mul_one]
   rw [Kind.values, key]
   refine Prod.ext rfl ?_
   dsimp only
   clear key
   have : ∀ m, ∑ j ∈ Finset.range m,
-      (total U p q fun works => howMany (ts.map (Term.Works works)) = j) =
-        total U p q fun works => ¬ m ≤ howMany (ts.map (Term.Works works)) := by
+      (L.chance fun works => howMany (ts.map (Term.Works works)) = j) =
+        L.chance fun works => ¬ m ≤ howMany (ts.map (Term.Works works)) := by
     intro m
     induction m with
-    | zero => simp [total_false]
+    | zero => simp [L.false]
     | succ m ih =>
-      rw [Finset.sum_range_succ, ih, ← total_or fun works h1 h2 => by omega]
-      exact total_congr fun works => by omega
+      rw [Finset.sum_range_succ, ih, ← L.or fun works h1 h2 => by omega]
+      exact L.congr fun works => by omega
   exact this k
+
+/-- **A group's formulas are right** wherever its members are independent. -/
+theorem Kind.values_eq {kind : Kind} {members : List (Term P)} (h : Independent L v members)
+    (hk : ∀ k, kind = .koon k → 1 ≤ k) :
+    kind.values (members.map v) = (L.chance (Term.group kind members).Works,
+      L.chance fun works => ¬ (Term.group kind members).Works works) := by
+  simp only [Term.works_group]
+  rcases kind with _ | _ | k
+  · simp only [Kind.need, length_le_howMany, series_values h]
+  · simp only [Kind.need, one_le_howMany, parallel_values h]
+  · simp only [Kind.need, koon_values h (hk k rfl)]
 
 end Formulas
 
@@ -361,17 +381,14 @@ theorem Term.values_eq {P K : Type*} [CommSemiring K] [DecidableEq P] {U : Finse
   | group kind members ih =>
     rw [Term.sound_group] at ht
     rw [Term.parts] at once
-    have ind : Independent U p q members := by
+    have ind : Independent (Law.ofParts U p q hpq) (Term.values p q) members := by
       have : ∀ t ∈ members, t.values p q =
           (total U p q t.Works, total U p q fun works => ¬ t.Works works) := fun t h =>
         ih t h (ht.2 t h) ((List.nodup_flatten.1 once).1 _ (List.mem_map_of_mem h))
           fun i hi => hU i (Term.mem_parts_group.2 ⟨t, h, hi⟩)
-      exact ⟨once, fun t h => by rw [this t h], fun t h => by rw [this t h]⟩
+      exact ⟨once, fun _ _ => trivial, fun t h => by rw [this t h]; rfl,
+        fun t h => by rw [this t h]; rfl⟩
     rw [Term.values]
-    simp only [Term.works_group]
-    rcases kind with _ | _ | k
-    · simp only [Kind.need, length_le_howMany, series_values hpq ind]
-    · simp only [Kind.need, one_le_howMany, parallel_values hpq ind]
-    · simp only [Kind.need, koon_values hpq ind (ht.1.2 k rfl).1]
+    exact Kind.values_eq ind fun k e => (ht.1.2 k e).1
 
 end Repyability

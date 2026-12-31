@@ -47,10 +47,13 @@ inductive OnceOnly {P : Type*} [DecidableEq P] (steps : List (Term P × ℕ × �
 
 variable {P K : Type*} [DecidableEq P] [CommSemiring K]
 
+/-- The two replays of a plan, from its terms' chances of working and of failing: the system's. -/
+def Plan.valuesBy {X : Type*} (v : X → K × K) (plan : Plan X) : K × K :=
+  (plan.replay (fun t => (v t).1) (fun t => (v t).2) 0 1,
+   plan.replay (fun t => (v t).1) (fun t => (v t).2) 1 0)
+
 /-- The two replays of a plan over terms: the chances of working and of failing. -/
-def Plan.values (p q : P → K) (plan : Plan (Term P)) : K × K :=
-  (plan.replay (fun t => (t.values p q).1) (fun t => (t.values p q).2) 0 1,
-   plan.replay (fun t => (t.values p q).1) (fun t => (t.values p q).2) 1 0)
+def Plan.values (p q : P → K) (plan : Plan (Term P)) : K × K := plan.valuesBy (Term.values p q)
 
 /-! ### The value of a slot -/
 
@@ -159,35 +162,41 @@ theorem OnceOnly.dependsOn {steps : List (Term P × ℕ × ℕ)} {slot : ℕ} {u
     simp only at h1 h2
     rw [ht, h1, h2]
 
-/-- **The decision diagram is right.** If no route through the steps meets a part twice, the replay
-is the sum over the combinations in which what the steps decide works, and the swapped replay the
-sum over those in which it fails. -/
-theorem Plan.values_eq {U : Finset P} {p q : P → K} (hpq : ∀ i ∈ U, p i + q i = 1)
-    {plan : Plan (Term P)} {used : Finset P} (once : OnceOnly plan.steps plan.root used)
-    (hU : used ⊆ U) :
-    plan.values p q =
-      (total U p q fun works => plan.Decides fun t => t.Works works,
-       total U p q fun works => ¬ plan.Decides fun t => t.Works works) := by
-  obtain ⟨steps, root⟩ := plan
-  dsimp only at once
+/-- **The decision diagram is right** wherever its terms' chances are, and nothing shared straddles
+one of them: if no route through the steps meets a part twice, the replay is the chance that what
+the steps decide works, and the swapped replay the chance that it fails. -/
+theorem Plan.valuesBy_eq (L : Law P K) {v : Term P → K × K} {steps : List (Term P × ℕ × ℕ)}
+    {root : ℕ} {used : Finset P} (once : OnceOnly steps root used)
+    (hv : ∀ step ∈ steps, step.1.Sound → step.1.parts.Nodup → step.1.parts.toFinset ⊆ used →
+      L.whole step.1.parts.toFinset ∧
+        v step.1 = (L.chance step.1.Works, L.chance fun works => ¬ step.1.Works works)) :
+    L.whole used ∧ (Plan.mk steps root).valuesBy v =
+      (L.chance fun works => (Plan.mk steps root).Decides fun t => t.Works works,
+       L.chance fun works => ¬ (Plan.mk steps root).Decides fun t => t.Works works) := by
   induction once with
   | fail =>
     have h3 : ∀ works : P → Prop, ¬ (Plan.mk steps 0).Decides fun t => t.Works works :=
       fun _ => decidesAt_zero _ _
-    simp only [h3, not_false_eq_true, total_true hpq, total_false]
-    simp only [Plan.values, Plan.replay, slots_zero]
+    refine ⟨L.whole_empty, ?_⟩
+    simp only [h3, not_false_eq_true, L.true, L.false]
+    simp only [Plan.valuesBy, Plan.replay, slots_zero]
   | work =>
     have h3 : ∀ works : P → Prop, (Plan.mk steps 1).Decides fun t => t.Works works :=
       fun _ => decidesAt_one _ _
-    simp only [h3, not_true_eq_false, total_true hpq, total_false]
-    simp only [Plan.values, Plan.replay, slots_one]
+    refine ⟨L.whole_empty, ?_⟩
+    simp only [h3, not_true_eq_false, L.true, L.false]
+    simp only [Plan.valuesBy, Plan.replay, slots_one]
   | step i t a b used used' h ha hb hA hB sound once apart iha ihb =>
-    have ht : t.parts.toFinset ⊆ U := Finset.union_subset_left hU
-    have hU' := Finset.union_subset_right hU
-    have iha := Prod.ext_iff.1 (iha (Finset.union_subset_left hU'))
-    have ihb := Prod.ext_iff.1 (ihb (Finset.union_subset_right hU'))
-    have hv := Prod.ext_iff.1 (Term.values_eq hpq sound once fun j hj => ht (by simpa using hj))
-    simp only [Plan.values, Plan.replay] at iha ihb hv ⊢
+    obtain ⟨ht, hv'⟩ := hv _ (List.mem_of_getElem? h) sound once Finset.subset_union_left
+    obtain ⟨wa, iha⟩ := iha fun s hs h1 h2 h3 => hv s hs h1 h2
+      (h3.trans (Finset.subset_union_left.trans Finset.subset_union_right))
+    obtain ⟨wb, ihb⟩ := ihb fun s hs h1 h2 h3 => hv s hs h1 h2
+      (h3.trans (Finset.subset_union_right.trans Finset.subset_union_right))
+    have hv := Prod.ext_iff.1 hv'
+    refine ⟨L.whole_union ht (L.whole_union wa wb), ?_⟩
+    have iha := Prod.ext_iff.1 iha
+    have ihb := Prod.ext_iff.1 ihb
+    simp only [Plan.valuesBy, Plan.replay] at iha ihb hv ⊢
     rw [slots_step h ha hb, slots_step h ha hb, iha.1, iha.2, ihb.1, ihb.2, hv.1, hv.2]
     have dA := hA.dependsOn
     have dB := hB.dependsOn
@@ -200,14 +209,26 @@ theorem Plan.values_eq {U : Finset P} {p q : P → K} (hpq : ∀ i ∈ U, p i + 
       fun _ _ => rfl
     simp only [fold]
     refine Prod.ext ?_ ?_ <;> dsimp only
-    · rw [← total_and hpq t.dependsOn dA disA, ← total_and hpq t.dependsOn.not dB disB, ← total_or]
-      · exact total_congr fun works => (e works).symm
+    · rw [← L.and ht wa t.dependsOn dA disA, ← L.and ht wb t.dependsOn.not dB disB, ← L.or]
+      · exact L.congr fun works => (e works).symm
       · tauto
-    · rw [← total_and hpq t.dependsOn dA.not disA, ← total_and hpq t.dependsOn.not dB.not disB,
-        ← total_or]
-      · refine total_congr fun works => ?_
+    · rw [← L.and ht wa t.dependsOn dA.not disA, ← L.and ht wb t.dependsOn.not dB.not disB,
+        ← L.or]
+      · refine L.congr fun works => ?_
         rw [e works]
         by_cases h1 : t.Works works <;> simp [h1]
       · tauto
+
+/-- **The decision diagram is right.** If no route through the steps meets a part twice, the replay
+is the sum over the combinations in which what the steps decide works, and the swapped replay the
+sum over those in which it fails. -/
+theorem Plan.values_eq {U : Finset P} {p q : P → K} (hpq : ∀ i ∈ U, p i + q i = 1)
+    {plan : Plan (Term P)} {used : Finset P} (once : OnceOnly plan.steps plan.root used)
+    (hU : used ⊆ U) :
+    plan.values p q =
+      (total U p q fun works => plan.Decides fun t => t.Works works,
+       total U p q fun works => ¬ plan.Decides fun t => t.Works works) := by
+  exact (Plan.valuesBy_eq (Law.ofParts U p q hpq) once fun step _ sound once h =>
+    ⟨trivial, Term.values_eq hpq sound once fun i hi => hU (h (by simpa using hi))⟩).2
 
 end Repyability

@@ -1,6 +1,7 @@
 import RepyabilityProofs.Examples
 import RepyabilityProofs.LifeChance
 import RepyabilityProofs.CutSetsProof
+import RepyabilityProofs.WrittenProof
 import RepyabilityProofs.PartialMaintenance
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.RoundedEndsProof
@@ -283,3 +284,27 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.fold_count_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.fold_count_eq
+
+/-- info: 'Repyability.common_causes_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.common_causes_eq
+
+/-- info: 'Repyability.fold_common_causes_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.fold_common_causes_eq
+
+/-- info: 'Repyability.unions_mean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.unions_mean
+
+/-- info: 'Repyability.apiece_mean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.apiece_mean
+
+/-- info: 'Repyability.written_out_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.written_out_eq
+
+/-- info: 'Repyability.fold_written_out_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.fold_written_out_eq

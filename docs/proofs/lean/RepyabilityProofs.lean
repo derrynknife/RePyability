@@ -16,6 +16,11 @@ import RepyabilityProofs.Coherent
 import RepyabilityProofs.LifeOverTime
 import RepyabilityProofs.CutSets
 import RepyabilityProofs.CutSetsProof
+import RepyabilityProofs.Law
+import RepyabilityProofs.CommonCause
+import RepyabilityProofs.CommonCauseProof
+import RepyabilityProofs.UnionsProof
+import RepyabilityProofs.WrittenProof
 import RepyabilityProofs.WarmSpares
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.LifeChance
