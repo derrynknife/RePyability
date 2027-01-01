@@ -67,7 +67,7 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _compiled, bdd
+from repyability.rbd import _compiled, bdd, shannon
 from repyability.rbd._ordered_bdd import (
     FALSE,
     TRUE,
