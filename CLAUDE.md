@@ -1161,10 +1161,21 @@ and tested against).
 - **A non-repairable structure's common-cause groups are worked out
   module by module (#219, `repyability/rbd/_ccf_modules.py`)**: each group
   conditioned on within the smallest module holding its members, and where
-  a module's groups would multiply past `COMBINATIONS` outcomes, their
+  the groups of a module (two or more) would multiply past `COMBINATIONS`
+  outcomes, their
   causes written out as shock events (repeated nodes of the diagram,
   repeated events of the tree), exclusive causes through their independent
-  equivalent (`ccf._as_independent`) where it exists. Either way the values
+  equivalent (`ccf._as_independent`) where it exists. One group alone is
+  always conditioned on: its outcomes are only added up, where each of its
+  causes written out is an event more (502 for nine members). Sets of members
+  are rows of arrays there, a bit for each member (`ccf._rows`), or for each
+  that the same causes fail (`ccf._alike`). Three limits keep the time and the
+  memory bounded: `ccf.MAX_TOLD_APART` members of a group, checked when it is
+  given; `MOST_COMBINATIONS` of several groups' outcomes
+  (`Plan.require_few`, which `analysis_routes` asks by `_too_many_outcomes`);
+  and `shannon.STEP_LIMIT` for a core's path sets, past which
+  `modular.decompose` takes its decision diagram. `test_large_ccf_groups.py`
+  holds large groups to closed forms. Either way the values
   must be those of conditioning on every combination of every group's
   outcomes (`ccf.shock_outcomes`), which `test_ccf_modules.py` checks them
   against. A change to a model's outcomes (`_split`) goes into its causes

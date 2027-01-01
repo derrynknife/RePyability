@@ -2,7 +2,7 @@
 (#219).
 
 Each group is conditioned on within the smallest module holding its
-members, and where a module's groups would multiply their outcomes they
+members, and where several groups of one would multiply their outcomes they
 are written out as shock events instead: either way the values are those
 of conditioning on every combination of every group's outcomes (what
 ``ccf.shock_outcomes`` enumerates), which the tests take as the reference,

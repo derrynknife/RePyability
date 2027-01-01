@@ -16,8 +16,22 @@ from typing import Any, Dict, Iterable, Optional, Sequence, Union
 
 import numpy as np
 
+from repyability.rbd.bdd import TooLarge
+
 # Value slots 0 and 1 of a Shannon plan hold the constant 0 and 1 arrays.
 _ZERO, _ONE = 0, 1
+
+#: The most steps a plan from path sets may take, one for each element of the
+#: sets copied as a pivot is taken out of them: as many as a decision diagram
+#: may (``bdd.STEP_LIMIT``), which is about seven seconds and a gigabyte. Past
+#: it the sets are refused (``TooLarge``): ``modular.decompose`` then takes the
+#: core's decision diagram. That may give up where the path sets do not: eight
+#: units that shocks fail together, of which one is needed, take 18 million
+#: steps, and nine, 190 million and more memory than most machines have.
+STEP_LIMIT = 25_000_000
+#: The steps that a state of the plan counts for, over those of its elements:
+#: what its sets, its key and its place in the plan take.
+STATE_STEPS = 25
 
 
 def _shannon_plan(sets: Iterable[frozenset]) -> tuple[list, int]:
@@ -35,10 +49,16 @@ def _shannon_plan(sets: Iterable[frozenset]) -> tuple[list, int]:
     the inactive one, then the step itself), run on an explicit stack so
     that systems with a thousand or more components do not reach Python's
     recursion limit.
+
+    Raises
+    ------
+    TooLarge
+        If it takes more than ``STEP_LIMIT`` steps.
     """
     sets = [frozenset(s) for s in sets]
     slots: Dict[frozenset, int] = {}
     steps: list[tuple[Any, int, int]] = []
+    taken = 0
 
     def known(state: frozenset) -> Optional[int]:
         # state is a frozenset of frozensets: the sets still to be satisfied,
@@ -52,6 +72,14 @@ def _shannon_plan(sets: Iterable[frozenset]) -> tuple[list, int]:
         return slots.get(state)
 
     def split(state: frozenset) -> list:
+        nonlocal taken
+        taken += STATE_STEPS + sum(map(len, state))
+        if taken > STEP_LIMIT:
+            raise TooLarge(
+                "The diagram is too meshed to work out from its minimal "
+                f"path sets, which takes more than {STEP_LIMIT:,} steps "
+                "(repyability.rbd.shannon.STEP_LIMIT)."
+            )
         # Pivot on the element appearing in the most sets, which tends to
         # collapse the problem (and the memo table) fastest.
         counts: Dict[Any, int] = {}
@@ -61,8 +89,10 @@ def _shannon_plan(sets: Iterable[frozenset]) -> tuple[list, int]:
         pivot = max(counts, key=lambda e: counts[e])
 
         # Pivot active: it satisfies its requirement, so drop it from every
-        # set that contained it (other sets are unaffected).
-        state_active = frozenset(s - {pivot} for s in state)
+        # set that contained it (other sets are unaffected, and shared).
+        state_active = frozenset(
+            s - {pivot} if pivot in s else s for s in state
+        )
         # Pivot inactive: any set needing it can never be satisfied -> drop it.
         state_inactive = frozenset(s for s in state if pivot not in s)
         # [state, pivot, (branches still to solve), their solved slots]

@@ -418,9 +418,21 @@ def test_a_file_of_0_23_means_what_it_meant():
 @pytest.mark.parametrize("most", [64, 0], ids=["given", "written"])
 def test_exclusive_causes_that_add_up_to_more_than_1(monkeypatch, most):
     # Six pairs of four parts, each struck with a third of Q: at Q = 0.5
-    # just one pair always fails, and past it there are no such causes.
+    # just one pair always fails, and past it there are no such causes. Each
+    # is in line with one of four that never fail, a group of their own: the
+    # two groups' causes may be written out as events.
     monkeypatch.setattr(_ccf_modules, "COMBINATIONS", most)
     pairs = MGL(1.0, 0.0, 0.0, shocks="exclusive")
+
+    def alike(model, k, p):
+        kinds = [[f"{kind}{i}" for i in range(4)] for kind in "pv"]
+        return NonRepairableRBD(
+            [e for p, v in zip(*kinds) for e in (("s", p), (p, v), (v, "t"))],
+            {x: F(q) for names, q in zip(kinds, (p, 0.0)) for x in names},
+            k={"t": k},
+            ccf_groups=[CCFGroup(names, model) for names in kinds],
+        )
+
     for k, fails in ((2, 0.0), (3, 1.0)):
         rbd = alike(pairs, k, 0.5)
         assert rbd.ff() == pytest.approx(fails, abs=1e-15)

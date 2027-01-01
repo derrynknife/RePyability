@@ -24,7 +24,8 @@ them, from the path sets (``"paths"``); and, with numba installed, with the
 search and the replay compiled as well as in Python. Then once more with
 some of its parts always working and folded out (``modular.fold``, as a
 ``RepairableRBD`` does with its junctions). Common causes are conditioned on
-and written out as parts of their own, whichever RePyability would choose.
+and, where several groups share a part of the diagram, written out as parts of
+their own, whichever RePyability would choose.
 It also makes sure that no rule is left to use when the reduction stops. The
 proof takes that as given where one vertex is left; elsewhere a rule left
 over changes no answer, but leaves the core larger than it need be.
@@ -852,7 +853,8 @@ def compare_groups(d, groups, exact, whole, found):
     given = [CCFGroup(list(members), model) for members, model in groups]
 
     def work(way):
-        # As it chooses, all conditioned on, and all written out.
+        # As it chooses, all conditioned on, and all of a module that holds
+        # several written out (one alone is always conditioned on).
         for most in (_ccf_modules.COMBINATIONS, 10**9, 1):
             before, _ccf_modules.COMBINATIONS = _ccf_modules.COMBINATIONS, most
             try:

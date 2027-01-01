@@ -49,8 +49,32 @@ release between minors that only adds (0.19.1).
   refused** (`shocks="exclusive"`, members that fail often, and a large shared
   part). There is no such group, and its values could pass 1 or fall below 0.
   The error says to take independent causes, or to split the failure rate.
+- **A common-cause group of an `MGL` or `AlphaFactor` model takes up to 16
+  members**, the largest group that published estimates of their parameters
+  cover (INL/EXT-21-43723, for groups of 2 to 16), and a larger one is refused
+  when the diagram or tree is built. It has a cause for each set of its
+  members, which would fill the memory. A `BetaFactor`,
+  which has one shared cause, takes any number.
+- Several large common-cause groups in one part of a diagram or tree are
+  refused where their values would be sums over more than about a million
+  combinations of their outcomes (two groups of ten members, or three of six)
+  and the diagram is too meshed with their causes written out. The error names
+  the groups, and `analysis_routes()` says so beforehand.
 
 ### Fixed
+- **A `NonRepairableRBD` with a large common-cause group could run on and
+  fill the memory**: with the default model of nine members or more of
+  which up to about three are needed, as a 3-out-of-9 vote. Such a group is now
+  worked out from its outcomes directly, in some hundredths of a second for
+  ten members. Groups of ten or more in a `FaultTree`, and groups whose causes
+  exclude each other, are also many times faster. The values are the same.
+- A core given to its minimal path sets, as one with few of them is, could
+  likewise take all the memory where the sets are long, or fail with a
+  `RecursionError`. Past 25 million steps, about a gigabyte
+  (`repyability.rbd.shannon.STEP_LIMIT`), it is now worked out from its decision
+  diagram, or refused where that is too large as well: so nine units that one
+  `Shocks` process fails together, of which up to three are needed, are refused
+  after some seconds, where they took 5 GB or ran out of memory.
 - Common-cause groups of an `MGL` or `AlphaFactor` model whose causes exclude
   each other (`shocks="exclusive"`, the default until now) and that leaves
   out a shock (a `gamma` of 0, say), many of them across the same trains,

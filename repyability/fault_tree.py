@@ -1080,23 +1080,54 @@ class FaultTree:
             gate = self.top
         if structure is None:
             structure = self._structure(gate)
+        plan = self._ccf_plan(groups, structure, gate if expand else None)
+        return _ccf_modules.Evaluation(
+            plan, groups, p, q, size, self._ccf_check
+        )
+
+    def _ccf_plan(
+        self, groups: list, structure: Decomposition, gate: Optional[Hashable]
+    ):
+        """How ``groups`` are worked out (see ``_ccf_modules.Plan``) on
+        ``structure``, that of ``gate``, whose groups may be written out as
+        shock events (None: each is conditioned on): once for each structure
+        and the groups' members and causes."""
+        from repyability.rbd import _ccf_modules
+
         plans = self.__dict__.setdefault("_ccf_plans", {})
-        key = (expand, _ccf_modules.Plan.key(groups), id(structure))
+        key = (
+            gate is not None,
+            _ccf_modules.Plan.key(groups),
+            id(structure),
+        )
         if key not in plans:
             plans[key] = _ccf_modules.Plan(
                 structure,
                 groups,
                 (
-                    functools.partial(
+                    None
+                    if gate is None
+                    else functools.partial(
                         self._ccf_expanded, gate=gate, groups=groups
                     )
-                    if expand
-                    else None
                 ),
             )
-        return _ccf_modules.Evaluation(
-            plans[key], groups, p, q, size, self._ccf_check
-        )
+        return plans[key]
+
+    def _too_many_outcomes(self, conditioned: bool = False) -> Optional[str]:
+        """Why the tree cannot be worked out with its common-cause groups, if
+        their outcomes are too many (see ``NonRepairableRBD``'s); None if it
+        can."""
+        from repyability.rbd import _ccf_modules, routes
+
+        def check() -> None:
+            if not _ccf_modules.surely_few(self.ccf_groups):
+                plan = self._ccf_plan(
+                    self.ccf_groups, self._structure(self.top), self.top
+                )
+                plan.require_few(plan.base if conditioned else None)
+
+        return routes.refusal(check)
 
     def _ccf_expanded(
         self, chosen: dict, gate: Hashable, groups: list
@@ -5540,6 +5571,14 @@ class FaultTree:
                 "its low and at its high, the tree rebuilt: " + top.reason,
             )
         )
+        if self._repaired is None:  # whose groups' chains have their own
+            many = self._too_many_outcomes()
+            sets = self._too_many_outcomes(conditioned=True)
+            if many is not None:
+                draws = [name for name in out if name.endswith("uncertainty")]
+                r.refused_but(out, many, ("structural_importance",), draws)
+            elif sets is not None:
+                out["fussell_vesely"] = r.refused(sets)
         self._repaired_routes(out, built)
         out["compare"] = self._compare_route(out)
         return with_importances(out)

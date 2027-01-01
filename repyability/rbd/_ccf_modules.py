@@ -14,16 +14,20 @@ time per group.
 
 Groups owned by one module are conditioned on together, which multiplies
 their outcomes: redundant trains, with a group of each kind of component
-across them, would double the time per group again. Where a module's
-groups have more than ``COMBINATIONS`` outcomes between them, they are
-written out instead (see ``Plan``): each shared cause is an event of its
-own, a ``Shock``, which every member it strikes needs not to have fired,
+across them, would double the time per group again. Where the groups of one
+module (two or more) have more than ``COMBINATIONS`` outcomes between them,
+they are written out instead (see ``Plan``): each shared cause is an event of
+its own, a ``Shock``, which every member it strikes needs not to have fired,
 and the structure is worked out again with the shocks as repeated nodes,
 which its decision diagram takes in its stride. Causes that exclude each
-other (the multiple Greek letter model's by default) are taken as
-independent ones that fail the same sets of members as often, where
-there are such (see ``ccf._as_independent``); where there are not, at
-the probabilities evaluated, the groups are conditioned on instead.
+other (``shocks="exclusive"``) are taken as independent ones that fail the
+same sets of members as often, where there are such (see
+``ccf._as_independent``); where there are not, at the probabilities
+evaluated, the groups are conditioned on instead, as they are where the
+structure with the causes written out is too meshed to work out. That is
+refused past ``MOST_COMBINATIONS`` (``Plan.require_few``). A group alone in
+its module is always conditioned on: its outcomes are only added up, however
+many, while each of its causes written out is one more event.
 
 ``Evaluation`` works out, for given node probabilities, every term's
 probabilities once (each owner's summed over its groups' outcomes), and
@@ -41,6 +45,7 @@ cut set containing it, the numerator of its Fussell-Vesely importance
 small probability keeps its precision.
 """
 
+import functools
 import math
 from dataclasses import dataclass
 from itertools import compress, product
@@ -49,7 +54,6 @@ from typing import (
     Callable,
     Dict,
     Hashable,
-    Iterator,
     List,
     NamedTuple,
     Optional,
@@ -60,6 +64,7 @@ from typing import (
 import numpy as np
 
 from repyability.rbd._measures import gained
+from repyability.rbd.ccf import _alike, _reached, _rows
 from repyability.rbd.modular import (
     KOON,
     NODE,
@@ -73,10 +78,25 @@ from repyability.rbd.modular import (
 #: The owner of a group whose members only the core joins: the system.
 SYSTEM = -1
 
-#: The most combinations of their outcomes the groups one module holds may
-#: have before those whose causes are independent are written out as shock
+#: The most combinations of their outcomes that several groups of one module
+#: may have before those whose causes are independent are written out as shock
 #: events (see ``Plan``).
 COMBINATIONS = 64
+
+#: The most combinations of groups' outcomes that a value is summed over: past
+#: it, groups that cannot be written out as shock events either are refused.
+#: A million take about a second at each time, so that a curve of some
+#: hundreds of times takes minutes: two groups of ten members, or three of
+#: six, each member of every group told apart.
+MOST_COMBINATIONS = 1 << 20
+
+#: The most points (each a base point and a combination of the states of
+#: the groups conditioned on together there) a ``Tabled`` evaluation works
+#: out in one pass of an owner (#218): past it, it refuses.
+POINTS = 1 << 25
+
+#: How many such points are worked out at once.
+CHUNK = 1 << 17
 
 
 class Outcome(NamedTuple):
@@ -129,26 +149,22 @@ def _outcomes_of(group, Q, R) -> List[Outcome]:
     q_independent, r_independent, shocks = group.model._split(
         group.members, Q, R
     )
-    outcomes: List[Outcome] = []
-    for subset, prob in shocks:
-        outcomes.append(
-            Outcome(
-                prob,
-                {
-                    member: (
-                        np.zeros_like(Q) if member in subset else r_independent
-                    )
-                    for member in group.members
-                },
-                {
-                    member: (
-                        np.ones_like(Q) if member in subset else q_independent
-                    )
-                    for member in group.members
-                },
-                subset,
-            )
+    zeros, ones = np.zeros_like(Q), np.ones_like(Q)
+    outcomes = [
+        Outcome(
+            prob,
+            {
+                member: zeros if member in subset else r_independent
+                for member in group.members
+            },
+            {
+                member: ones if member in subset else q_independent
+                for member in group.members
+            },
+            subset,
         )
+        for subset, prob in shocks
+    ]
     # No common-cause shock: every member fails only independently.
     outcomes.append(
         Outcome(
@@ -215,15 +231,63 @@ def expected_product(
     return value
 
 
+def struck_gains(speeds, chances, before, after) -> Any:
+    """How fast the system's probability of failing rises as the shared causes
+    of a group strike: the sum over the sets of members ``V`` and the sets
+    ``U`` in them of the chance that the causes have failed ``U``, times how
+    fast one strikes that makes it ``V``, times what the probability gains
+    from the one to the other (``_measures.gained``).
+
+    Each set of members is a row (see ``ccf._rows``) of ``speeds`` (a cause's
+    that fails it), of ``chances``, and of the system's probabilities of
+    working and of failing, given that it has failed (``before`` and
+    ``after``, the same to begin with), at each point (columns). The members
+    are taken in turn, each in neither set, in ``V`` alone (the cause fails
+    it) or in both (whether or not the cause does): so ``m`` of them make
+    ``3^m`` cases, one part of them after another where they are many, and
+    those that cannot happen are left out as they come up."""
+    members = len(speeds).bit_length() - 1
+    if members and speeds.size * 1.5**members > CHUNK:
+        (s0, s1), (c0, c1) = (np.split(x, 2) for x in (speeds, chances))
+        (b0, b1), (a0, a1) = (np.split(x, 2, 1) for x in (before, after))
+        return (
+            struck_gains(s0, c0, b0, a0)
+            + struck_gains(s1, c0, b0, a1)
+            + struck_gains(s0 + s1, c1, b1, a1)
+        )
+    speeds, chances = speeds[None], chances[None]
+    before, after = before[:, None], after[:, None]
+    for _ in range(members):
+        s0, s1 = np.split(speeds, 2, axis=1)
+        c0, c1 = np.split(chances, 2, axis=1)
+        b0, b1 = np.split(before, 2, axis=2)
+        a0, a1 = np.split(after, 2, axis=2)
+        cases = (s0, c0, b0, a0), (s1, c0, b0, a1), (s0 + s1, c1, b1, a1)
+        speeds, chances, before, after = (
+            np.concatenate(of, axis=axis)
+            for of, axis in zip(zip(*cases), (0, 0, 1, 1))
+        )
+        some = speeds.any(axis=(1, 2)) & chances.any(axis=(1, 2))
+        speeds, chances = speeds[some], chances[some]
+        before, after = before[:, some], after[:, some]
+    gain = gained(tuple(before[:, :, 0]), tuple(after[:, :, 0]))
+    return (speeds[:, 0] * chances[:, 0] * gain).sum(axis=0)
+
+
 def outcome_count(group) -> int:
     """How many outcomes a group's shocks have (see ``_outcomes_of``)."""
     sets = group.model._cause_sets(group.members)
     if group.model._exclusive(group.members):  # one at most fires
         return len(sets) + 1
-    unions: set = {frozenset()}
-    for struck in sets:
-        unions |= {union | struck for union in unions}
-    return len(unions)
+    alike = _alike(group.members, sets)
+    return int(np.count_nonzero(_reached(alike, sets)))
+
+
+def surely_few(groups) -> bool:
+    """Whether the groups have no more than ``MOST_COMBINATIONS`` outcomes
+    between them, whatever the structure, as they have so few members."""
+    members = sum(len(group.members) for group in groups)
+    return 2**members <= MOST_COMBINATIONS
 
 
 def combined(kind: int, R: list, Q: list, k: int = 0) -> Tuple[Any, Any]:
@@ -299,6 +363,36 @@ class Conditioned:
             self.owned.setdefault(self._smallest(positions), []).append(g)
         #: Each group's members.
         self.members = [frozenset(members) for members in groups]
+        #: The next owner around each (None around the outermost).
+        self.around: Dict[int, Optional[int]] = {
+            owner: self._next_out(owner) for owner in self.owned
+        }
+
+    def most(self, count: Callable[[int], int]) -> Tuple[int, List[int]]:
+        """The most combinations of the groups' outcomes (group ``g``'s are
+        ``count(g)``) that some owner's values are summed over, its own at
+        each of those of every owner around it (whose groups' members may lie
+        in it, so that it is worked out again for each of theirs); and the
+        groups that they are of."""
+        worst, groups = 1, []
+        for owner in self.owned:
+            at: Optional[int] = owner
+            within: List[int] = []
+            while at is not None:
+                within.extend(self.owned[at])
+                at = self.around[at]
+            combinations = math.prod(count(g) for g in within)
+            if combinations > worst:
+                worst, groups = combinations, sorted(within)
+        return worst, groups
+
+    def _next_out(self, owner: int) -> Optional[int]:
+        if owner == SYSTEM:
+            return None
+        for i in self._ancestors(owner)[1:]:
+            if i in self.owned:
+                return i
+        return SYSTEM if SYSTEM in self.owned else None
 
     def _ancestors(self, i: int) -> List[int]:
         chain = [i]
@@ -325,10 +419,12 @@ class Plan:
     written out as shock events (``expanded``: each such group's causes,
     as the members each fails), in the structure ``expand`` builds with
     them (None where it cannot be worked out: the groups are then
-    conditioned on). ``conditioned`` is over the structure the groups are
-    evaluated on, and ``base`` over the original one, every group
-    conditioned on (for probabilities at which exclusive causes have no
-    independent equivalent)."""
+    conditioned on). One group alone is conditioned on however large it is:
+    its outcomes are then only added up, where a structure with an event for
+    each of its causes may be far larger. ``conditioned`` is over the
+    structure the groups are evaluated on, and ``base`` over the original
+    one, every group conditioned on (for probabilities at which exclusive
+    causes have no independent equivalent)."""
 
     def __init__(
         self,
@@ -336,18 +432,19 @@ class Plan:
         groups: Sequence[Any],
         expand: Optional[Callable[[dict], Optional[Decomposition]]] = None,
     ):
+        self.groups = list(groups)
         members = [tuple(group.members) for group in groups]
         self.base = self.conditioned = Conditioned(decomposition, members)
         self.expanded: Dict[int, List[frozenset]] = {}
         if expand is None:
             return
-        chosen: Dict[int, List[frozenset]] = {}
-        for owned in self.conditioned.owned.values():
-            count = math.prod(outcome_count(groups[g]) for g in owned)
-            if count <= COMBINATIONS:
-                continue
-            for g in owned:
-                chosen[g] = groups[g].model._cause_sets(groups[g].members)
+        chosen = {
+            g: groups[g].model._cause_sets(groups[g].members)
+            for owned in self.conditioned.owned.values()
+            if len(owned) > 1
+            and math.prod(self.counts[g] for g in owned) > COMBINATIONS
+            for g in owned
+        }
         if not chosen:
             return
         structure = expand(chosen)
@@ -358,6 +455,34 @@ class Plan:
             structure,
             [() if g in chosen else m for g, m in enumerate(members)],
         )
+
+    @functools.cached_property
+    def counts(self) -> List[int]:
+        """How many outcomes each group has."""
+        return [outcome_count(group) for group in self.groups]
+
+    def require_few(self, conditioned: Optional[Conditioned] = None) -> None:
+        """Refuse the structure the groups are evaluated on (or
+        ``conditioned``, such as ``base``) if its values are summed over more
+        than ``MOST_COMBINATIONS`` combinations of the outcomes of the groups
+        conditioned on in it."""
+        if surely_few(self.groups):
+            return
+        if conditioned is None:
+            conditioned = self.conditioned
+        worst, owned = conditioned.most(self.counts.__getitem__)
+        if worst > MOST_COMBINATIONS:
+            raise NotImplementedError(
+                "The common-cause groups "
+                f"{[list(self.groups[g].members) for g in owned]} meet in "
+                "one part of the structure, whose values are summed over "
+                f"{worst:,} combinations of what the groups' causes fail: "
+                f"more than the {MOST_COMBINATIONS:,} that are worked out. "
+                "Use a BetaFactor, whose one shared cause fails its whole "
+                "group, for some of them, or raise the limit "
+                "(repyability.rbd._ccf_modules.MOST_COMBINATIONS: a million "
+                "take about a second at each time)."
+            )
 
     @staticmethod
     def key(groups) -> tuple:
@@ -373,6 +498,58 @@ class Plan:
         )
 
 
+class _Table:
+    """The mutually exclusive outcomes of a group, as ``Evaluation`` takes
+    them: the members down for certain in each (``down``, a row each), and its
+    probability at each point (``probabilities``, a column each). The other
+    members work for certain, or, with ``alone``, at the probabilities of
+    working and of failing it gives for each point, independently of each
+    other."""
+
+    def __init__(self, members, down, probabilities, alone=None):
+        self.members = tuple(members)
+        self.fails = np.asarray(down, dtype=float)
+        self.works = 1.0 - self.fails
+        self.probabilities = np.ascontiguousarray(probabilities)
+        self.alone = alone
+
+    @classmethod
+    def of(cls, group, Q, R) -> "_Table":
+        """A group's outcomes (see ``_outcomes_of``) at its members'
+        probabilities of failing ``Q`` and of working ``R``."""
+        outcomes = _outcomes_of(group, Q, R)
+        return cls(
+            group.members,
+            [[m in of.struck for m in group.members] for of in outcomes],
+            np.stack(
+                [np.broadcast_to(of.chance, Q.shape) for of in outcomes],
+                axis=-1,
+            ),
+            # The last outcome's: no shared cause has struck.
+            tuple(
+                np.broadcast_to(given[group.members[0]], Q.shape)
+                for given in (outcomes[-1].works, outcomes[-1].fails)
+            ),
+        )
+
+    def member(self, k: int, rows, points: tuple) -> Tuple[Any, Any]:
+        """The ``k``-th member's probabilities of working and of failing in
+        the outcomes ``rows``, along a last axis, after the axes ``points``
+        (the points themselves, and those its state does not vary over)."""
+        along = (1,) * len(points) + (-1,)
+        up, down = (
+            x[rows, k].reshape(along) for x in (self.works, self.fails)
+        )
+        if self.alone is None:
+            return up, down
+        works, fails = (x.reshape(points + (1,)) for x in self.alone)
+        return up * works, down + up * fails
+
+    def failing(self, k: int) -> np.ndarray:
+        """The ``k``-th member's probability of failing at each point."""
+        return self.probabilities @ self.fails[:, k]
+
+
 class Evaluation:
     """The system's probabilities at given node probabilities, with the
     common-cause groups as ``plan`` works them out (see ``Plan``)."""
@@ -383,7 +560,7 @@ class Evaluation:
         Q)`` sees each group's members' probability of failing."""
         self.shape = shape
         #: Each group's outcomes, conditioned on (None for one written out).
-        self.outcomes: List[Optional[List[Outcome]]] = []
+        self.tables: List[Any] = []
         #: Each written-out group's split into causes (see ``ccf.Causes``).
         self.causes: Dict[int, Any] = {}
         #: Each node's group, by its index.
@@ -394,8 +571,13 @@ class Evaluation:
         }
         self.plan = plan
         self.groups = list(groups)
+        #: ``p`` and ``q`` as given.
+        self.given_pairs = (p, q)
         #: Each group's members' probabilities of working and of failing.
-        self.members = [_first_member(group, p, q) for group in groups]
+        self.members = [
+            tuple(np.broadcast_to(x, (shape,)) for x in _first_member(g, p, q))
+            for g in groups
+        ]
         self._from_models(plan, groups, p, q, check)
         self._settle()
 
@@ -413,13 +595,14 @@ class Evaluation:
         # probabilities: every group is conditioned on.
         written = all(split is not None for split in splits.values())
         self.c = plan.conditioned if written else plan.base
+        plan.require_few(self.c)
         p, q = dict(p), dict(q)
         for g, group in enumerate(groups):
             if not written or g not in splits:
                 R, Q = self.members[g]
-                self.outcomes.append(_outcomes_of(group, Q, R))
+                self.tables.append(_Table.of(group, Q, R))
                 continue
-            self.outcomes.append(None)
+            self.tables.append(None)
             self.causes[g] = splits[g]
             q_independent, r_independent, fired = splits[g]
             for member in group.members:
@@ -481,34 +664,66 @@ class Evaluation:
             term[2] if term[0] == KOON else 0,
         )
 
-    def _combinations(self, groups, fixed: dict, frame=None, split=()):
-        """Each combination of the outcomes of the groups ``groups``
-        (conditioned on): its probability, ``fixed`` with their members'
-        probabilities given it, and the frame its values are in. With
-        ``split``, nodes of those groups, each combination is split by
-        their states too: each node up or down for certain, the chance of
-        that given the outcome in the probability."""
-        outcomes = [self.outcomes[g] for g in groups]
-        ones = np.ones(self._shape(frame))
-        zeros = 0.0 * ones
-        for combination in product(*outcomes):  # type: ignore[arg-type]
-            weight: Any = 1.0
-            given = dict(fixed)
-            for outcome in combination:
-                weight = weight * outcome.chance
-                for member, works in outcome.works.items():
-                    given[member] = (works, outcome.fails[member])
+    def _combinations(
+        self, groups, fixed: dict, frame=None, split=(), room: int = 1
+    ):
+        """The combinations of the outcomes of the groups ``groups``
+        (conditioned on) as a new last axis of ``frame``, ``CHUNK`` values at
+        a time, or fewer by ``room`` where each is to be laid out so many
+        times again: for each chunk, the combinations' probabilities at each
+        point, ``fixed`` with the groups' members' probabilities in each, and
+        the chunk's frame. With no group, ``fixed`` and the frame itself,
+        under no weight. With ``split``, nodes of those groups, each
+        combination is split by their states too: each node up or down for
+        certain, the chance of that in the probability (where the outcomes
+        alone do not make it certain)."""
+        if not groups:
+            yield None, fixed, frame
+            return
+        outer = (self.shape,) if frame is None else tuple(frame)
+        tables = [self.tables[g] for g in groups]
+        counts = [len(table.works) for table in tables]
+        total = math.prod(counts)
+        step = max(1, CHUNK // (math.prod(outer) * room))
+        # A point's probability varies only along the first axis (the
+        # points themselves) and the new one.
+        spread = (self.shape,) + (1,) * (len(outer) - 1)
+        split = [
+            node
+            for node in split
+            if self.tables[self.group_of[node]].alone is not None
+        ]
+        for start in range(0, total, step):
+            columns = np.arange(start, min(start + step, total))
+            inner = outer + (len(columns),)
+            # Each group's combination at each column (the last group's
+            # changing fastest), then their probabilities in group order.
+            digits = np.unravel_index(columns, counts)
+            weights: Any = 1.0
+            given = {
+                member: (self._lift(w, inner), self._lift(f, inner))
+                for member, (w, f) in fixed.items()
+            }
+            for table, digit in zip(tables, digits):
+                weights = weights * table.probabilities[:, digit].reshape(
+                    spread + (-1,)
+                )
+                for k, member in enumerate(table.members):
+                    given[member] = table.member(k, digit, spread)
+            one = np.ones((1,) * len(inner))
             for states in product((True, False), repeat=len(split)):
-                share, held = weight, dict(given)
+                share, held = weights, dict(given)
                 for node, up in zip(split, states):
                     share = share * given[node][0 if up else 1]
-                    held[node] = (ones, zeros) if up else (zeros, ones)
-                yield share, held, frame
+                    held[node] = (one, 0.0 * one) if up else (0.0 * one, one)
+                yield share, held, inner
 
     def _total(self, weight, value):
-        """A value at a combination's points, weighted by the combination's
-        probability, as it adds to the sum over the combinations."""
-        return weight * value
+        """The value summed back over the chunk's combinations (the last
+        axis), weighted; the value itself under no weight."""
+        if weight is None:
+            return value
+        return (weight * value).sum(axis=-1)
 
     def _owned(self, owner: int, fixed: dict, frame=None):
         """The combinations (see ``_combinations``) of the groups ``owner``
@@ -639,7 +854,7 @@ class Evaluation:
     def _top_terms(self, fixed: dict, hold: dict, frame=None):
         """Every term's probabilities, those that change with ``fixed`` and
         ``hold`` with them (and the core's terms' at the frame's points)."""
-        R, Q = list(self.R), list(self.Q)
+        R, Q = ([self._lift(x, frame) for x in of] for of in (self.R, self.Q))
         keys = fixed.keys() | hold.keys()
         for t in self.c.core_terms:
             if self.c.below[t] & keys:
@@ -648,11 +863,21 @@ class Evaluation:
                 else:
                     for i, pair in self._pass(t, fixed, hold, frame).items():
                         R[i], Q[i] = pair
-            elif frame is not None:
-                R[t], Q[t] = self._lift(R[t], frame), self._lift(Q[t], frame)
         return R, Q
 
     # -- how fast the failures come on -------------------------------------
+
+    def _at(self, points: slice) -> "Evaluation":
+        """The evaluation at some of its points."""
+        p, q = (
+            {
+                n: np.broadcast_to(x, (self.shape,))[points]
+                for n, x in of.items()
+            }
+            for of in self.given_pairs
+        )
+        size = points.stop - points.start
+        return Evaluation(self.plan, self.groups, p, q, size)
 
     def slopes(self) -> Tuple[Any, Any, Dict[Hashable, Any]]:
         """The probabilities that the system works and that it fails, and how
@@ -665,6 +890,24 @@ class Evaluation:
         ``_slopes``), and are sums of products as those are: no difference
         is taken over a step, so a small one keeps its precision."""
         d = self.c.decomposition
+        most, _ = self.c.most(lambda g: len(self.tables[g].works))
+        step = max(1, POINTS // (16 * most))
+        if self.shape > step:
+            parts = [
+                self._at(slice(i, min(i + step, self.shape))).slopes()
+                for i in range(0, self.shape, step)
+            ]
+            works, fails = (
+                np.concatenate([part[k] for part in parts]) for k in (0, 1)
+            )
+            return (
+                works,
+                fails,
+                {
+                    key: np.concatenate([part[2][key] for part in parts])
+                    for key in parts[0][2]
+                },
+            )
         none = np.zeros(self.shape)
         works, fails = none + 1.0, none
         found: Dict[Any, Any] = {}
@@ -682,20 +925,21 @@ class Evaluation:
             out[tuple(group.members)] = none + found.get(group, 0.0)
         return works, fails, out
 
-    def _slopes(self, top: int, fixed: dict) -> Tuple[Any, Any, dict]:
+    def _slopes(
+        self, top: int, fixed: dict, frame=None
+    ) -> Tuple[Any, Any, dict]:
         """``top``'s probabilities of working and of failing with the nodes
         ``fixed`` at the given ones, and how fast the second rises with that
         of each node under it, and with that of the members of each group
         that it owns, or a term under it does (under the group)."""
         if top not in self.c.owned:
-            return self._slopes_given(top, fixed)
+            return self._slopes_given(top, fixed, frame)
         owned = self.c.owned[top]
-        outcomes: List[Any] = [self.outcomes[g] for g in owned]
-        counts = [len(of) for of in outcomes]
-        # A member that no shared cause has failed may fail on its own.
-        alone = [self._strikes(g)[0] for g in owned]
+        counts = [len(self.tables[g].works) for g in owned]
+        outer = (self.shape,) if frame is None else tuple(frame)
+        lift = self._lift
         # The probabilities at each combination of the groups' outcomes.
-        up, down = np.empty((2, *counts, self.shape))
+        up, down = np.empty((2, *outer, math.prod(counts)))
         works: Any = 0.0
         fails: Any = 0.0
         out: Dict[Any, Any] = {}
@@ -703,91 +947,147 @@ class Evaluation:
         def add(key, part) -> None:
             out[key] = out.get(key, 0.0) + part
 
-        for places, (weight, given, _) in zip(
-            product(*map(range, counts)), self._combinations(owned, fixed)
+        done = 0
+        for weight, given, inner in self._combinations(
+            owned, fixed, frame, room=self._beneath(top)
         ):
-            r, q, found = self._slopes_given(top, given)
-            up[places], down[places] = r, q
-            works, fails = works + weight * r, fails + weight * q
-            for g, own, of, place in zip(owned, alone, outcomes, places):
-                for member, working in of[place].works.items():
-                    slope = found.pop(member, 0.0)
-                    add(self.groups[g], weight * own * working * slope)
+            r, q, found = self._slopes_given(top, given, inner)
+            here = slice(done, done + inner[-1])
+            done = here.stop
+            up[..., here], down[..., here] = r, q
+            works = works + self._total(weight, r)
+            fails = fails + self._total(weight, q)
+            for g in owned:
+                # A member that no shared cause has failed may on its own.
+                alone = lift(
+                    self.groups[g].model._own_strikes(*self._given(g)), inner
+                )
+                for member in self.groups[g].members:
+                    speed = alone * given[member][0] * found.pop(member, 0.0)
+                    add(self.groups[g], self._total(weight, speed))
             for key, slope in found.items():
-                add(key, weight * slope)
+                add(key, self._total(weight, slope))
         # Or a shared cause turns one outcome into another.
+        along = (self.shape,) + (1,) * (len(outer) - 1) + (-1,)
         for j, g in enumerate(owned):
             r, q = (
-                np.moveaxis(of, j, 0).reshape(counts[j], -1, self.shape)
+                np.moveaxis(
+                    of.reshape(*outer, math.prod(counts[:j]), counts[j], -1),
+                    -2,
+                    0,
+                ).reshape(counts[j], *outer, -1)
                 for of in (up, down)
             )
-            rest = [
-                math.prod(outcome.chance for outcome in others)
-                for others in product(*outcomes[:j], *outcomes[j + 1 :])
-            ]
-            chances = np.array(rest, dtype=float).reshape(len(rest), -1)
-            for before, after, speed in self._turns(g):
-                gain = gained((r[before], q[before]), (r[after], q[after]))
-                part = speed[:, None] * chances * gain
-                add(self.groups[g], part.sum(axis=(0, 1)))
+            others = np.ones((self.shape, 1))
+            for other in owned[:j] + owned[j + 1 :]:
+                chances = self.tables[other].probabilities
+                others = others[:, :, None] * chances[:, None, :]
+                others = others.reshape(self.shape, -1)
+            rows, chances, speeds = self._turns(g)
+            sets = np.zeros((2, len(chances), *r.shape[1:]))
+            sets[:, rows] = r, q
+            chances, speeds = (
+                np.broadcast_to(
+                    x.reshape(len(x), *along[:-1], 1), sets.shape[1:]
+                ).reshape(len(x), -1)
+                for x in (chances, speeds)
+            )
+            sets = sets.reshape(*sets.shape[:2], -1)
+            gain = struck_gains(speeds, chances, sets, sets)
+            part = others.reshape(along) * gain.reshape(*outer, -1)
+            add(self.groups[g], part.sum(axis=-1))
         return works, fails, out
 
-    def _slopes_given(self, top: int, fixed: dict) -> Tuple[Any, Any, dict]:
+    def _count(self, owner: int) -> int:
+        """How many combinations of its groups' outcomes ``owner`` sums
+        over."""
+        return math.prod(
+            len(self.tables[g].works) for g in self.c.owned[owner]
+        )
+
+    def _beneath(self, top: int) -> int:
+        """How many combinations of outcomes may be laid out again for each
+        of ``top``'s own: those of the owners in it, one in another."""
+        most = 1
+        for owner in self.c.owned:
+            count, at = 1, owner  # type: int, Optional[int]
+            while at is not None and at != top:
+                count, at = count * self._count(at), self.c.around[at]
+            if at == top:
+                most = max(most, count)
+        return most
+
+    def _slopes_given(
+        self, top: int, fixed: dict, frame=None
+    ) -> Tuple[Any, Any, dict]:
         """``_slopes``, not summed over the outcomes of ``top``'s own
         groups."""
         d = self.c.decomposition
+        size = self._shape(frame)
         if top == SYSTEM:
-            R, Q = self._top_terms(fixed, {})
-            works, fails, slopes = d.from_the_top(R, Q, self.shape)
+            R, Q = self._top_terms(fixed, {}, frame)
+            for t in self.c.core_terms:  # whose shares are added in place
+                R[t], Q[t] = (np.broadcast_to(x[t], size) for x in (R, Q))
+            works, fails, slopes = d.from_the_top(R, Q, size)
         else:
-            R, Q = list(self.R), list(self.Q)
-            for i, pair in self._pass(top, fixed, {}).items():
+            R, Q = (
+                [self._lift(x, frame) for x in of] for of in (self.R, self.Q)
+            )
+            for i, pair in self._pass(top, fixed, {}, frame).items():
                 R[i], Q[i] = pair
             works, fails, slopes = R[top], Q[top], {top: 1.0}
         out, owners = d.slopes_under(slopes, R, Q, self.c.owned.keys() - {top})
         for i, slope in owners.items():
             if self.c.below[i] & fixed.keys():
-                _, _, under = self._slopes(i, fixed)
+                _, _, under = self._slopes(i, fixed, frame)
             else:
                 if i not in self._under:
                     _, _, self._under[i] = self._slopes(i, {})
-                under = self._under[i]
+                under = {
+                    key: self._lift(part, frame)
+                    for key, part in self._under[i].items()
+                }
             out.update((key, slope * part) for key, part in under.items())
         return works, fails, out
 
-    def _strikes(self, g: int) -> Tuple[Any, List[Any]]:
-        """How fast the causes of group ``g`` strike as its members'
-        probability of failing rises (see ``ccf._Model._strikes``)."""
+    def _given(self, g: int) -> tuple:
+        """The members of group ``g``, and their probabilities of failing
+        and of working."""
         R, Q = self.members[g]
-        return self.groups[g].model._strikes(self.groups[g].members, Q, R)
+        return self.groups[g].members, Q, R
 
-    def _turns(self, g: int) -> Iterator[Tuple[List[int], List[int], Any]]:
+    def _turns(self, g: int) -> Tuple[List[int], Any, Any]:
         """How the outcomes of group ``g`` turn into each other as its
-        members' probability of failing rises: for each shared cause, the
-        places of the outcomes that it may strike in, of what they turn into
-        then, and how fast, times the chance of each."""
-        group, outcomes = self.groups[g], self.outcomes[g]
-        assert outcomes is not None
-        place = {outcome.struck: i for i, outcome in enumerate(outcomes)}
-        _, causes = group.model._causes(group.members)
-        if group.model._exclusive(group.members):
-            for struck, share in causes:  # only where none has struck
-                speed = np.full((1, self.shape), share)
-                yield [place[frozenset()]], [place[struck]], speed
-            return
-        chances = np.array([outcome.chance for outcome in outcomes])
-        for (struck, share), speed in zip(causes, self._strikes(g)[1]):
-            if share > 0.0:
-                before = [i for of, i in place.items() if not struck <= of]
-                after = [place[outcomes[i].struck | struck] for i in before]
-                yield before, after, speed * chances[before]
+        members' probability of failing rises: the set of members that the
+        shared causes have failed in each outcome, and for each set the
+        chance that they have failed it and how fast a cause that fails it
+        strikes (each set by its row, see ``ccf._rows``)."""
+        group, table = self.groups[g], self.tables[g]
+        members = table.members
+        _, causes = group.model._causes(members)
+        sets = [struck for struck, _ in causes]
+        alike = _alike(members, sets)
+        chances, speeds = np.zeros((2, 2 ** len(alike), self.shape))
+        at = _rows(alike, sets)
+        rows = _rows(
+            alike, (compress(members, fails) for fails in table.fails)
+        )
+        if group.model._exclusive(members):
+            # Only where none has struck, whose chance each share is of.
+            chances[0] = 1.0
+            speeds[at] = np.array([share for _, share in causes])[:, None]
+        else:
+            chances[rows] = table.probabilities.T
+            speeds[at] = self.groups[g].model._shared_strikes(*self._given(g))
+        return rows, chances, speeds
 
     def _written_slope(self, g: int, found: dict) -> Any:
         """How fast the system's probability of failing rises with that of
         the members of group ``g``, written out as shock events, from how
         fast it does with that of each of its causes (``found``)."""
         _, working, fired = self.causes[g]
-        own, shared = self._strikes(g)
+        own = self.groups[g].model._own_strikes(*self._given(g))
+        shared = self.groups[g].model._shared_strikes(*self._given(g))
         slope: Any = 0.0
         for member in self.groups[g].members:
             slope = slope + own * working * found.get(member, 0.0)
@@ -1105,35 +1405,6 @@ class Evaluation:
         return R[top], Q[top], fv[top]
 
 
-#: The most points (each a base point and a combination of the states of
-#: the groups conditioned on together there) a ``Tabled`` evaluation works
-#: out in one pass of an owner (#218): past it, it refuses.
-POINTS = 1 << 25
-
-#: How many such points are worked out at once.
-CHUNK = 1 << 17
-
-
-class _Table:
-    """A group's members' joint states, as ``Tabled`` takes them: each
-    combination of the members up or down with a probability at some point
-    (``works`` and ``fails`` one row each, 1 or 0 for each member), and its
-    probability at each point (``probabilities``, a column each)."""
-
-    def __init__(self, states):
-        probabilities = np.asarray(states.probabilities, dtype=float)
-        down = np.asarray(states.down, dtype=bool)
-        self.kept = kept = np.flatnonzero(np.any(probabilities > 0.0, axis=0))
-        self.members = tuple(states.members)
-        self.fails = down[kept].astype(float)
-        self.works = 1.0 - self.fails
-        self.probabilities = np.ascontiguousarray(probabilities[:, kept])
-
-    def failing(self, k: int) -> np.ndarray:
-        """The ``k``-th member's probability of failing at each point."""
-        return self.probabilities @ self.fails[:, k]
-
-
 class Tabled(Evaluation):
     """``Evaluation`` with each common-cause group's members' joint states
     given as tables (a repairable system's, from its groups' chains),
@@ -1142,8 +1413,7 @@ class Tabled(Evaluation):
     ``_ccf_chain.GroupStates``). Given its combination the members are up
     or down for certain, and independent of every other node, so each
     group is conditioned on within its owner as before (see
-    ``Conditioned``); but where ``Evaluation`` sums an owner over its
-    groups' outcomes one at a time, here they are points of their own
+    ``Conditioned``). The combinations are points of their own
     (``_combinations``): each point of the owner's repeated for each
     combination of its groups' states with a probability there, worked
     out together, ``CHUNK`` at a time, and summed back (``_total``). So
@@ -1158,9 +1428,18 @@ class Tabled(Evaluation):
         self.plan = plan
         self.c = plan.base
         self.causes: Dict[int, Any] = {}
-        self.outcomes = []
         self.groups = list(groups)
-        self.tables = [_Table(states) for states in tables]
+        self.tables = []
+        #: Each group's states with a probability at some point.
+        self.kept: List[np.ndarray] = []
+        for states in tables:
+            probabilities = np.asarray(states.probabilities, dtype=float)
+            kept = np.flatnonzero(np.any(probabilities > 0.0, axis=0))
+            down = np.asarray(states.down, dtype=bool)[kept]
+            self.kept.append(kept)
+            self.tables.append(
+                _Table(states.members, down, probabilities[:, kept])
+            )
         self.group_of = {
             member: g
             for g, table in enumerate(self.tables)
@@ -1172,40 +1451,15 @@ class Tabled(Evaluation):
 
     # -- the size ----------------------------------------------------------
 
-    def _count(self, owner: int) -> int:
-        """How many combinations of its groups' states ``owner`` sums
-        over."""
-        return math.prod(
-            len(self.tables[g].works) for g in self.c.owned[owner]
-        )
-
     def _check(self) -> None:
         """Refuse before anything is worked out if an owner could need
         more than ``POINTS`` points at once: its own combinations, at each
         point of every owner above it (whose groups' members may lie in
         it, so that it is worked out again for each of theirs)."""
-        owned = self.c.owned
-        worst, where = 0, None
-        for owner in owned:
-            count = self._count(owner)
-            chain = [] if owner == SYSTEM else self.c._ancestors(owner)[1:]
-            for above in chain:
-                if above in owned:
-                    count *= self._count(above)
-            if owner != SYSTEM and SYSTEM in owned:
-                count *= self._count(SYSTEM)
-            if count > worst:
-                worst, where = count, owner
+        worst, owned = self.c.most(lambda g: len(self.tables[g].works))
         if self.shape * worst <= POINTS:
             return
-        members = [
-            list(self.groups[g].members)
-            for g in sorted(
-                {g for o in owned for g in owned[o]}
-                if where is None
-                else set(owned[where])
-            )
-        ]
+        members = [list(self.groups[g].members) for g in owned]
         raise NotImplementedError(
             f"The common-cause groups {members} meet in one part of the "
             "structure, whose exact values sum over every combination of "
@@ -1214,64 +1468,6 @@ class Tabled(Evaluation):
             "exactly. Simulate the system with availability() or cost(), "
             "which take the groups in."
         )
-
-    # -- the groups' combinations as points of their own ---------------------
-
-    def _combinations(self, groups, fixed: dict, frame=None, split=()):
-        """The combinations of the states of the groups ``groups`` as a
-        new last axis of ``frame``, ``CHUNK`` values at a time: for each
-        chunk, the combinations' probabilities at each point, ``fixed``
-        with the groups' members up or down in each (so ``split`` asks
-        for nothing more), and the chunk's frame. With no group, ``fixed``
-        and the frame itself, under no weight."""
-        if not groups:
-            yield None, fixed, frame
-            return
-        outer = (self.shape,) if frame is None else tuple(frame)
-        tables = [self.tables[g] for g in groups]
-        counts = [len(table.works) for table in tables]
-        total = math.prod(counts)
-        step = max(1, CHUNK // math.prod(outer))
-        # A point's probability varies only along the first axis (the
-        # points themselves) and the new one.
-        spread = (self.shape,) + (1,) * (len(outer) - 1)
-        for start in range(0, total, step):
-            columns = np.arange(start, min(start + step, total))
-            width = len(columns)
-            inner = outer + (width,)
-            # Each group's combination at each column (the last group's
-            # changing fastest), then their probabilities in group order.
-            digits = []
-            rest = columns
-            for count in reversed(counts):
-                digits.append(rest % count)
-                rest = rest // count
-            digits.reverse()
-            weights: Any = None
-            for table, digit in zip(tables, digits):
-                chance = table.probabilities[:, digit].reshape(
-                    spread + (width,)
-                )
-                weights = chance if weights is None else weights * chance
-            given = {
-                member: (self._lift(w, inner), self._lift(f, inner))
-                for member, (w, f) in fixed.items()
-            }
-            row = (1,) * len(outer) + (width,)
-            for table, digit in zip(tables, digits):
-                for k, member in enumerate(table.members):
-                    given[member] = (
-                        table.works[digit, k].reshape(row),
-                        table.fails[digit, k].reshape(row),
-                    )
-            yield weights, given, inner
-
-    def _total(self, weight, value):
-        """The value summed back over the chunk's combinations (the last
-        axis), weighted; the value itself under no weight."""
-        if weight is None:
-            return value
-        return (weight * value).sum(axis=-1)
 
     # -- what the measures need --------------------------------------------
 
@@ -1308,7 +1504,7 @@ class Tabled(Evaluation):
         states (a row): that rate by the rise in the system's probability of
         failing as the member goes down there."""
         table = self.tables[g]
-        rates = np.asarray(failing, dtype=float)[table.kept]
+        rates = np.asarray(failing, dtype=float)[self.kept[g]]
         out = np.zeros((self.shape, len(table.members)))
         step = max(1, CHUNK // max(self.shape, 1))
         for start in range(0, len(rates), step):
