@@ -137,45 +137,79 @@ def struck_counts(clear: np.ndarray) -> np.ndarray:
     return just[0] * ways[:, None]
 
 
-class Tally:
-    """A group's members at given points, as ``Layers`` takes them: what each
-    does where no shared cause has struck it (``leaf``), and the chances of
-    each number of them not struck (``chances``, a row each, a column each
-    point).
+class Numbers:
+    """A group's ``members`` at given points, as ``Layers`` takes them: the
+    chances of each number of them that no shared cause has struck
+    (``chances``, a row each, a column each point), any so many of them as
+    likely as any other, and what each does where none has (``leaf``). Where
+    that is to work for certain, as of members whose states are given, one is
+    struck while it is down."""
 
-    ``Q`` and ``R`` are the members' probabilities of failing and of working.
-    Where the shared causes are independent, each member's own is counted with
-    them, and where they exclude each other, it is not."""
+    def __init__(self, members, chances: np.ndarray, leaf=Leaf(1.0, 0.0)):
+        self.members, self.size = tuple(members), len(members)
+        self.chances, self.leaf = chances, leaf
+
+    def at(self, points) -> Any:
+        """The group at some of its points (an index of them)."""
+        out = copy.copy(self)
+        out.leaf = _at(self.leaf, points)
+        out.chances = self.chances[:, points]
+        return out
+
+    def chance(self, up: int, down: int) -> Any:
+        """The chance that ``up`` given members work and ``down`` others have
+        failed."""
+        works, fails = self.leaf[:2]
+        m, total = self.size, np.zeros(self.chances.shape[1])
+        for spared, chance in enumerate(self.chances):
+            # Of those that have failed, so many were not struck.
+            for alone in range(min(down, spared - up) + 1):
+                if down - alone > m - spared:
+                    continue
+                ways = comb(down, alone) * comb(
+                    m - up - down, spared - up - alone
+                )
+                total = total + chance * (ways / comb(m, spared)) * (
+                    works**up * fails**alone
+                )
+        return total
+
+    def all_failed(self, nodes) -> Any:
+        """The chance that the members ``nodes`` have all failed."""
+        return self.chance(0, len(nodes))
+
+
+class Tally(Numbers):
+    """A group's members (see ``Numbers``) at their probabilities of failing
+    ``Q`` and of working ``R``, and how fast its causes strike. Where the
+    shared causes are independent, each member's own is counted with them, and
+    where they exclude each other, it is not."""
 
     def __init__(self, group, Q, R):
         model, m = group.model, len(group.members)
-        self.members, self.size = tuple(group.members), m
         shares = model._shares(m)
         self.exclusive = model.shocks == "exclusive"
         #: How fast a given set of each size's cause strikes as the members'
         #: probability of failing rises, where it has not.
         self.speeds = np.array([model._rate_of(c, Q, R) for c in shares])
-        self.leaf, self.own_speed = Leaf(1.0, 0.0), np.zeros_like(Q)
+        self.own_speed = np.zeros_like(Q)
         if not self.exclusive:
             clear = np.array([model._clear(c, Q, R) for c in shares])
-            self.chances = struck_counts(clear)[::-1]
+            super().__init__(group.members, struck_counts(clear)[::-1])
             return
-        self.leaf = _strikes(model._clear(shares[1], Q, R))
-        self.own_speed = self.speeds[1] * self.leaf.works
+        leaf = _strikes(model._clear(shares[1], Q, R))
+        self.own_speed = self.speeds[1] * leaf.works
         sets = np.array([float(comb(m, k)) for k in range(m + 1)])
         struck = (sets * shares)[:, None] * Q
         struck[0], struck[1] = model._no_shock(group.members, Q, R), 0.0
-        self.chances = struck[::-1]
+        super().__init__(group.members, struck[::-1], leaf)
         # A cause strikes only where none has: its share is of the whole.
         self.speeds = np.tile(np.array(shares)[:, None], len(Q))
         self.speeds[1] = 0.0
 
     def at(self, points) -> "Tally":
-        """The group at some of its points (an index of them)."""
-        out = copy.copy(self)
-        out.leaf = _at(self.leaf, points)
+        out = super().at(points)
         out.own_speed = self.own_speed[points]
-        out.chances = self.chances[:, points]
         out.speeds = self.speeds[:, points]
         return out
 
@@ -200,27 +234,18 @@ class Tally:
                 )
         return total
 
-    def chance(self, up: int, down: int) -> Any:
-        """The chance that ``up`` given members work and ``down`` others have
-        failed."""
-        works, fails = self.leaf[:2]
-        m, total = self.size, np.zeros(self.chances.shape[1])
-        for spared, chance in enumerate(self.chances):
-            # Of those that have failed, so many were not struck.
-            for alone in range(min(down, spared - up) + 1):
-                if down - alone > m - spared:
-                    continue
-                ways = comb(down, alone) * comb(
-                    m - up - down, spared - up - alone
-                )
-                total = total + chance * (ways / comb(m, spared)) * (
-                    works**up * fails**alone
-                )
-        return total
 
-    def all_failed(self, nodes) -> Any:
-        """The chance that the members ``nodes`` have all failed."""
-        return self.chance(0, len(nodes))
+def spared(group, Q, R) -> Numbers:
+    """A group's members (see ``Numbers``) at their probabilities of failing
+    ``Q`` and of working ``R``."""
+    if not of_one_cause(group):
+        return Tally(group, Q, R)
+    fails, works, shocks = group.model._split(group.members, Q, R)
+    chances = np.zeros((len(group.members) + 1, len(Q)))
+    chances[-1] = group.model._no_shock(group.members, Q, R)
+    for struck, chance in shocks:
+        chances[len(group.members) - len(struck)] += chance
+    return Numbers(group.members, chances, Leaf(works, fails))
 
 
 class OneCause:
@@ -571,7 +596,7 @@ class Counted:
     of a largest term that holds no member. A group of an owner within the
     part, whose members the part's own may be among, is one of them too.
     Refused (``NotImplementedError``) where that takes more than ``MOST_NODES``
-    or ``MOST_VALUES``.
+    or ``MOST_VALUES``, or a group is not to be (``conditioned.countable``).
 
     The layers' first root is whether the part works. With ``cut_sets``, those
     after it are, for each of the leaves ``critical`` (a member, or a term),
@@ -590,6 +615,8 @@ class Counted:
         self.terms = self._opened(groups)
         #: The groups counted.
         self.groups = sorted(groups)
+        if not conditioned.countable.issuperset(self.groups):
+            raise NotImplementedError(_TOLD_APART)
         group_of = {Member(m): g for g in self.groups for m in groups[g]}
         leaves = self._in_order(group_of)
         # A member in no path set still tells of what has struck its group.
@@ -718,6 +745,7 @@ class Counted:
 
 
 _TOO_LARGE = "Too large to count the members of its common-cause groups."
+_TOLD_APART = "The members of a common-cause group are to be told apart."
 
 
 def orders(

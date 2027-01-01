@@ -12,6 +12,7 @@ nodes are independent: the values worked out module by module must be
 its, to rounding.
 """
 
+import copy
 import itertools
 import random
 
@@ -472,6 +473,16 @@ def test_random_diagrams_agree(seed):
     agree(random_diagram(random.Random(seed)))
 
 
+class Held:
+    """A group whose members' joint states are given."""
+
+    def __init__(self, states):
+        self.given, self.members = states, states.members
+
+    def states(self, x):
+        return self.given
+
+
 def test_over_time_agrees_with_every_combination():
     # The groups' system over time, against the times split by every
     # combination (as GroupsSystem evaluated it before #218).
@@ -481,14 +492,14 @@ def test_over_time_agrees_with_every_combination():
         values = {n: c.at(x) for n, c in curve.curves.items()}
         system = curve.system
         importance, up, down, rate, own = system.evaluate(values, x)
-        probabilities, weights, index, _ = system._split(values, x)
+        probabilities, weights, index = system.split(values, x)
         # The joint importance at the times, each pair conditioned on its
         # states in the split (#317), the curves followed to the last time
         # as the measure follows them.
         joint = rbd.joint_importance(x=x)
         to_last = _ccf_groups._groups_curve(rbd, float(x.max()))
         at_x = {n: c.at(x) for n, c in to_last.curves.items()}
-        p, w, i, _ = to_last.system._split(at_x, x)
+        p, w, i = to_last.system.split(at_x, x)
         q = {n: 1.0 - v for n, v in p.items()}
         for pair in chosen_pairs(rbd):
             for k in range(len(x)):
@@ -523,40 +534,58 @@ def test_over_time_agrees_with_every_combination():
             )
         hits = 0.0
         unreliable = rbd._system_unreliability(probabilities)
-        for group, causes in zip(system.groups, system.causes):
-            for struck, cause in causes:
+        for group in rbd.ccf_groups:
+            life, _ = _ccf_groups._ccf_rates(rbd, group)
+            for struck, cause in _ccf_chain.causes(
+                group.model, group.members, life
+            ):
                 hit = dict(probabilities)
                 for position in struck:
                     hit[group.members[position]] = np.zeros_like(weights)
                 rise = rbd._system_unreliability(hit) - unreliable
                 hits = hits + cause * total(rise)
         np.testing.assert_allclose(rate, hits, rtol=1e-9, atol=1e-18)
-        for number in range(len(system.groups)):
-            given = system.given(values, x, number)
-            count = len(system.groups[number].down)
-            chances: list = [None] * len(system.groups)
-            chances[number] = np.ones((len(x), count))
-            p, w, at, combos = system._split(values, x, chances)
-            want = np.bincount(
-                at * count + combos[number],
-                w * rbd._system_unreliability(p),
-                len(x) * count,
-            ).reshape(len(x), count)
-            np.testing.assert_allclose(given, want, rtol=1e-12)
+        # Given each combination of each group's members.
+        tables = [group.states(x).told_apart() for group in system.groups]
+        evaluation = system.at(values, x, tables)
+        for number, states in enumerate(tables):
+            given = evaluation.combinations(number, states.down)[1]
+            for at, down in enumerate(states.down):
+                tables[number] = states._replace(
+                    down=down[None, :], probabilities=np.ones((len(x), 1))
+                )
+                only = copy.copy(system)
+                only.groups = [Held(states) for states in tables]
+                p, w, i = only.split(values, x)
+                want = np.bincount(i, w * rbd._system_unreliability(p), len(x))
+                np.testing.assert_allclose(given[:, at], want, rtol=1e-12)
+            tables[number] = states
 
 
 def test_an_owner_with_too_many_combinations_refuses_first(monkeypatch):
     # Kinds of components across trains meet in one module: their groups'
-    # combinations multiply there, and past the limit it refuses before
-    # working anything out, saying what to do.
+    # combinations multiply there where the trains' are tested at different
+    # times, and past the limit it refuses before working anything out, saying what
+    # to do.
     monkeypatch.setattr(_ccf_modules, "POINTS", 1000)
-    rbd = trains(4, 3)
+    alike = trains(4, 3, life=lambda k: hidden(1e-3, 120.0))
+    nodes = {
+        name: {**spec, "inspection": {"interval": 120.0, "offset": offset}}
+        for name, spec in alike._init_args["components"].items()
+        for offset in [30.0 * int(name[-1])]
+    }
+    rbd = RepairableRBD(
+        alike._init_args["edges"], nodes, ccf_groups=alike.ccf_groups
+    )
     with pytest.raises(NotImplementedError, match="meet in one part"):
         rbd.mean_unavailability()
     with pytest.raises(
         NotImplementedError, match=r"availability\(\) or cost\(\)"
     ):
         rbd.birnbaum_importance()
+    # Tested together, how many of each kind are down is all there is to
+    # know.
+    alike.birnbaum_importance()
     # In separate modules the same groups each cost their own.
     pairs(12).mean_unavailability()
 

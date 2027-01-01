@@ -1624,6 +1624,20 @@ def decompose(
     return decomposition
 
 
+def flow_graph(
+    graph: RBDGraph,
+    input_node: Hashable,
+    output_node: Hashable,
+    aliases: Dict[Hashable, Hashable],
+) -> FlowGraph:
+    """The reduced diagram of ``graph`` for the capacity analysis, as
+    ``decompose`` gives it."""
+    shared = set(aliases) | set(aliases.values())
+    reduction = _Reduction(graph, input_node, output_node, pinned=shared)
+    reduction.run()
+    return reduction.flow_graph(aliases)
+
+
 #: A term that always works, while folding (see ``fold``).
 _WORKS = -1
 

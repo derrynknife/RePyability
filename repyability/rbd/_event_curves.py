@@ -295,21 +295,16 @@ def grouped_at(rbd: Structured, times: np.ndarray) -> Tuple[dict, list]:
     """With common-cause groups, at the ``times``: each event's
     probability of being down (one outside the groups in its own right,
     see ``down_at``; a member's from its group's chain, summed over its
-    combinations), and each group's members' joint states then (its
-    ``_ccf_chain.GroupStates``), which ``_ccf_groups._ccf_tabled``
-    conditions on."""
+    states), and each group's members' joint states then, which
+    ``_ccf_groups._ccf_tabled`` takes."""
     from repyability.rbd import _ccf_groups
-    from repyability.rbd._ccf_chain import GroupStates
 
     grouped = _ccf_groups._groups_curve(rbd, _horizon(times))
     times = _windows.at_instants([grouped], times)
     down = _curves._nodes_down_at(grouped.curves, times)
-    tables = []
-    for group in grouped.system.groups:
-        chances = np.asarray(group.probabilities(times), dtype=float)
-        tables.append(GroupStates(tuple(group.members), group.down, chances))
-        for k, member in enumerate(group.members):
-            down[member] = chances @ np.where(group.down[:, k], 1.0, 0.0)
+    tables = [group.states(times) for group in grouped.system.groups]
+    for states in tables:
+        down.update(zip(states.members, states.each()[1].T))
     return down, tables
 
 

@@ -1637,17 +1637,22 @@ class RepairableRBD(RBD):
         groups, and the components that dependencies tie together."""
         return [*self.ccf_groups, *self._tied_groups]
 
-    def _ccf_plan(self, structure) -> "_ccf_modules.Plan":
-        """Each joint group's owner in ``structure`` (the
-        decomposition, or its dual), the smallest module holding its
-        members (see ``_ccf_modules.Plan``): once for each structure."""
+    def _ccf_plan(
+        self, structure, alike: Sequence[bool] = (), cut_sets: bool = False
+    ) -> "_ccf_modules.Plan":
+        """How the joint groups are worked out in ``structure`` (the
+        decomposition, or its dual), each in the smallest module holding its
+        members, where those that are ``alike`` may be counted (see
+        ``_ccf_modules.Plan``), with ``cut_sets`` in its failed cut sets too:
+        once for each."""
         cache = self._cache.kept("ccf_plans")
-        entry = cache.get(id(structure))
+        key = (id(structure), tuple(alike), cut_sets)
+        entry = cache.get(key)
         if entry is None or entry[0] is not structure:
-            entry = cache[id(structure)] = (
-                structure,
-                _ccf_modules.Plan(structure, self._joint_groups, tabled=True),
+            plan = _ccf_modules.Plan(
+                structure, self._joint_groups, cut_sets, alike
             )
+            entry = cache[key] = (structure, plan)
         return entry[1]
 
     def _ccf_measure(

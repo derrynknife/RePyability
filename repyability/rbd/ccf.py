@@ -1175,6 +1175,13 @@ class Shocks(_Model):
 
         return causes(tuple(members), self.rate, self.p, self.lethal_rate)
 
+    def _rates(self, members: int) -> List[float]:
+        """How often a shock fails just ``k`` given ones of so many
+        ``members``, by ``k``."""
+        from .shocks import rates
+
+        return rates(members, self.rate, self.p, self.lethal_rate)
+
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Shocks) and (
             other.rate,

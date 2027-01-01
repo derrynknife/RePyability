@@ -42,22 +42,24 @@ together.
   period until one ends in the states it began in, which is the long
   run's (``OverTime._until_it_repeats``).
 
+The causes treat the members alike, so those with the same rates and the
+same tests, started alike, need not be told apart: the chain counts how many
+of each kind of them are at each level (see ``_ccf_states.Kinds``). The
+members whose tests or repairs take time each have levels of their own.
+
 In the redundancy allocation (#158) a member may have copies, which join
 its group (a ``BetaFactor`` model's ``beta`` holding at any size: its
-shared cause fails every copy of every member). A member's copies are
-alike, with the same rates, causes and tests, so the chain need only count
-how many of each member's copies are at each level (``_Counted``), and the
-member's node is down while all of them are. With one copy each, the
-counts are the members' own levels, in the same order, and the chain is
-the group's own.
+shared cause fails every copy of every member). A member's copies are a kind
+of their own, and the member's node is down while all of them are.
 """
 
 import bisect
 import copy
 import math
-from itertools import groupby, product
+from itertools import groupby
 from typing import (
     Any,
+    Callable,
     Dict,
     Hashable,
     List,
@@ -65,22 +67,29 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
-    Union,
 )
 
 import numpy as np
 import surpyval as surv
 
-from repyability.rbd._measures import gained
 from repyability.utils.vectors import ROUNDED, just_after
 
+from ._ccf_states import (
+    FOUND,
+    MISSED,
+    UP,
+    GroupStates,
+    Kinds,
+    Rates,
+    States,
+    check_size,
+    index_of,
+    rate_of,
+    states_of,
+    summed,
+)
 from ._point_availability import chain_due, last_test, nearest
 from ._two_times import two_times
-
-#: The most states a group's chain may have.
-MAX_STATES = 20_000
-
-UP, FOUND, MISSED = 0, 1, 2
 
 #: A member's levels when its tests or repairs take time (#220): off line
 #: for a test while working, under a test while failed, under repair.
@@ -94,22 +103,6 @@ LEFT = 6
 #: one of its tests (``TESTED``) or repairs (``REPAIRED``) of a fixed length,
 #: or of the repair of a fixed length under way at the start (``ENDED``).
 TEST, TESTED, REPAIRED, ENDED = 0, 1, 2, 3
-
-
-class GroupStates(NamedTuple):
-    """Which of a group's ``members`` are down in each combination
-    (``down``, one row per combination, every combination of the members
-    up or down), and each combination's probability at each time
-    (``probabilities``, one row per time, adding up to 1)."""
-
-    members: Tuple[Hashable, ...]
-    down: np.ndarray
-    probabilities: np.ndarray
-
-
-#: The members' failure rate (one, which a group's model splits), or each
-#: member's own (a sequence, to which a ``Shocks`` group's shocks add).
-Rates = Union[float, Sequence[float]]
 
 
 def causes(model, members: Sequence[Hashable], rate: Rates) -> List[tuple]:
@@ -143,97 +136,6 @@ def causes(model, members: Sequence[Hashable], rate: Rates) -> List[tuple]:
     return out
 
 
-def _states(n: int, levels: int) -> np.ndarray:
-    """Every state of ``n`` members with ``levels`` levels each, one row
-    per state (its index read in base ``levels``, the first member
-    last)."""
-    return np.array(list(product(range(levels), repeat=n)), dtype=np.int8)[
-        :, ::-1
-    ]
-
-
-def _index(states: np.ndarray, levels: int) -> np.ndarray:
-    """Each state's index (see ``_states``)."""
-    return states.astype(np.int64) @ (levels ** np.arange(states.shape[1]))
-
-
-class _Counted:
-    """The states of a group's members, ``counts[i]`` alike copies of
-    member ``i`` (see the module's notes), each copy up or down at one of
-    the levels below ``levels`` (``FOUND``, and with three ``MISSED``): a
-    state counts how many of each member's copies are ``found`` and
-    ``missed`` (one row per state, one column per member), the others
-    ``up``. Each member's counts are a digit of the state's index, the
-    first member's the lowest, its (found, missed) counts in the order
-    (0, 0), (1, 0), ... (counts, 0), (0, 1), (1, 1), ...: with one copy
-    each, the states are those of ``_states(n, levels)``, in its order."""
-
-    def __init__(self, members, counts, levels: int):
-        self.counts = counts = np.asarray(counts, dtype=np.int64)
-        options = [
-            [
-                (f, m)
-                for m in (range(c + 1) if levels == 3 else (0,))
-                for f in range(c + 1 - m)
-            ]
-            for c in counts.tolist()
-        ]
-        self.size = size = math.prod(len(o) for o in options)
-        _check_size(size, members)
-        radices = np.array([len(o) for o in options], dtype=np.int64)
-        self.strides = np.concatenate([[1], np.cumprod(radices)[:-1]]).astype(
-            np.int64
-        )
-        state = np.arange(size, dtype=np.int64)
-        n = len(counts)
-        self.found = np.empty((size, n), dtype=np.int64)
-        self.missed = np.empty((size, n), dtype=np.int64)
-        self.place = []
-        for i, (c, pairs) in enumerate(zip(counts.tolist(), options)):
-            place = np.full((c + 1, c + 1), -1, dtype=np.int64)
-            for k, (f, m) in enumerate(pairs):
-                place[f, m] = k
-            self.place.append(place)
-            digit = (state // self.strides[i]) % radices[i]
-            self.found[:, i] = np.array([f for f, _ in pairs])[digit]
-            self.missed[:, i] = np.array([m for _, m in pairs])[digit]
-        self.up = counts[None, :] - self.found - self.missed
-
-    def index(self, found: np.ndarray, missed: np.ndarray) -> np.ndarray:
-        """The index of the states with these counts."""
-        out = np.zeros(len(found), dtype=np.int64)
-        for i, place in enumerate(self.place):
-            out += place[found[:, i], missed[:, i]] * self.strides[i]
-        return out
-
-    def strike(
-        self, struck: Tuple[int, ...], level: int, own: bool
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """The state each state goes to when a cause strikes the members
-        ``struck``, to ``level``: a member's ``own`` cause one of its up
-        copies (each at the cause's rate, so the rate is as many times the
-        cause's as it has up), a shared one every up copy of each. Also
-        that multiple of the cause's rate (1 for a shared cause)."""
-        found, missed = self.found.copy(), self.missed.copy()
-        hit = found if level == FOUND else missed
-        times = np.ones(self.size)
-        for i in struck:
-            if own:
-                hit[:, i] += np.minimum(self.up[:, i], 1)
-                times = self.up[:, i].astype(float)
-            else:
-                hit[:, i] += self.up[:, i]
-        return self.index(found, missed), times
-
-    def combinations(self) -> Tuple[np.ndarray, np.ndarray]:
-        """Every combination of the members up or down (``down``, in the
-        order of ``_states(n, 2)``), a member down while every copy of it
-        is, and the combination of each state."""
-        n = len(self.counts)
-        down = _states(n, 2).astype(bool)
-        return down, _index((self.up == 0).astype(np.int8), 2)
-
-
 #: A move of a group's chain: whose it is (a member's position, for its
 #: own cause and its repairs, or ``SHARED`` for a cause that strikes more
 #: than one), and its sources, targets and rates.
@@ -241,70 +143,24 @@ Move = Tuple[int, np.ndarray, np.ndarray, np.ndarray]
 SHARED = -1
 
 
-def _revealed_moves(
-    model,
-    members: Sequence[Hashable],
-    rate: Rates,
-    repair: Rates,
-    counts: Optional[Sequence[int]] = None,
-) -> Tuple[int, List[Move]]:
-    """The moves between the states of a group whose members' failures
-    are revealed, each repaired at rate ``repair`` (independently: as many
-    repairs at once as are needed; for a ``Shocks`` group, a sequence of
-    each member's, see ``causes``), its states those of ``_Counted``
-    (with ``counts`` copies of each member, by default one: each state
-    then its own combination of the members up or down), and how many
-    states it has. Each move is labelled with whose it is (see
-    ``Move``)."""
-    n = len(members)
-    space = _Counted(members, [1] * n if counts is None else counts, 2)
-    source = np.arange(space.size)
-    out: List[Move] = []
-    for number, (struck, cause) in enumerate(causes(model, members, rate)):
-        target, times = space.strike(struck, FOUND, own=number < n)
-        moves = target != source
-        out.append(
-            (
-                number if number < n else SHARED,
-                source[moves],
-                target[moves],
-                cause * times[moves],
-            )
-        )
-    for i in range(n):
-        down = space.found[:, i] > 0
-        fixed = space.found.copy()
-        fixed[:, i] -= down.astype(np.int64)
-        out.append(
-            (
-                i,
-                source[down],
-                space.index(fixed, space.missed)[down],
-                _of(repair, i) * space.found[down, i].astype(float),
-            )
-        )
-    return space.size, out
-
-
-def _of(rates: Rates, i: int) -> float:
-    """Member ``i``'s rate: the members' one, or its own of a
-    sequence."""
-    return rates if isinstance(rates, (int, float)) else float(rates[i])
-
-
 def _revealed_flow(
-    model,
-    members: Sequence[Hashable],
-    rate: Rates,
-    repair: Rates,
-    counts: Optional[Sequence[int]] = None,
+    space: Kinds, model, rate: Rates, repair: Rates
 ) -> np.ndarray:
-    """The rates between the states of a group whose members' failures
-    are revealed (see ``_revealed_moves``)."""
-    size, moves = _revealed_moves(model, members, rate, repair, counts)
-    flow = np.zeros((size, size))
-    for _, begin, end, value in moves:
+    """The rates between the states ``space`` of a group whose members'
+    failures are revealed, each repaired at rate ``repair`` (independently: as
+    many repairs at once as are needed; a sequence of each member's for a
+    ``Shocks`` group, see ``causes``)."""
+    flow = np.zeros((space.size, space.size))
+    for hit, rates in space.strikes(model, rate):
+        begin, end, value = space.struck(hit, rates, FOUND)
         np.add.at(flow, (begin, end), value)
+    for member, kind in space.first.items():
+        down = space.found[:, kind]
+        some = np.flatnonzero(down)
+        one_up = space.put(kind, np.maximum(down - 1, 0), 0)
+        np.add.at(
+            flow, (some, one_up[some]), rate_of(repair, member) * down[some]
+        )
     return flow
 
 
@@ -314,19 +170,14 @@ def revealed(
     rate: Rates,
     repair: Rates,
     counts: Optional[Sequence[int]] = None,
-) -> GroupStates:
+    kinds: Optional[Sequence[Sequence[int]]] = None,
+) -> States:
     """The long-run states of a group whose members' failures are
     revealed, each repaired at rate ``repair`` (independently: as many
-    repairs at once as are needed), with ``counts`` copies of each member
-    (see ``_Counted``)."""
-    n = len(members)
-    stationary = gth(_revealed_flow(model, members, rate, repair, counts))
-    space = _Counted(members, [1] * n if counts is None else counts, 2)
-    combinations, combination = space.combinations()
-    grouped = np.bincount(
-        combination, weights=stationary, minlength=len(combinations)
-    )
-    return GroupStates(tuple(members), combinations, grouped[None, :])
+    repairs at once as are needed), with ``counts`` copies of each member, or
+    the ``kinds`` of them that are alike (see ``_ccf_states.Kinds``)."""
+    space = Kinds(members, kinds, 2, counts)
+    return space.read(gth(_revealed_flow(space, model, rate, repair))[None])
 
 
 def gth(flow: np.ndarray) -> np.ndarray:
@@ -679,8 +530,9 @@ _TRANSITION_BYTES = 1 << 26
 
 class _Hidden:
     """The chain of a group whose members' failures are hidden, found by
-    their tests (see ``hidden``): its states, a step of the uniformized
-    chain between tests, and where each member's test takes each state."""
+    their tests (see ``hidden``): its states (``space``), a step of the
+    uniformized chain between tests, and where each member's test takes each
+    state."""
 
     def __init__(
         self,
@@ -689,56 +541,26 @@ class _Hidden:
         rate: Rates,
         coverage: float,
         counts: Optional[Sequence[int]] = None,
+        kinds: Optional[Sequence[Sequence[int]]] = None,
     ):
-        n = len(members)
         self.partial = partial = coverage < 1.0
-        self.levels = levels = 3 if partial else 2
-        space = _Counted(
-            members, [1] * n if counts is None else counts, levels
-        )
+        self.space = space = Kinds(members, kinds, 3 if partial else 2, counts)
         self.size = size = space.size
+        #: Where each member's place is among the states' (that of the first
+        #: of a kind, for it all).
+        self.place = space.first
         # The uniformized chain: a step of it is the chance of each move in
         # a time 1 / pace.
-        source = np.arange(size)
-        #: The causes' moves, labelled (see ``Move``).
-        self.moves: List[Move] = []
-        for number, (struck, cause) in enumerate(causes(model, members, rate)):
+        flow = np.zeros((size, size))
+        for hit, rates in space.strikes(model, rate):
             for level, share in ((FOUND, coverage), (MISSED, 1.0 - coverage)):
-                if share <= 0.0 or (level == MISSED and not partial):
-                    continue
-                target, times = space.strike(struck, level, own=number < n)
-                moved = target != source
-                self.moves.append(
-                    (
-                        number if number < n else SHARED,
-                        source[moved],
-                        target[moved],
-                        cause * share * times[moved],
-                    )
-                )
-        outflow = np.zeros(size)
-        for _, begin, _, value in self.moves:
-            np.add.at(outflow, begin, value)
-        self.pace = pace = float(outflow.max()) if self.moves else 0.0
-        step = np.zeros((size, size))
-        if pace > 0.0:
-            for _, begin, end, value in self.moves:
-                np.add.at(step, (begin, end), value / pace)
+                if share > 0.0 and (level == FOUND or partial):
+                    begin, end, value = space.struck(hit, rates, level)
+                    np.add.at(flow, (begin, end), value * share)
+        outflow = flow.sum(axis=1)
+        self.pace = pace = float(outflow.max())
+        self.step = step = flow / pace if pace > 0.0 else flow
         np.fill_diagonal(step, 1.0 - outflow / pace if pace > 0.0 else 1.0)
-        self.step = step
-        # Each member's tests (of all its copies): where each state goes.
-        self.found = []
-        for i in range(n):
-            after = {}
-            for full in (False, True):
-                found, missed = space.found.copy(), space.missed.copy()
-                found[:, i] = 0
-                if full:
-                    missed[:, i] = 0
-                after[full] = space.index(found, missed)
-            self.found.append(after)
-        self.combinations, self.combination = space.combinations()
-        self.space = space
 
     def evolve(self, v: np.ndarray, dt: float, rates=()) -> np.ndarray:
         """``v exp(G dt)`` (see ``_uniformized``): ``exp(G dt)`` worked out
@@ -806,8 +628,7 @@ class _Hidden:
 
     def tested_at(self, v: np.ndarray, test: "ProofTest") -> np.ndarray:
         """``v`` after the member's test ``test``."""
-        target = self.found[test.member][test.full or not self.partial]
-        return np.bincount(target, weights=v, minlength=self.size)
+        return self.space.tested_at(v, test)
 
     def start(self) -> np.ndarray:
         """Every member up."""
@@ -815,27 +636,15 @@ class _Hidden:
         v[0] = 1.0
         return v
 
-    def _placed(self, member: int, level: int) -> np.ndarray:
-        """The state each state goes to with ``member`` put at
-        ``level``."""
-        space = self.space
-        found, missed = space.found.copy(), space.missed.copy()
-        found[:, member] = int(level == FOUND)
-        missed[:, member] = int(level == MISSED)
-        return space.index(found, missed)
+    def _put_up(self, member: int) -> np.ndarray:
+        """The state each state goes to with ``member``, and those alike, put
+        up."""
+        return self.space.put(self.place[member], 0, 0)
 
-    def placed(self, v: np.ndarray, member: int, level: int) -> np.ndarray:
-        """``v`` with ``member`` put at ``level``, whatever its level
-        was."""
-        target = self._placed(member, level)
-        return np.bincount(target, weights=v, minlength=self.size)
-
-    def started(self, known: Sequence[float], levels: dict) -> np.ndarray:
+    def started(self, known: Sequence[float]) -> np.ndarray:
         """The states at 0 from the members' states (#106): each member
         ``i`` known to be up ``known[i]`` before 0 (when it was last
-        tested and found working, or put into service), but those in
-        ``levels``, ``(level, up)``, at that level at 0 unless they are up
-        (with chance ``up``, 0 for one that is down). Each cause strikes
+        tested and found working, or put into service). Each cause strikes
         the members up since they were known up, alike, as from 0 on: from
         every member up at the earliest, the members are put up as they
         come to be known up, the causes followed between (what a member's
@@ -843,14 +652,13 @@ class _Hidden:
         cause strikes each up member whatever the others' levels are)."""
         v = self.start()
         now = -max(list(known) + [0.0])
-        for member in sorted(range(len(known)), key=lambda i: -known[i]):
+        for member in sorted(self.place, key=lambda i: -known[i]):
             v = self._uniformized(v, -known[member] - now)
             now = -known[member]
-            v = self.placed(v, member, UP)
-        v = self._uniformized(v, -now)
-        for member, (level, up) in levels.items():
-            v = up * v + (1.0 - up) * self.placed(v, member, level)
-        return v
+            v = np.bincount(
+                self._put_up(member), weights=v, minlength=self.size
+            )
+        return self._uniformized(v, -now)
 
     def _advance(self, v: np.ndarray, start: float, stop: float):
         """``v`` followed from ``start`` to ``stop``, with no test
@@ -868,13 +676,22 @@ class _Hidden:
             out[row] = v
         return out
 
-    def grouped(self, states: np.ndarray) -> np.ndarray:
-        """Each row of ``states`` summed over each combination of the
-        members up or down."""
-        out = np.zeros((len(states), len(self.combinations)))
-        for j in range(len(self.combinations)):
-            out[:, j] = states[:, self.combination == j].sum(axis=1)
-        return out
+    def read(self, states: np.ndarray) -> States:
+        """The members' joint states at each time (a row of ``states``)."""
+        return self.space.read(states)
+
+    def parted(self, states: np.ndarray, sets) -> Tuple[Any, np.ndarray]:
+        """The states with the members (by their positions) in each of
+        ``sets`` told apart from the others, as what tests and reads them, and
+        each row of ``states`` as theirs."""
+        kinds: List[List[int]] = []
+        for kind in self.space.kinds:
+            parts: Dict[tuple, List[int]] = {}
+            for i in kind:
+                parts.setdefault(tuple(i in s for s in sets), []).append(i)
+            kinds += parts.values()
+        finer = Kinds(self.space.members, kinds, self.space.levels)
+        return finer, self.space.split(states, finer)
 
 
 class Left(NamedTuple):
@@ -975,13 +792,14 @@ class _Timed(_Hidden):
         self.ladder = ladder
         self.levels = count = len(ladder)
         self.code = code = {level: k for k, level in enumerate(ladder)}
-        self.states = states = _states(n, count)
-        self.size = size = len(states)
-        _check_size(size, members)
+        self.size = size = count**n
+        check_size(size, members)
+        self.states = states = states_of(n, count)
+        self.place = {i: i for i in range(n)}
         source = np.arange(size)
 
         def index(target: np.ndarray) -> np.ndarray:
-            return _index(target, count)
+            return index_of(target, count)
 
         def moving(member: int, rules: Dict[int, Ways]) -> Moving:
             """Where each state goes with ``member`` moved by ``rules``
@@ -1101,8 +919,10 @@ class _Timed(_Hidden):
         np.fill_diagonal(step, 1.0 - outflow / pace if pace > 0.0 else 1.0)
         self.step = step
         self._outflow = outflow
-        self.combinations = _states(n, 2).astype(bool)
-        self.combination = _index((states != code[UP]).astype(np.int8), 2)
+        self.members = tuple(members)
+        #: Every combination of the members up or down, and each state's.
+        self.down = states_of(n, 2).astype(bool)
+        self.combination = index_of((states != code[UP]).astype(np.int8), 2)
         #: Each member's tests' times in a period of the calendar, and the
         #: period (see ``calendar``): where the time since a member's last
         #: test comes from.
@@ -1130,10 +950,34 @@ class _Timed(_Hidden):
             out += np.bincount(target, weights=share * v, minlength=self.size)
         return out
 
+    def _put_up(self, member: int) -> np.ndarray:
+        return self._placed(member, UP)
+
     def _placed(self, member: int, level: int) -> np.ndarray:
+        """The state each state goes to with ``member`` put at ``level``."""
         target = self.states.copy()
         target[:, member] = self.code[level]
-        return _index(target, self.levels)
+        return index_of(target, self.levels)
+
+    def down_at_start(
+        self, v: np.ndarray, member: int, level: int, up: float
+    ) -> np.ndarray:
+        """``v`` with ``member`` at ``level``, unless it is up, which it is
+        with the chance ``up``."""
+        down = np.bincount(
+            self._placed(member, level), weights=v, minlength=self.size
+        )
+        return up * v + (1.0 - up) * down
+
+    def read(self, states: np.ndarray) -> States:
+        return GroupStates(
+            self.members,
+            self.down,
+            summed(states, self.combination, len(self.down)),
+        )
+
+    def parted(self, states: np.ndarray, sets) -> Tuple[Any, np.ndarray]:
+        return self, states
 
     def set_calendar(self, tests, period: float) -> None:
         """Take each member's tests' times from ``tests`` (``ProofTest``,
@@ -1453,15 +1297,16 @@ def hidden(
     times: np.ndarray,
     counts: Optional[Sequence[int]] = None,
     timings: Optional[Sequence[Timing]] = None,
-) -> GroupStates:
+    kinds: Optional[Sequence[Sequence[int]]] = None,
+) -> States:
     """The long-run states, at each of ``times`` (in ``[0, period)``), of a
     group whose members' failures are hidden, found by ``tests`` (each
     member's, in ``(0, period]``, the schedule repeating every
     ``period``), with ``coverage`` the chance that a test finds a cause's
-    failures (a full test finds all), and ``counts`` copies of each member
-    (see ``_Counted``), tested together; or, with ``timings`` that take
-    time, one copy of each, its tests and repairs taking them (see
-    ``_Timed``)."""
+    failures (a full test finds all), and ``counts`` copies of each member,
+    tested together, or the ``kinds`` of them that are alike (see
+    ``_ccf_states.Kinds``); or, with ``timings`` that take time, its tests and
+    repairs taking them (see ``_Timed``)."""
     group = OverTime.hidden(
         model,
         members,
@@ -1472,8 +1317,9 @@ def hidden(
         timings,
         Start(stationary=True),
         counts,
+        kinds,
     )
-    return GroupStates(group.members, group.down, group.long_run(times))
+    return group.long_run(times)
 
 
 class Start(NamedTuple):
@@ -1498,12 +1344,18 @@ class OverTime:
     0, or from their states (``Start``, #106) (see ``probabilities``):
     from its chain followed by uniformization (``revealed`` failures), or
     (``hidden``) through its tests' first periods, until the states repeat
-    the long run's every period."""
+    the long run's every period. ``read`` gives the members' joint states
+    from the chain's (each time's a row)."""
 
-    def __init__(self, members, combinations, settle: float, period):
+    def __init__(
+        self,
+        members,
+        read: Callable[[np.ndarray], States],
+        settle: float,
+        period,
+    ):
         self.members = tuple(members)
-        #: Which members are down in each combination (see GroupStates).
-        self.down = combinations
+        self._read = read
         self.settle = settle
         self.period = period
         self._chain: Any = None
@@ -1518,10 +1370,13 @@ class OverTime:
         #: time (see ``_until_it_repeats``).
         self._early: Any = None
         self._late: Any = None
-        #: The chain's moves, labelled (see ``Move``), and the combination
-        #: of the members up or down of each of its states (#199).
-        self.moves: List[Move] = []
-        self.combination = np.arange(len(combinations))
+        #: The chain's moves, labelled (see ``Move``), where the causes and
+        #: the members' repairs are not all there is to them (#199): with the
+        #: members down in each combination that it has of them, and that of
+        #: each of its states.
+        self.moves: Optional[List[Move]] = None
+        self.down = np.empty((0, len(self.members)), dtype=bool)
+        self.combination = np.empty(0, dtype=np.int64)
         #: The rate at which each member (columns) fails in each
         #: combination, where the others' states set it (see
         #: ``_tied_chain``) and no causes strike.
@@ -1536,33 +1391,28 @@ class OverTime:
         repair: Rates,
         uniformized,
         start: Optional[Start] = None,
+        kinds: Optional[Sequence[Sequence[int]]] = None,
     ) -> "OverTime":
         """A group whose failures are revealed (see ``revealed``), its
         chain followed by ``uniformized(generator, start, steady,
         vectors)`` (a ``_chain_transient.Uniformized``): from every
         member up, or from ``start`` (its long run, or each member up or
         in a repair by its chance)."""
-        size, moves = _revealed_moves(model, members, rate, repair)
-        flow = np.zeros((size, size))
-        for _, begin, end, value in moves:
-            np.add.at(flow, (begin, end), value)
-        steady = gth(flow)
-        generator = flow.copy()
-        np.fill_diagonal(generator, 0.0)
+        space = Kinds(members, kinds, 2)
+        generator = _revealed_flow(space, model, rate, repair)
+        steady = gth(generator)
         np.fill_diagonal(generator, -generator.sum(axis=1))
         if start is not None and start.stationary:
             initial = steady
         else:
-            up = np.ones(len(members)) if start is None else np.array(start.up)
-            down = _states(len(members), 2)
-            initial = np.where(down, 1.0 - up, up).prod(axis=1)
-        chain = uniformized(generator, initial, steady, np.identity(size))
-        out = cls(
-            members, _states(len(members), 2).astype(bool), chain.settle, None
+            initial = space.started(
+                [1.0] * len(members) if start is None else start.up
+            )
+        chain = uniformized(
+            generator, initial, steady, np.identity(space.size)
         )
+        out = cls(members, space.read, chain.settle, None)
         out._chain = chain
-        out._tests = None
-        out.moves = moves
         return out
 
     @classmethod
@@ -1577,39 +1427,38 @@ class OverTime:
         timings: Optional[Sequence[Timing]] = None,
         start: Optional[Start] = None,
         counts: Optional[Sequence[int]] = None,
+        kinds: Optional[Sequence[Sequence[int]]] = None,
     ) -> "OverTime":
         """A group whose failures are hidden (see ``hidden``): with
         ``timings`` that take time, its tests' and repairs' ends
         among its tests. From every member up at 0, or from ``start``: its
         long run at 0 (on the calendar of ``tests``), or the states its
         members' give (see ``_Hidden.started``)."""
-        chain: _Hidden
         lefts = {} if start is None else start.lefts
+        timed = None
         if _timed(timings) or lefts:
-            chain = _Timed(model, members, rate, coverage, timings, lefts)
+            timed = _Timed(model, members, rate, coverage, timings, lefts)
             tests = timed_events(tests, timings, period)
-            chain.set_calendar(tests, period)
+            timed.set_calendar(tests, period)
         else:
-            chain = _Hidden(model, members, rate, coverage, counts)
             timings = None
-        out = cls(members, chain.combinations, 0.0, float(period))
+        chain = timed or _Hidden(model, members, rate, coverage, counts, kinds)
+        out = cls(members, chain.read, 0.0, float(period))
         out._chain = chain
         out._tests = sorted(tests)
         out._calendar = _Calendar(out._tests, timings, out.period)
         out._timings = timings
-        out.moves = chain.moves
-        out.combination = chain.combination
         v, once = chain.start(), []
         if start is not None and start.stationary:
             v = out._until_it_repeats(v, early=False)
         elif start is not None:
-            v = chain.started(
-                start.known,
-                {
-                    member: (left.level, start.up[member])
-                    for member, left in lefts.items()
-                },
-            )
+            v = chain.started(start.known)
+        if timed is not None:
+            out.moves, out.down = timed.moves, timed.down
+            out.combination = timed.combination
+            for member, left in lefts.items():
+                up = start.up[member]  # type: ignore[union-attr]
+                v = timed.down_at_start(v, member, left.level, up)
             once = started_ends(lefts)
             out._once = [e for e in once if lefts[e.member].end is not None]
         out._until_it_repeats(v, once)
@@ -1730,20 +1579,23 @@ class OverTime:
         values[~early] = self._followed(marks, since, *self._late)
         return _shares(values)
 
-    def long_run(self, times) -> np.ndarray:
-        """Each combination's probability (columns) at each of ``times``
-        (rows) of a period in the long run, for a group whose failures are
-        hidden: at a test's time, after it."""
+    def long_run(self, times) -> States:
+        """The members' joint states at each of ``times`` of a period in the
+        long run, for a group whose failures are hidden: at a test's time,
+        after it."""
         times = np.asarray(times, dtype=float).ravel()
-        return self.grouped(_shares(self._from_marks(times, *self._late)))
+        return self._read(_shares(self._from_marks(times, *self._late)))
 
-    def probabilities(self, x) -> np.ndarray:
-        """Each combination's probability (columns) at each time ``x``
-        (rows): at a test's time, after it."""
-        values = self.raw(x)
-        if self._tests is not None:
-            values = self._chain.grouped(values)
-        return values
+    def states(self, x) -> States:
+        """The members' joint states at each time ``x``: at a test's time,
+        after it."""
+        return self._read(self.raw(x))
+
+    def parted(self, x, sets) -> Tuple[Any, np.ndarray]:
+        """For a group whose failures are hidden, the chain's states at the
+        times ``x``, with the members in ``sets`` told apart (see
+        ``_Hidden.parted``)."""
+        return self._chain.parted(self.raw(x), sets)
 
     def staged(self, times, just, back) -> "_Staged":
         """The members' joint states at each of ``times`` partway through
@@ -1753,30 +1605,24 @@ class OverTime:
         (the tests in no time, and the ends of tests and repairs) only those
         of the members ``back``."""
         times, just = np.asarray(times), np.asarray(just)
-        values = self.raw(just)
+        due = []
         stops = [t.test.takes_time for t in self._timings or ()]
         for event in sorted((self._tests or []) + self._once):
-            starts = event.kind == TEST and stops and stops[event.member]
-            if self.members[event.member] in back:
-                move = self._chain.tested_at
-            elif starts:
-                move = self._chain.taken_off
-            else:
-                continue
-            ago = times - event.time
-            if event.kind != ENDED:
-                ago = ago - self.period * np.round(ago / self.period)
-            due = (np.abs(ago) <= times - just) & (times > 0.0)
-            for row in np.flatnonzero(due):
-                values[row] = move(values[row], event)
-        return _Staged(self.members, self.down, self.grouped(values))
-
-    def grouped(self, values: np.ndarray) -> np.ndarray:
-        """The chain's states' probabilities (rows of ``values``) summed
-        over each combination of the members up or down."""
-        if self._tests is None:
-            return values
-        return self._chain.grouped(values)
+            ends = self.members[event.member] in back
+            if ends or (event.kind == TEST and stops and stops[event.member]):
+                ago = times - event.time
+                if event.kind != ENDED:
+                    ago = ago - self.period * np.round(ago / self.period)
+                now = (np.abs(ago) <= times - just) & (times > 0.0)
+                due += [(row, event, ends) for row in np.flatnonzero(now)]
+        if not due:
+            return _Staged(self.states(just))
+        own = [i for i, member in enumerate(self.members) if member in back]
+        chain, values = self.parted(just, [own])
+        for row, event, ends in due:
+            move = chain.tested_at if ends else chain.taken_off
+            values[row] = move(values[row], event)
+        return _Staged(chain.read(values))
 
     def tests(self, stop: float) -> dict:
         """The tests in ``(0, stop]``: each time's, as a list of
@@ -1791,14 +1637,6 @@ class OverTime:
             ):
                 if 0.0 < time <= stop:
                     out.setdefault(time, []).extend(tests)
-        return out
-
-    def tested(self, values: np.ndarray, tests) -> np.ndarray:
-        """The chain's states' probabilities (rows of ``values``) after
-        ``tests``."""
-        out = np.array(values, dtype=float)
-        for test in tests:
-            out = np.vstack([self._chain.tested_at(row, test) for row in out])
         return out
 
     def jump_times(self, stop: float) -> np.ndarray:
@@ -1890,12 +1728,10 @@ class _Staged(NamedTuple):
     happens to them then (see ``OverTime.staged``), read as an
     ``OverTime`` is at those times."""
 
-    members: tuple
-    down: np.ndarray
-    table: np.ndarray
+    table: States
 
-    def probabilities(self, x) -> np.ndarray:
-        assert len(x) == len(self.table)
+    def states(self, x) -> States:
+        assert len(x) == len(self.table.probabilities)
         return self.table
 
 
@@ -1907,8 +1743,8 @@ SPLIT_VALUES = 1 << 27
 
 def check_split(times: int, counts, values: int, what: str, groups) -> None:
     """Refuse, before anything is built, to split each of ``times`` times
-    by every combination of the groups' states (``counts``, each group's
-    number of combinations) where the points would take more than
+    by every combination of the states of ``groups`` (each one's members, and
+    ``counts``, how many states it has) where the points would take more than
     ``SPLIT_VALUES`` values (``values`` at each point): ``what`` is the
     analysis that would."""
     points = times * math.prod(counts)
@@ -1916,7 +1752,7 @@ def check_split(times: int, counts, values: int, what: str, groups) -> None:
         return
     raise NotImplementedError(
         f"{what} takes every combination of the states of the components "
-        f"in {[list(group.members) for group in groups]} at once: "
+        f"in {[list(members) for members in groups]} at once: "
         f"{math.prod(counts):,} of them, at each of "
         f"{times:,} times, too many to work out exactly (more than "
         f"{SPLIT_VALUES:,} values). The long-run values, the importance "
@@ -1924,15 +1760,6 @@ def check_split(times: int, counts, values: int, what: str, groups) -> None:
         "its own module instead. Simulate the system with availability() "
         "or cost(), which take the groups in."
     )
-
-
-def _check_size(size: int, members) -> None:
-    if size > MAX_STATES:
-        raise NotImplementedError(
-            f"The common-cause group of {list(members)} has {size} joint "
-            f"states, more than the {MAX_STATES} worked out exactly: split "
-            "it, or leave it out."
-        )
 
 
 class _GroupsCurve:
@@ -1973,10 +1800,10 @@ class GroupsSystem:
     availability, and each other node's Birnbaum importance, are the
     averages over the combinations, as in the long run (see
     ``RepairableRBD._with_ccf_groups``). Each cause strikes at its rate
-    (``causes``, by group, see ``causes``) and fails the members it names
-    that are up: the system's failures by the groups' members are each
-    cause's rate times the rise in its unavailability that the cause makes
-    then. Components that dependencies tie together fail each at the rate
+    (``causes``, by group, see ``_ccf_states.cause_rates``) and fails the
+    members it names that are up: the system's failures by the groups' members
+    are each cause's rate times the rise in its unavailability that the cause
+    makes then. Components that dependencies tie together fail each at the rate
     it has in each combination (``OverTime.failing``), by the rise it makes
     there."""
 
@@ -1988,18 +1815,13 @@ class GroupsSystem:
         self.method = method
         self.served = [m for group in self.groups for m in group.members]
         #: What the system's failures by the groups' causes are counted
-        #: under (see ``caused``).
-        self.cause_keys = list(
-            dict.fromkeys(
-                key
-                for group, by in zip(self.groups, self.causes)
-                for key in (
-                    [self._key(group, struck) for struck, _ in by]
-                    if group.failing is None
-                    else group.members
-                )
-            )
-        )
+        #: under (see ``caused``): each member, for its own, and the group,
+        #: for those that strike more than one.
+        self.cause_keys: List[Hashable] = []
+        for group, (_, shared) in zip(self.groups, self.causes):
+            self.cause_keys += group.members
+            if np.any(shared):
+                self.cause_keys.append(group.members)
         #: For the pieces of the integrals: the groups' knots and settling.
         self.curve = _GroupsCurve(self.groups)
 
@@ -2018,62 +1840,13 @@ class GroupsSystem:
         out.groups = [group.staged(times, just, back) for group in self.groups]
         return out
 
-    def _split(self, values: dict, x: np.ndarray, chances=None):
-        """The points at the times ``x`` split by the groups' combinations:
-        each node's probability at each point, each point's probability,
-        its time's position in ``x``, and each group's combination there.
-        ``chances`` gives a group's combinations' probabilities at the
-        times (rows), where not None, in place of its own. For the
-        capacity over time, which takes the nodes' joint states: it
-        refuses where the points would be too many (see
-        ``check_split``)."""
-        from . import _windows
-
-        size = len(x)
-        probabilities = _windows._filled(
-            self.rbd, values, size, self.working, self.broken
-        )
-        check_split(
-            size,
-            [len(group.down) for group in self.groups],
-            len(probabilities),
-            "The capacity over time",
-            self.groups,
-        )
-        index, weights = np.arange(size), np.ones(size)
-        combinations: List[np.ndarray] = []
-        for number, group in enumerate(self.groups):
-            given = None if chances is None else chances[number]
-            table = group.probabilities(x) if given is None else given
-            count = table.shape[1]
-            mass = (weights[:, None] * table[index, :]).ravel()
-            keep = mass > 0.0
-            weights = mass[keep]
-            points = len(index)
-            probabilities = {
-                node: np.repeat(
-                    np.broadcast_to(np.asarray(v, dtype=float), (points,)),
-                    count,
-                )[keep]
-                for node, v in probabilities.items()
-            }
-            combinations = [np.repeat(c, count)[keep] for c in combinations]
-            combinations.append(np.tile(np.arange(count), points)[keep])
-            for k, member in enumerate(group.members):
-                down = np.tile(group.down[:, k], points)[keep]
-                probabilities[member] = np.where(down, 0.0, 1.0)
-            index = np.repeat(index, count)[keep]
-        return probabilities, weights, index, combinations
-
-    def _evaluation(
-        self, values: dict, x: np.ndarray, chances=None, failures=None
-    ):
+    def at(self, values: dict, x: np.ndarray, tables=None, failures=None):
         """The system at the times ``x`` (see
         ``RepairableRBD._ccf_tabled``): each node outside the groups up
         with the probability ``values[node]`` then, and down with
         ``failures[node]`` (one less, by default), and each group's
-        members in each of their combinations with its probability then
-        (``chances[number]``, where given, in place of its chain's)."""
+        members in their joint states then (``tables``, where given, in place
+        of their chains')."""
         from . import _ccf_groups, _windows
 
         size = len(x)
@@ -2089,17 +1862,12 @@ class GroupsSystem:
         )
         q = {node: 1.0 - value for node, value in p.items()}
         q.update(over(failures or {}))
-        tables = []
-        for number, group in enumerate(self.groups):
-            given = None if chances is None else chances[number]
-            table = np.asarray(
-                group.probabilities(x) if given is None else given,
-                dtype=float,
-            )
-            tables.append(GroupStates(group.members, group.down, table))
-            for k, member in enumerate(group.members):
-                p[member] = table @ np.where(group.down[:, k], 0.0, 1.0)
-                q[member] = table @ np.where(group.down[:, k], 1.0, 0.0)
+        if tables is None:
+            tables = [group.states(x) for group in self.groups]
+        for states in tables:
+            up, down = states.each()
+            p.update(zip(states.members, up.T))
+            q.update(zip(states.members, down.T))
         return _ccf_groups._ccf_tabled(self.rbd, p, q, tables)
 
     def probabilities(
@@ -2110,7 +1878,7 @@ class GroupsSystem:
         ``values[node]`` and down with ``failures[node]`` (see
         ``evaluate``)."""
         x = np.asarray(x, dtype=float).ravel()
-        up, down = self._evaluation(values, x, failures=failures).system()
+        up, down = self.at(values, x, failures=failures).system()
         return self._clipped(up, down)
 
     def _clipped(self, up, down) -> Tuple[np.ndarray, np.ndarray]:
@@ -2123,7 +1891,7 @@ class GroupsSystem:
         """Each node outside the groups' Birnbaum importance at the times
         ``x`` (see ``evaluate``)."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self._evaluation(values, x, failures=failures)
+        evaluation = self.at(values, x, failures=failures)
         return self._importance(evaluation, values, *evaluation.system())
 
     @staticmethod
@@ -2139,45 +1907,24 @@ class GroupsSystem:
             out[node] = np.where(down <= up, down_0 - down_1, up_1 - up_0)
         return out
 
-    def availability(self, values: dict, chances: list) -> np.ndarray:
+    def availability(self, values: dict, tables: list) -> np.ndarray:
         """The system's availability at each row, with each node outside
         the groups up with the probability ``values[node]`` and each
-        group's members in each combination with the probabilities
-        ``chances[number]`` (one row each)."""
-        rows = len(chances[0]) if chances else 1
-        evaluation = self._evaluation(values, np.zeros(rows), chances)
+        group's members in their joint states ``tables`` (one row each)."""
+        rows = len(tables[0].probabilities) if tables else 1
+        evaluation = self.at(values, np.zeros(rows), tables)
         return 1.0 - evaluation.system()[1]
 
-    def given(self, values: dict, x: np.ndarray, number: int) -> np.ndarray:
-        """The system's unavailability at the times ``x`` (rows) with the
-        group ``number``'s members in each of their combinations (columns),
-        the other groups' as at the times, and each node outside the groups
-        up with the probability ``values[node]``."""
-        x = np.asarray(x, dtype=float).ravel()
-        evaluation = self._evaluation(values, x)
-        return evaluation.combinations(number, self.groups[number].down)[1]
-
-    @staticmethod
-    def _key(group, struck: Sequence[int]):
-        """What a cause that strikes the members at ``struck`` is counted
-        under."""
-        members = tuple(group.members)
-        return members[struck[0]] if len(struck) == 1 else members
-
-    def _causes(self, evaluation, now) -> dict:
+    def _causes(self, evaluation) -> dict:
         """The rate of the system's failures by each cause (see
-        ``caused``), not clipped at 0, from its probabilities of being up
-        and down ``now``."""
+        ``caused``), not clipped at 0."""
         out: dict = {}
         for number, group in enumerate(self.groups):
             if group.failing is not None:
                 rates = evaluation.failures(number, group.failing)
                 out.update(zip(group.members, rates.T))
-            for struck, cause in self.causes[number]:
-                hit = {group.members[position]: False for position in struck}
-                rise = gained(now, evaluation.system(hold=hit))
-                key = self._key(group, struck)
-                out[key] = out.get(key, 0.0) + cause * rise
+                continue
+            out.update(evaluation.caused(number, *self.causes[number]))
         return out
 
     def caused(
@@ -2188,11 +1935,10 @@ class GroupsSystem:
         each group's causes that strike more than one member under the
         tuple of its members."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self._evaluation(values, x, failures=failures)
-        now = evaluation.system()
+        evaluation = self.at(values, x, failures=failures)
         return {
             key: np.maximum(v, 0.0)
-            for key, v in self._causes(evaluation, now).items()
+            for key, v in self._causes(evaluation).items()
         }
 
     def evaluate(
@@ -2207,11 +1953,11 @@ class GroupsSystem:
         conditioned on within the smallest module holding its members (see
         ``RepairableRBD._ccf_tabled``, #218)."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self._evaluation(values, x, failures=failures)
+        evaluation = self.at(values, x, failures=failures)
         up, down = evaluation.system()
         importance = self._importance(evaluation, values, up, down)
         rate: Any = np.zeros(len(x))
-        for value in self._causes(evaluation, (up, down)).values():
+        for value in self._causes(evaluation).values():
             rate = rate + value
         own = {member: evaluation.failing(member) for member in self.served}
         up, down = self._clipped(up, down)

@@ -356,11 +356,12 @@ def test_with_common_causes_a_member_is_conditioned_on_its_state():
     # group's joint states at each time (a with b, through the cause).
     groups = _ccf_groups._groups_over_time(rbd)
     (group,) = groups
-    chances = group.probabilities(times)
+    states = group.states(times).told_apart()
+    chances = states.probabilities
     c_up = _ccf_groups._groups_curve(rbd, 200.0).curves["c"].at(times)
     position = list(group.members).index("a")
-    a_up = ~group.down[:, position]
-    b_up = ~group.down[:, 1 - position]
+    a_up = ~states.down[:, position]
+    b_up = ~states.down[:, 1 - position]
     # P(system up | a up) - P(system up | a down): with a up the system
     # needs c alone; with a down, b and c.
     p_a_up = chances[:, a_up].sum(axis=1)

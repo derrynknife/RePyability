@@ -143,22 +143,11 @@ def _grouped(
     with ``weights``, or at each time without (see
     ``RepairableRBD._ccf_measure``); ``held`` are the nodes held up or
     down."""
-    from . import _ccf_chain
-
-    tables = [
-        _ccf_chain.GroupStates(
-            tuple(group.members), group.down, group.probabilities(x)
-        )
-        for group in groups
-    ]
-    for table in tables:
-        for k, member in enumerate(table.members):
-            p[member] = table.probabilities @ np.where(
-                table.down[:, k], 0.0, 1.0
-            )
-            q[member] = table.probabilities @ np.where(
-                table.down[:, k], 1.0, 0.0
-            )
+    tables = [group.states(x) for group in groups]
+    for states in tables:
+        up, down = states.each()
+        p.update(zip(states.members, up.T))
+        q.update(zip(states.members, down.T))
     return rbd._ccf_measure(
         spec.name,
         (p, q, tables),

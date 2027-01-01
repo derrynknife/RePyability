@@ -33,6 +33,7 @@ from repyability.rbd import (
     _importance_time,
     _in_step,
     _long_run,
+    _measures,
     _near_a_guarantee,
     _rates,
     _sensitivity,
@@ -566,16 +567,19 @@ def _groups_rates(
     rate. A group's members' states move by its chain, ``p_g'(t) =
     p_g(t) Q_g``, so its part is ``p_g(t) Q_g a_g(t)``, ``a_g(t)`` the
     system's availability with the group in each of its states then.
-    Split by whose each move is (``_ccf_chain.Move``), ``Q_g`` gives
-    each member the part of its own cause and its repairs, and the
-    group, under the tuple of its members, that of its causes that
-    strike more than one. The jumps are split by ``_groups_jumps``."""
+    Split by whose each move is, ``Q_g`` gives each member the part of its
+    own cause and its repairs, and the group, under the tuple of its
+    members, that of its causes that strike more than one: from the states
+    of the chain where it gives its moves (``_ccf_chain.Move``), and else
+    from the rates of the causes, and of the repairs, which put up a member
+    that is down. The jumps are split by ``_groups_jumps``."""
     _ccf_groups._require_free_groups(rbd, working, broken)
     _ccf_groups._require_groups_over_time(rbd, states)
     curve = _ccf_groups._groups_curve(
         rbd, 1.01 * scale, working, broken, "p", states
     )
     curves, system = curve.curves, curve.system
+    repairs = [_ccf_groups._repair_rates(rbd, g) for g in rbd._joint_groups]
 
     def rates(x: np.ndarray) -> dict:
         values = {
@@ -587,10 +591,20 @@ def _groups_rates(
             node: importance[node] * _rates.derivative(c, x, scale)
             for node, c in curves.items()
         }
+        evaluation = system.at(values, x)
+        now = evaluation.system()
         for number, group in enumerate(system.groups):
+            if group.moves is None:
+                causes = system.causes[number]
+                for key, rise in evaluation.caused(number, *causes).items():
+                    parts[key] = -rise
+                for member, repair in repairs[number].items():
+                    up = evaluation.system(hold={member: True})
+                    parts[member] -= repair * _measures.gained(now, up)
+                continue
             # The system's unavailability with the group in each of its
             # combinations, and the group's chain's states.
-            down = system.given(values, x, number)
+            down = evaluation.combinations(number, group.down)[1]
             chances = group.raw(x)
             for label, begin, end, rate in group.moves:
                 key = (
@@ -706,7 +720,7 @@ def _shapley(
             ).astype(float)
         else:
             values[node] = np.full(len(subsets), high[node])
-    chances = []
+    tables = []
     just = np.array([np.nextafter(time, -np.inf)])
     for number, group in enumerate(system.groups):
         mine = [
@@ -715,19 +729,23 @@ def _shapley(
             if test is not None and who == number
         ]
         if not mine:
-            chances.append(
-                np.repeat(
-                    group.probabilities(np.array([time])), len(subsets), 0
+            states = group.states(np.array([time]))
+            tables.append(
+                states._replace(
+                    probabilities=np.repeat(
+                        states.probabilities, len(subsets), axis=0
+                    )
                 )
             )
             continue
-        start = group.raw(just)
-        table = np.empty((len(subsets), len(group.down)))
+        chain, start = group.parted(just, [[test.member] for _, test in mine])
+        table = np.repeat(start, len(subsets), axis=0)
         for subset in subsets:
-            done = [test for j, test in mine if (subset >> j) & 1]
-            table[subset] = group.grouped(group.tested(start, done))[0]
-        chances.append(table)
-    worth = system.availability(values, chances)
+            for j, test in mine:
+                if (subset >> j) & 1:
+                    table[subset] = chain.tested_at(table[subset], test)
+        tables.append(chain.read(table))
+    worth = system.availability(values, tables)
     out = np.zeros(count)
     weight = [
         math.factorial(k)

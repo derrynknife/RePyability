@@ -21,6 +21,7 @@ import numpy as np
 from repyability.rbd import (
     _ccf_chain,
     _ccf_groups,
+    _ccf_states,
     _chain_transient,
     _crews,
     _curves,
@@ -261,17 +262,6 @@ def _nodes_at(
     return up, down
 
 
-def _failing_in(probabilities: dict, failures: dict, index: np.ndarray):
-    """The nodes' probabilities of failing at points split by the
-    common-cause groups' combinations: a member is up or down for certain,
-    and any other node fails as ``failures`` say at the point's time
-    (``index``)."""
-    return {
-        node: failures[node][index] if node in failures else 1.0 - up
-        for node, up in probabilities.items()
-    }
-
-
 def _capacity_at(rbd, curve, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """This RBD's capacity distribution at the times ``x``, as a node of
     another, from its curve over time (see ``_nested_curve``, with
@@ -293,7 +283,7 @@ def capacity_distribution(
     broken_nodes: Optional[Collection[Hashable]],
 ) -> CapacityDistribution:
     """See ``RepairableRBD.capacity_distribution``."""
-    probabilities, failures, weights = _long_run_nodes(
+    probabilities, failures, weights, groups = _long_run_nodes(
         rbd, working_nodes, broken_nodes
     )
     working_nodes = set(working_nodes or ())
@@ -309,21 +299,29 @@ def capacity_distribution(
             broken_nodes,
         )
     levels, rows = rbd._capacity_arrays(
-        arrays, size, own, rbd._node_arrays(failures, failures=True)[0]
+        arrays,
+        size,
+        own,
+        rbd._node_arrays(failures, failures=True)[0],
+        groups,
     )
     return CapacityDistribution(levels, rows @ weights)
 
 
 def _long_run_nodes(
     rbd, working_nodes, broken_nodes
-) -> Tuple[dict, dict, np.ndarray]:
+) -> Tuple[dict, dict, np.ndarray, list]:
     """Every node's probabilities of working and of being down, each in its
     own right, at the points that the long run is averaged over, and the
     points' weights (see ``_long_run._long_run_unavailabilities``); with
-    common-cause groups, at each time and combination of their states."""
+    common-cause groups, at the points of ``_split``, and the groups it
+    counts."""
     if rbd._crews_couple() or not rbd._joint_groups:
-        return _long_run._long_run_unavailabilities(
-            rbd, working_nodes, broken_nodes
+        return (
+            *_long_run._long_run_unavailabilities(
+                rbd, working_nodes, broken_nodes
+            ),
+            [],
         )
     _ccf_groups._require_ccf_long_run(rbd)
     times, weights = _long_run._long_run_grid(rbd)
@@ -331,13 +329,57 @@ def _long_run_nodes(
     up = rbd._probabilities_with_overrides(up, working_nodes, broken_nodes)
     down = rbd._failures_with_overrides(down, working_nodes, broken_nodes)
     _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
+    tables = [
+        _ccf_groups._group_states(rbd, group, times)
+        for group in rbd._joint_groups
+    ]
+    return _split(rbd, up, down, weights, tables, "distribution")[:4]
+
+
+def _split(
+    rbd, up: dict, down: dict, weights: np.ndarray, tables: list, what: str
+) -> Tuple[dict, dict, np.ndarray, list, np.ndarray]:
+    """The points at which the nodes work and are down with the probabilities
+    ``up`` and ``down``, split by the joint states ``tables`` of the
+    common-cause groups' members (see ``_ccf_groups._with_ccf_groups``):
+    every node's probabilities at each point, the points' ``weights``, and
+    the point that each came from. But a group whose members are alike is not
+    split by: how many of them are up is all there is to know
+    (``capacity.Spared``)."""
+    counted: list = []
+    apart: list = []
+    for states in tables:
+        alike = isinstance(states, _ccf_states.NumbersDown)
+        (counted if alike else apart).append(states)
     probabilities, _, weights, index = _ccf_groups._with_ccf_groups(
-        rbd, times, up, None, weights, what="The capacity distribution"
+        rbd,
+        weights,
+        up,
+        None,
+        weights,
+        apart,
+        what=f"The capacity {what}",
     )
-    for group in rbd._joint_groups:
-        for member in group.members:
-            del down[member]
-    return probabilities, _failing_in(probabilities, down, index), weights
+    members = {m for states in tables for m in states.members}
+    failures = {
+        node: (
+            down[node][index]
+            if node in down and node not in members
+            else 1.0 - value
+        )
+        for node, value in probabilities.items()
+    }
+    groups = []
+    for states in counted:
+        groups.append(
+            _capacity.Spared(
+                states.members, states.probabilities[index, ::-1].T
+            )
+        )
+        for member in states.members:
+            probabilities[member] = np.ones(len(index))
+            failures[member] = np.zeros(len(index))
+    return probabilities, failures, weights, groups, index
 
 
 def _require_capacity_models(rbd) -> None:
@@ -445,11 +487,23 @@ def _groups_capacity_rows(
 
     size = len(x)
     up, down = _nodes_at(rbd, curves, x, working_nodes, broken_nodes)
-    up = {node: up[node] for node in curves}
-    probabilities, weights, index, _ = system._split(up, x)
+    up = _windows._filled(
+        rbd,
+        {node: up[node] for node in curves},
+        size,
+        system.working,
+        system.broken,
+    )
+    probabilities, failures, weights, groups, index = _split(
+        rbd,
+        up,
+        down,
+        np.ones(size),
+        [group.states(x) for group in system.groups],
+        "over time",
+    )
     points = len(index)
     arrays, _ = rbd._node_arrays(probabilities)
-    failures = _failing_in(probabilities, down, index)
     own = {}
     for node, model in rbd._capacity_models().items():
         if node in broken_nodes:
@@ -470,7 +524,11 @@ def _groups_capacity_rows(
             broken_nodes,
         )
     levels, rows = rbd._capacity_arrays(
-        arrays, points, own, rbd._node_arrays(failures, failures=True)[0]
+        arrays,
+        points,
+        own,
+        rbd._node_arrays(failures, failures=True)[0],
+        groups,
     )
     out = np.array(
         [np.bincount(index, weights * row, size) for row in rows]
