@@ -152,13 +152,13 @@ the others, as fault tree programs
 ([SCRAM](https://github.com/rakhimov/scram/blob/develop/src/ccf_group.cc),
 [RiskSpectrum](https://www.iapsam.org/psam12/proceedings/paper/paper_473_1.pdf))
 and the Open-PSA format take it. With `shocks="exclusive"` one shared cause
-strikes the group at most, which was the default up to 0.23. The published
+strikes the group at most, which was the default up to 0.23. In the published
 formulas
 ([NUREG/CR-5485](https://nrcoe.inl.gov/publicdocs/CCF/NUREGCR-5485_Guidelines%20on%20Modeling%20Common-Cause%20Failures%20in%20PRA.pdf))
-are between the two: two causes that share a member never strike together, and
-two that do not may. For three members any two share one, so the formulas are
-those of exclusive causes. For four they are not: one cause may fail `a` and
-`b` and another `c` and `d`.
+two causes that share a member never strike together, and two that do not
+may. For three members any two share one, so the formulas are those of
+exclusive causes. For four they are neither's: one cause may fail `a` and `b`
+while another fails `c` and `d`, but not `b` and `c`.
 
 All of them agree to first order in `Q`, and mostly to the eye:
 
