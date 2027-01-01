@@ -1,3 +1,4 @@
+import RepyabilityProofs.ByNumberProof
 import RepyabilityProofs.Calculate
 import RepyabilityProofs.FoldProof
 import Mathlib.Algebra.Order.Ring.Rat
@@ -310,6 +311,19 @@ theorem drawnTwice_value {pivot : Finset (Finset (Term ℕ)) → Term ℕ} (hp :
     (topological_of_isOrdered (D := drawnTwice) (order := [0, 1, 3, 2]) (by decide))
   rw [values_eq drawnTwice_valid h hp fun _ _ => by norm_num, h1, h2]
   decide +kernel
+
+/-! ### Counting how many are struck -/
+
+/-- Two of three parts are needed. Each fails on its own with chance 1/10, and a cause strikes any
+given two of them with 1/50, and all three with 1/25. So none is struck with 9/10, one alone never
+is, and with two struck or three the system is down: 9/10 (0.9 ^ 3 + 3 0.9 ^ 2 0.1) = 0.8748. -/
+theorem counted_value :
+    byNumber (fun _ : Fin 3 => some ()) (fun _ => 3) (fun _ n => [1 / 25, 3 / 50, 0, 9 / 10].getD n 0)
+      (fun _ => (9 / 10 : ℚ)) (fun _ => 1 / 10) [0, 1, 2]
+      (fun works => works 0 ∧ works 1 ∨ works 0 ∧ works 2 ∨ works 1 ∧ works 2) (fun _ => 0) =
+      8748 / 10000 := by
+  simp [byNumber, among, given, Finset.sum_range_succ]
+  norm_num
 
 end Examples
 
