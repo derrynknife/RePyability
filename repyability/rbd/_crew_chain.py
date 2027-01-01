@@ -399,10 +399,11 @@ def state_count(
     In a state either nothing waits, and at most ``crews`` of the components
     whose repairs take time are under repair; or every crew is busy with
     such a repair, and some of the other components wait, in any order
-    within each priority. With a call-out crew (``call_when``), copies
-    of components (``copies``) or delays (``jobs``) the states are counted
-    as they are reached, up to ``limit``: more than that many are
-    not told apart.
+    within each priority. A call-out crew (``call_when``) is there in those
+    with one more under repair, and in the others fewer wait than call it.
+    With copies of components (``copies``) or delays (``jobs``) the states
+    are counted as they are reached, up to ``limit``: more than that many
+    are not told apart.
 
     Parameters
     ----------
@@ -430,7 +431,7 @@ def state_count(
     int
         The number of states.
     """
-    if call_when or copies is not None or jobs is not None:
+    if copies is not None or jobs is not None:
         return len(
             _enumerate(
                 [1.0] * len(instant),
@@ -450,37 +451,41 @@ def state_count(
         )
     most = most or len(instant)
     timed = sum(1 for now in instant if not now)
-    idle = range(min(crews, timed, most) + 1)
-    count = sum(math.comb(timed, k) for k in idle)
-    if timed < crews:
-        return count
     classes: Dict[float, List[int]] = {}
     for priority, now in zip(priorities, instant):
         sizes = classes.setdefault(priority, [0, 0])
         sizes[0] += not now
         sizes[1] += 1
-    # ways[b, w]: how the classes so far can keep b crews busy and have w
-    # components wait, in any order within each.
-    ways = {(0, 0): 1}
-    for timed_here, size in classes.values():
-        grown: Dict[Tuple[int, int], int] = {}
-        for (busy, waiting), total in ways.items():
-            for k in range(min(timed_here, crews - busy) + 1):
-                fewest = min(size - k, most - crews - waiting)
-                for w in range(fewest + 1):
-                    key = busy + k, waiting + w
-                    grown[key] = grown.get(key, 0) + (
-                        total
-                        * math.comb(timed_here, k)
-                        * math.perm(size - k, w)
-                    )
-        ways = grown
-    # (Every crew busy with nothing waiting was counted above.)
-    return count + sum(
-        total
-        for (busy, waiting), total in ways.items()
-        if busy == crews and waiting
-    )
+
+    def busy(crews: int, fewest: int, longest: int) -> int:
+        """How many ways ``crews`` crews can be busy while from ``fewest`` to
+        ``longest`` components wait, in any order within each priority."""
+        # ways[b, w]: how the priorities so far can keep b crews busy and
+        # have w components wait.
+        ways = {(0, 0): 1}
+        longest = min(longest, most - crews)
+        for timed_here, size in classes.values():
+            grown: Dict[Tuple[int, int], int] = {}
+            for (here, waiting), total in ways.items():
+                for k in range(min(timed_here, crews - here) + 1):
+                    chosen = total * math.comb(timed_here, k)
+                    for w in range(min(size - k, longest - waiting) + 1):
+                        key = here + k, waiting + w
+                        grown[key] = grown.get(key, 0) + (
+                            chosen * math.perm(size - k, w)
+                        )
+            ways = grown
+        return sum(
+            total
+            for (here, waiting), total in ways.items()
+            if here == crews and waiting >= fewest
+        )
+
+    idle = range(min(crews, timed, most) + 1)
+    count = sum(math.comb(timed, k) for k in idle)
+    if not call_when:
+        return count + busy(crews, 1, most)
+    return count + busy(crews, 1, call_when - 1) + busy(crews + 1, 0, most)
 
 
 def _phased(rate) -> Phases:

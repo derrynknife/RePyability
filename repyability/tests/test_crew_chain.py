@@ -320,22 +320,23 @@ def test_what_the_chain_does_not_cover_is_refused(change, reason):
 
 
 def test_a_chain_too_large_to_solve_is_refused():
-    # Eight units first come, first served, with two crews: the queue's
-    # order makes 54,805 states.
-    rbd = units(8, 0.1, 1.0, 2)
-    with pytest.raises(NotImplementedError, match="54,805 states"):
+    # Nine units first come, first served, with two crews: the queue's
+    # order makes 493,210 states, and the system is down with all nine down,
+    # so that none of them can be left out.
+    rbd = units(9, 0.1, 1.0, 2)
+    with pytest.raises(NotImplementedError, match="493,210 states"):
         rbd.mean_availability()
     assert rbd.analysis_routes()["mean_availability"].route == r.REFUSED
-    # With a priority each the order is fixed: 1,801 states.
+    # With a priority each the order is fixed: 4,618 states.
     ranked = RepairableRBD(
-        [("s", i) for i in range(8)] + [(i, "t") for i in range(8)],
+        [("s", i) for i in range(9)] + [(i, "t") for i in range(9)],
         {
             i: {
                 "reliability": E([0.1]),
                 "repairability": E([1.0]),
                 "priority": i,
             }
-            for i in range(8)
+            for i in range(9)
         },
         repair_crews=2,
     )

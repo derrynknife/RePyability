@@ -391,7 +391,7 @@ def _chain_measure(rbd, spec, working, broken, states, times=None, end=None):
 
     forced = frozenset(working | broken)
     nested = _curves._require_crew_over_time(rbd, forced)
-    chain = _crews._crew_chain(rbd, working, broken)
+    chain = _crews._crew_chain(rbd, working, broken, states)
     size = len(chain.probabilities)
     nodes: List = list(rbd.nodes)
     columns = []

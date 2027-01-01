@@ -550,6 +550,35 @@ def test_a_lever_of_one_component_against_the_diagram_rebuilt(kind, of):
     assert checked or not rbd.levers()
 
 
+@pytest.mark.parametrize(
+    "kind",
+    [kind for kind, rbd in repairable_kinds().items() if rbd._crews_couple()],
+)
+def test_a_lever_with_crews_to_wait_for_against_the_diagram_rebuilt(kind):
+    # In the long run, a lever of components that wait for the repair crews
+    # moves the system through the rates of the crews' chain: one solution
+    # more of the chain gives the slope in every one of them, which is the
+    # difference of the whole diagram rebuilt, a group's, a cascade's and a
+    # crew's delay among them.
+    rbd = repairable_kinds()[kind]
+    if rbd.analysis_routes()["mean_availability"].route == "refused":
+        pytest.skip("refused, as its route says")
+    found = rbd.parameter_sensitivity(rel_step=STEP)
+    checked = 0
+    for lever in rbd.levers():
+        if lever.discrete:
+            continue
+        value = found[lever.key][lever.name]
+        rebuilt = _rebuilt_difference(rbd, lever, "availability")
+        if math.isnan(rebuilt):
+            # At the end of its range, or a delay's number of stages.
+            continue
+        rounding = 1e-12 / (STEP * abs(lever.value))
+        assert value == pytest.approx(rebuilt, rel=1e-6, abs=rounding), lever
+        checked += 1
+    assert checked
+
+
 def test_a_lever_of_one_component_keeps_its_digits_at_a_small_step():
     # A redundant component's lever moves the system by far less than
     # the system's own value: the difference of the system's values
