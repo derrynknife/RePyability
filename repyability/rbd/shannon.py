@@ -22,11 +22,13 @@ from repyability.rbd.bdd import TooLarge
 _ZERO, _ONE = 0, 1
 
 #: The most steps a plan from path sets may take, one for each element of the
-#: sets copied as a pivot is taken out of them: about three seconds, and 400
-#: MB, at most, on ten very different shapes of diagram. Past it the sets are
-#: refused (``TooLarge``): ``modular.decompose`` then takes the core's decision
-#: diagram, and only where the path sets were asked for is that the end.
-STEP_LIMIT = 10_000_000
+#: sets copied as a pivot is taken out of them: as many as a decision diagram
+#: may (``bdd.STEP_LIMIT``), which is about seven seconds and a gigabyte. Past
+#: it the sets are refused (``TooLarge``): ``modular.decompose`` then takes the
+#: core's decision diagram. That may give up where the path sets do not: eight
+#: units that shocks fail together, of which one is needed, take 18 million
+#: steps, and nine, 190 million and more memory than most machines have.
+STEP_LIMIT = 25_000_000
 #: The steps that a state of the plan counts for, over those of its elements:
 #: what its sets, its key and its place in the plan take.
 STATE_STEPS = 25

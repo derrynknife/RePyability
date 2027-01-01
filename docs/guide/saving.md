@@ -361,8 +361,8 @@ StandbyModel([bearing] * 4 + spares, k=4, dormancy_factor=0.5).analysis_routes()
   same to rounding either way. To force
   one, set `repyability.rbd.modular.CORE_METHOD` to `"paths"` or `"bdd"`
   (by default `"auto"`) before building the RBD. Path sets that would take
-  more than `repyability.rbd.shannon.STEP_LIMIT` steps to work out (10
-  million, about three seconds) give way to the decision diagram by
+  more than `repyability.rbd.shannon.STEP_LIMIT` steps to work out (25
+  million, about seven seconds) give way to the decision diagram by
   themselves, and are refused only where they were asked for.
 - **Too meshed to work out.** A core whose decision diagram would take
   more than `repyability.rbd.bdd.STEP_LIMIT` steps to build (25 million,

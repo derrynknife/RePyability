@@ -15,7 +15,7 @@ import random
 import warnings
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from math import comb
+from math import comb, factorial
 
 import networkx as nx
 import numpy as np
@@ -31,6 +31,7 @@ from repyability import (
     NonRepairableRBD,
     PhasedMission,
     RepairableRBD,
+    Shocks,
 )
 from repyability.rbd import _ccf_modules, bdd, ccf, modular, shannon
 from repyability.rbd.min_path_sets import min_path_sets
@@ -279,6 +280,27 @@ def test_path_sets_past_their_limit_give_way_to_the_decision_diagram(
     with pytest.raises(bdd.TooLarge, match="takes more than 100 steps"):
         sets = [frozenset(s) for s in itertools.combinations(range(12), 6)]
         shannon._shannon_plan(sets)
+
+
+@pytest.mark.parametrize("m, k", [(9, 6), (8, 1)])
+def test_shocks_that_only_the_path_sets_work_out(m, k):
+    # Millions of steps from the path sets, and too many from the graph. Given
+    # how many shocks have come, the units fail independently.
+    ps = [f"p{i}" for i in range(m)]
+    rbd = NonRepairableRBD(
+        [("s", p) for p in ps] + [(p, "t") for p in ps],
+        {p: E([1e-4]) for p in ps},
+        k={"t": k},
+        ccf_groups=[CCFGroup(ps, Shocks(1e-5, 0.3))],
+    )
+    fails, come = Decimal(0), Decimal("0.001")
+    for n in range(40):
+        works = (Decimal("-0.01") + n * Decimal("0.7").ln()).exp()
+        chance = (-come).exp() * come**n / factorial(n)
+        fails += chance * sum(
+            comb(m, j) * works**j * (1 - works) ** (m - j) for j in range(k)
+        )
+    assert rbd.ff(100.0) == close(float(fails))
 
 
 def test_a_line_of_thousands_has_its_path():

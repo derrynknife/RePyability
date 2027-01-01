@@ -70,9 +70,11 @@ release between minors that only adds (0.19.1).
   exclude each other, are also many times faster. The values are the same.
 - A core given to its minimal path sets, as one with few of them is, could
   likewise take all the memory where the sets are long, or fail with a
-  `RecursionError`. Past ten million steps
-  (`repyability.rbd.shannon.STEP_LIMIT`) it is now worked out from its decision
-  diagram.
+  `RecursionError`. Past 25 million steps, about a gigabyte
+  (`repyability.rbd.shannon.STEP_LIMIT`), it is now worked out from its decision
+  diagram, or refused where that is too large as well: so nine units that one
+  `Shocks` process fails together, of which up to three are needed, are refused
+  after some seconds, where they took 5 GB or ran out of memory.
 - Common-cause groups of an `MGL` or `AlphaFactor` model whose causes exclude
   each other (`shocks="exclusive"`, the default until now) and that leaves
   out a shock (a `gamma` of 0, say), many of them across the same trains,
