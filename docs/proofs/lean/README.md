@@ -468,7 +468,7 @@ with, among them:
    6,658  more than 9 parts
    2,209  more than 50 parts
 The largest: 310 vertices, 306 different parts.
-The worst difference within 1e-12: 2.1e-15 (in nested 409).
+The worst difference within 1e-12: 2.2e-15 (in nested 475).
 
 The minimal path sets and cut sets
 6,476 of 9,600 diagrams compared, each by:
@@ -492,24 +492,24 @@ with, among them:
 The largest: 53 vertices, 51 different parts.
 
 Common causes
-2,121 of 3,200 diagrams compared, each by:
-   2,121  graph
-   1,736  path sets
-   2,121  graph, compiled
-   1,736  path sets, compiled
+2,132 of 3,200 diagrams compared, each by:
+   2,132  graph
+   1,744  path sets
+   2,132  graph, compiled
+   1,744  path sets, compiled
 1,027 left out, with too few parts, or too many vertices.
 41 left out, as the causes' chances add up to more than 1.
-11 left out, as too meshed with its shocks written out.
 with, among them:
-     162  causes written out by its own choice
+     260  groups counted by its own choice
      345  a group within a group of the diagram
-   1,720  a group that only the core joins
+   1,721  a group that only the core joins
      859  several groups with one owner
-     553  shocks from outside
-     734  causes written out
-     337  exclusive causes written out as independent ones
+     564  shocks from outside
+   1,921  groups counted
+     722  a cause that fails its whole group alone
+     886  several groups counted together
 The largest: 40 vertices, 40 different parts.
-The worst difference within 1e-12: 1e-14 (in small 3369).
+The worst difference within 1e-12: 9.5e-15 (in small 3369).
 
 Every answer agrees.
 ```
