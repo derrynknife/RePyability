@@ -1235,78 +1235,34 @@ class NonRepairableRBD(RBD):
         )
 
     def _ccf_plan(self, groups, structure=None) -> "_ccf_modules.Plan":
-        """How the groups are worked out (see ``_ccf_modules.Plan``) on
-        ``structure``, by default the decomposition, whose groups may be
-        written out as shock events: once for each structure and the
-        groups' members and causes."""
-        expand = structure is None
-        structure = self._decomposition() if structure is None else structure
-        key = (id(structure), _ccf_modules.Plan.key(groups), expand)
+        """How the groups are worked out (see ``_ccf_modules.Plan``) on the
+        decomposition, or on ``structure``, for its failed cut sets: once for
+        each structure and the groups' members and causes."""
+        cut_sets = structure is not None
+        structure = structure if cut_sets else self._decomposition()
+        key = (id(structure), _ccf_modules.Plan.key(groups), cut_sets)
         cache = self._cache.kept("ccf_plans")
         entry = cache.get(key)
         if entry is None or entry[0] is not structure:
-            plan = _ccf_modules.Plan(
-                structure,
-                groups,
-                (
-                    (lambda chosen: self._ccf_expanded(chosen, groups))
-                    if expand
-                    else None
-                ),
-            )
+            plan = _ccf_modules.Plan(structure, groups, cut_sets)
             entry = cache[key] = (structure, plan)
         return entry[1]
 
-    def _too_many_outcomes(self, conditioned: bool = False) -> Optional[str]:
+    def _too_many_outcomes(self, cut_sets: bool = False) -> Optional[str]:
         """Why the system cannot be worked out with its common-cause groups,
         if their outcomes are too many (see ``_ccf_modules.Plan``); None if
-        it can: with ``conditioned``, for what conditions on every group
-        (the minimal cut sets' probabilities)."""
+        it can: with ``cut_sets``, why its failed cut sets cannot."""
         from repyability.rbd import routes
 
         def check() -> None:
             if not _ccf_modules.surely_few(self.ccf_groups):
-                plan = self._ccf_plan(self.ccf_groups)
-                plan.require_few(plan.base if conditioned else None)
+                self._ccf_plan(
+                    self.ccf_groups,
+                    self._set_structure() if cut_sets else None,
+                ).require_few()
 
         meshed = self.structure_check["is_too_meshed"]
         return None if meshed else routes.refusal(check)
-
-    def _ccf_expanded(self, chosen: dict, groups) -> Optional[Any]:
-        """The diagram's structure with the causes of the groups ``chosen``
-        (each group's, as the members each fails) written out as events of
-        their own (#219): after each appearance of a member, one node for
-        each cause that strikes it, every one a repeat of the cause
-        (``_ccf_modules.Shock``), so that the member's place works while it
-        does and none of those causes has fired. None if the structure is
-        too meshed to work out."""
-        graph = self.G.copy()
-        aliases = dict(self._component_aliases())
-        places: Dict[Any, list] = {}
-        for node, target in aliases.items():
-            places.setdefault(target, []).append(node)
-        for g, sets in chosen.items():
-            for member in groups[g].members:
-                strikes = [
-                    _ccf_modules.Shock(g, k)
-                    for k, struck in enumerate(sets)
-                    if member in struck
-                ]
-                for place in [member] + places.get(member, []):
-                    successors = list(graph.successors(place))
-                    graph.remove_edges_from((place, s) for s in successors)
-                    last = place
-                    for shock in strikes:
-                        appearance = _ccf_modules.Struck(shock, place)
-                        graph.add_node(appearance)
-                        graph.add_edge(last, appearance)
-                        aliases[appearance] = shock
-                        last = appearance
-                    graph.add_edges_from((last, s) for s in successors)
-        structure = self._decompose_graph(graph, aliases)
-        if isinstance(structure, GraphStructure):
-            return None
-        return structure
 
     def _ccf_fv_numerators(
         self, p, q, working, broken, fv_type: str, method: str
@@ -1338,7 +1294,7 @@ class NonRepairableRBD(RBD):
                 for node in self.nodes
             }
         self._require_ccf_free(working, broken, self.ccf_groups)
-        outcomes = _ccf_modules.group_outcomes(
+        tallies = _ccf_modules.tallies(
             self.ccf_groups, p, q, self._check_ccf_validity
         )
         _, failing, size = self._node_pairs(p, q)
@@ -1357,7 +1313,7 @@ class NonRepairableRBD(RBD):
         for node_set in node_sets:
             value = np.broadcast_to(
                 np.asarray(
-                    _ccf_modules.expected_product(node_set, failing, outcomes),
+                    _ccf_modules.expected_product(node_set, failing, tallies),
                     dtype=float,
                 ),
                 (size,),
@@ -5720,7 +5676,7 @@ class NonRepairableRBD(RBD):
                 ),
                 drawn,
             )
-        elif (sets := self._too_many_outcomes(conditioned=True)) is not None:
+        elif (sets := self._too_many_outcomes(cut_sets=True)) is not None:
             out["fussell_vesely"] = r.refused(sets)
         return with_importances(self._meshed_routes(out, own, drawn))
 

@@ -172,3 +172,80 @@ class OrderedBDD:
                 )
                 slot[n] = len(steps) + 1
         return steps, [slot[r] for r in roots]
+
+
+def critical_closures(
+    d: OrderedBDD, structure: int
+) -> Tuple[List[int], List[int]]:
+    """Each variable that ``structure`` (a monotone function of ``d``: whether
+    a system works) depends on, and for each the diagram of whether some
+    minimal cut set that holds it has every other member failed (see
+    ``modular.Decomposition._core_cut_plan``)."""
+
+    def mapped(
+        f: int,
+        rule: Callable[[int, int, int], int],
+        memo: dict,
+        after: float = float("inf"),
+    ) -> int:
+        """``f``'s diagram rebuilt bottom up, each node by ``rule(node,
+        new low, new high)``, constants kept, and the nodes of variables
+        ``after`` or later in the order kept as they are, unvisited."""
+        stack = [f]
+        while stack:
+            n = stack[-1]
+            if n in memo:
+                stack.pop()
+                continue
+            if n <= TRUE or d.var[n] > after:
+                memo[n] = n
+                stack.pop()
+                continue
+            pending = [c for c in (d.low[n], d.high[n]) if c not in memo]
+            if pending:
+                stack.extend(pending)
+                continue
+            stack.pop()
+            memo[n] = rule(n, memo[d.low[n]], memo[d.high[n]])
+        return memo[f]
+
+    def cofactor(f: int, v: int, works: bool) -> int:
+        def rule(n, low, high):
+            if d.var[n] == v:
+                return high if works else low
+            return d.node(int(d.var[n]), low, high)
+
+        # The nodes after ``v`` in the order do not depend on it.
+        return mapped(f, rule, {}, after=v)
+
+    closed: dict = {}
+
+    def closure(f: int) -> int:
+        # Upward: a variable failed may as well have worked.
+        def rule(n, low, high):
+            return d.node(int(d.var[n]), d.ite(low, TRUE, high), high)
+
+        return mapped(f, rule, closed)
+
+    variables = sorted({int(d.var[n]) for n in _reachable(d, structure)})
+    roots = []
+    for v in variables:
+        # Works with it, and fails without it.
+        critical = d.ite(
+            cofactor(structure, v, False), FALSE, cofactor(structure, v, True)
+        )
+        roots.append(closure(critical))
+    return variables, roots
+
+
+def _reachable(d: OrderedBDD, f: int) -> List[int]:
+    """The nodes of ``f``'s diagram, constants left out."""
+    out, stack, seen = [], [f], set()
+    while stack:
+        n = stack.pop()
+        if n <= TRUE or n in seen:
+            continue
+        seen.add(n)
+        out.append(n)
+        stack.extend((d.low[n], d.high[n]))
+    return out

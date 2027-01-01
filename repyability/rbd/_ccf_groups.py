@@ -943,7 +943,6 @@ def _ccf_fv_shares(
             )
             for node in rbd.nodes
         }
-    outcomes = evaluation.outcomes_of_tables()
     if fv_type == "c":
         node_sets = rbd.get_min_cut_sets()
     else:
@@ -956,7 +955,7 @@ def _ccf_fv_shares(
         value = np.broadcast_to(
             np.asarray(
                 _ccf_modules.expected_product(
-                    node_set, evaluation.q, outcomes
+                    node_set, evaluation.q, evaluation.joint
                 ),
                 dtype=float,
             ),

@@ -450,6 +450,22 @@ class _Model:
         left = R if self.basis == "rate" else 1.0 - c * Q
         return np.divide(c, left, out=np.zeros_like(Q), where=left > 0.0)
 
+    def _shares(self, m: int) -> List[float]:
+        """The fraction of each member's failures (of its probability of
+        failing, or of its hazard, by rate) that is due to the cause of each
+        set of ``k`` of a group of ``m``: for ``k`` from 0 (none) to ``m``."""
+        raise NotImplementedError
+
+    def _clear(self, c: float, Q, R) -> np.ndarray:
+        """The logarithm of the probability that a cause of a fraction ``c``
+        of the members' failures (see ``_shares``) has not struck."""
+        if c == 0.0:
+            return np.zeros_like(Q)
+        if self.basis == "rate":
+            return -c * _hazard(Q, R)
+        with np.errstate(divide="ignore"):  # one that surely has
+            return np.log1p(-c * Q)
+
     def _own_strikes(self, members, Q, R) -> np.ndarray:
         """How fast each member's own cause strikes (see ``_rate_of``)."""
         return self._rate_of(self._causes(members)[0], Q, R)
@@ -656,6 +672,9 @@ class BetaFactor(_Model):
         each shared cause, as the members it fails and its fraction."""
         return 1.0 - self.beta, [(frozenset(members), self.beta)]
 
+    def _shares(self, m: int) -> List[float]:
+        return [0.0, 1.0 - self.beta] + [0.0] * (m - 2) + [self.beta]
+
     def _by_rate(self) -> "BetaFactor":
         return BetaFactor(self.beta, basis="rate")
 
@@ -718,6 +737,9 @@ class _SpecificSets(_Model):
         probability of failing (or of its hazard, by rate) that fails each
         specific set of ``k`` members, this one among them."""
         raise NotImplementedError
+
+    def _shares(self, m: int) -> List[float]:
+        return [0.0, *self._fractions(m)]
 
     def decompose(self, members: Collection[Hashable], Q) -> Decomposition:
         """Split the failure probability into independent and shared parts.

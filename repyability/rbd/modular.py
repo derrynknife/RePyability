@@ -49,6 +49,7 @@ analysis works on the reduced diagram too, kept whole as a
 """
 
 import math
+from collections import deque
 from itertools import combinations, product
 from typing import (
     Any,
@@ -66,7 +67,12 @@ from typing import (
 import numpy as np
 
 from repyability.rbd import _compiled, bdd
-from repyability.rbd._ordered_bdd import FALSE, TRUE, OrderedBDD
+from repyability.rbd._ordered_bdd import (
+    FALSE,
+    TRUE,
+    OrderedBDD,
+    critical_closures,
+)
 from repyability.rbd.min_path_sets import min_path_sets as find_min_path_sets
 from repyability.rbd.rbd_graph import RBDGraph
 from repyability.rbd.shannon import (
@@ -884,18 +890,12 @@ class Decomposition:
         return self._sets(False, max_order)
 
 
-def _critical_closures(plan: tuple) -> tuple[list, list, list]:
-    """For the structure a plan decides (``core_plan``'s format), each
-    variable it depends on, and one plan, in ``failed_cut_sets``' format
-    (``(variable, slot if failed, slot if working)``), of the probability
-    that some minimal cut set holding it has every other member failed:
-    ``(variables, steps, roots)``. See ``Decomposition._core_cut_plan``."""
-    from collections import deque
-
+def pivots_in_turn(plan: tuple) -> list:
+    """The variables a plan decides (``core_plan``'s format), in the order
+    that a walk from the root first meets them: a plan built from the graph
+    is ordered so, and stays as small."""
     steps, top = plan
-    # The variables in the order a walk from the root first meets them:
-    # a plan built from the graph is ordered so, and stays as small.
-    order: Dict[Any, int] = {}
+    order: Dict[Any, None] = {}
     queue, seen = deque([top]), {0, 1}
     while queue:
         slot = queue.popleft()
@@ -903,8 +903,19 @@ def _critical_closures(plan: tuple) -> tuple[list, list, list]:
             continue
         seen.add(slot)
         pivot, active, inactive = steps[slot - 2]
-        order.setdefault(pivot, len(order))
+        order.setdefault(pivot)
         queue.extend((active, inactive))
+    return list(order)
+
+
+def _critical_closures(plan: tuple) -> tuple[list, list, list]:
+    """For the structure a plan decides (``core_plan``'s format), each
+    variable it depends on, and one plan, in ``failed_cut_sets``' format
+    (``(variable, slot if failed, slot if working)``), of the probability
+    that some minimal cut set holding it has every other member failed:
+    ``(variables, steps, roots)``. See ``Decomposition._core_cut_plan``."""
+    steps, top = plan
+    order = {v: i for i, v in enumerate(pivots_in_turn(plan))}
     named = {i: v for v, i in order.items()}
     d = OrderedBDD()
     made = [FALSE, TRUE]
@@ -914,82 +925,13 @@ def _critical_closures(plan: tuple) -> tuple[list, list, list]:
                 d.node(order[pivot], FALSE, TRUE), made[active], made[inactive]
             )
         )
-    structure = made[top]
-
-    def mapped(
-        f: int,
-        rule: Callable[[int, int, int], int],
-        memo: dict,
-        after: float = float("inf"),
-    ):
-        """``f``'s diagram rebuilt bottom up, each node by ``rule(node,
-        new low, new high)``, constants kept, and the nodes of variables
-        ``after`` or later in the order kept as they are, unvisited."""
-        stack = [f]
-        while stack:
-            n = stack[-1]
-            if n in memo:
-                stack.pop()
-                continue
-            if n <= TRUE or d.var[n] > after:
-                memo[n] = n
-                stack.pop()
-                continue
-            pending = [c for c in (d.low[n], d.high[n]) if c not in memo]
-            if pending:
-                stack.extend(pending)
-                continue
-            stack.pop()
-            memo[n] = rule(n, memo[d.low[n]], memo[d.high[n]])
-        return memo[f]
-
-    def cofactor(f: int, v: int, works: bool) -> int:
-        def rule(n, low, high):
-            if d.var[n] == v:
-                return high if works else low
-            return d.node(int(d.var[n]), low, high)
-
-        # The nodes after ``v`` in the order do not depend on it.
-        return mapped(f, rule, {}, after=v)
-
-    closed: dict = {}
-
-    def closure(f: int) -> int:
-        # Upward: a variable failed may as well have worked.
-        def rule(n, low, high):
-            return d.node(int(d.var[n]), d.ite(low, TRUE, high), high)
-
-        return mapped(f, rule, closed)
-
-    variables = sorted(
-        {int(d.var[n]) for n in _reachable(d, structure)},
-    )
-    roots = []
-    for v in variables:
-        # Works with it, and fails without it.
-        critical = d.ite(
-            cofactor(structure, v, False), FALSE, cofactor(structure, v, True)
-        )
-        roots.append(closure(critical))
+    variables, roots = critical_closures(d, made[top])
     plan_steps, slots = d.plan(roots, named.__getitem__)
     return (
         [named[v] for v in variables],
         [(p, inactive, active) for p, active, inactive in plan_steps],
         slots,
     )
-
-
-def _reachable(d: OrderedBDD, f: int) -> List[int]:
-    """The nodes of ``f``'s diagram, constants left out."""
-    out, stack, seen = [], [f], set()
-    while stack:
-        n = stack.pop()
-        if n <= TRUE or n in seen:
-            continue
-        seen.add(n)
-        out.append(n)
-        stack.extend((d.low[n], d.high[n]))
-    return out
 
 
 def _minimal_sets(sets: Iterable[frozenset]) -> list:
