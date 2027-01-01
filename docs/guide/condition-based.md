@@ -26,7 +26,14 @@ Each component's state is a [`NodeState`][repyability.NodeState]:
   component that is called on now. One that does not has failed, so it
   contributes `start_probability` times its reliability from its age.
 
-Pass a dict of node → `NodeState`; a node left out is treated as new.
+Pass a dict of node → `NodeState`; a node left out is treated as new. Two
+more fields, a [measured `level`](#a-measured-level) and a
+[`model`](#a-units-own-model) of the unit's own, come below. The rest are for
+the components of a
+[`RepairableRBD`](repairable.md#from-the-plant-as-it-is-now): here nothing is
+repaired, tested or replaced, so a state that gives one of them is refused, and
+the error says what to give instead. A unit 500 hours after a repair that left
+it as worn as one of 300 hours, say, is `NodeState(age=800)`.
 
 ```python
 import surpyval as surv
@@ -151,7 +158,9 @@ The same seed gives the same draws, so row `i` of `b_lives.samples` and
 `left.samples[i]` are of the same lives. A draw in which some systems never
 fail has an infinite mean, which the interval keeps (the standard deviation is
 then `nan`). A unit's own `model` in a state is refused here, as nothing says
-how sure it is: give it as the node's own model instead.
+how sure it is: give it as the node's own model instead. So is it in the
+`state` of a `RepairableRBD`'s uncertainty methods, where the units that
+follow have the node's own life.
 
 ## Importance from now
 

@@ -713,13 +713,16 @@ plant_shared.availability_allocation(0.983).mttf["v"]   # -> 1704.4   the valve'
 
 The values over time, and the simulations, start from the members' states
 (`state=`, a `NodeState` each, see [condition-based
-evaluation](condition-based.md)). The members' lives are exponential, so a
-state needs no age, only what the member is doing:
+evaluation](condition-based.md)). The members' lives are exponential, so how
+worn a member is does not matter, only what it is doing:
 
-- a member up whose failures are revealed is up now;
-- a member up whose failures are hidden was last known to be up when it was
-  last tested and found working (`since_scheduled` ago, which also places
-  its test calendar) or put into service (`age` ago), whichever is later.
+- a member up whose failures are revealed is up now, and needs no age;
+- a member up whose failures are hidden needs both of its times:
+  `NodeState(age=12000, since_scheduled=4000)`. It was last known to be up
+  when it was last tested and found working (`since_scheduled` ago, which
+  also places its test calendar) or put into service (`age` ago), whichever is
+  later. A state with one of the two and not the other is refused, as there is
+  no telling how long the member has been out of sight.
   It may have failed since, unseen: by its own cause, or by a shared cause,
   which would have struck the other members up then too. The chain starts
   from every member up at the earliest of those times and follows the causes

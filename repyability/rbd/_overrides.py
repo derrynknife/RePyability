@@ -22,7 +22,7 @@ R(a)``). Two fields replace that life for this unit alone:
 analyses condition on in place of the node's.
 """
 
-from typing import Any, Optional, Tuple
+from typing import Any, Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -261,6 +261,22 @@ def refuse_in_chain(states: dict) -> None:
                 "measured level, or its own model), which the Markov chain "
                 "of the components' exponential lives does not take: "
                 "simulate it (method='simulate', or availability(state=...))."
+            )
+
+
+def refuse_in_draws(states, instead: str) -> None:
+    """Raise if a component in ``states`` (by node, a nested diagram's in
+    turn) has a model of its own, which draws of the diagram's models
+    would take as certain: nothing in a state says how sure it is.
+    ``instead``: what to do about it."""
+    if not isinstance(states, Mapping):
+        return
+    for node, state in states.items():
+        refuse_in_draws(state, instead)
+        if getattr(state, "model", None) is not None:
+            raise ValueError(
+                f"The state of node {node!r} gives its unit a model of its "
+                f"own, which the draws would take as certain. {instead}"
             )
 
 

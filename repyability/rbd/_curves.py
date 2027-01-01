@@ -1388,7 +1388,8 @@ def only_simulated_from(rbd, node, state) -> bool:
 
 def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
     """Raise if a component cannot be in ``state``: a ``since_scheduled``
-    off a calendar or past its interval, maintenance it does not have, an age
+    off a calendar or past its interval, an age with hidden failures and no
+    word of when it was last tested, maintenance it does not have, an age
     it cannot be up at or a repair or maintenance that is always over
     sooner, a virtual age of a component not repaired imperfectly, a planned
     replacement moved that it does not have (a ``due_in``), or a
@@ -1574,13 +1575,28 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
         # last test, or when put into service since.
         since = 0.0
         if inspection is not None:
-            since = min(state.age, state.since_scheduled or 0.0)
+            if state.since_scheduled is None:
+                raise ValueError(
+                    f"Component {node!r} is tested for hidden failures, so "
+                    f"at age {state.age:g} it may have failed unseen since "
+                    "its last test, and its state does not say when that "
+                    "was: give since_scheduled, the time since then (0 if "
+                    "it is known to be working now)."
+                )
+            since = min(state.age, state.since_scheduled)
         age = state.age - since + (state.virtual_age or 0.0)
         if state.own_life:
             # Its own life, at its age within it (from now: 0).
             own, at = _overrides.life_now(node, component, state)
             life, age = own, 0.0 if at is None else at
-        survive = _sf_values(life.sf, np.array([age]))
+        try:
+            survive = _sf_values(life.sf, np.array([age]))
+        except NotImplementedError as error:
+            raise NotImplementedError(
+                f"Component {node!r} is up at age {age:g}, and what is left "
+                "of such a life is not worked out: leave it out (new). "
+                f"{error}"
+            ) from None
         if not reached(survive):
             raise ValueError(
                 f"Component {node!r} cannot be up at age {age:g}: its "
@@ -1655,7 +1671,7 @@ def _check_own_life(rbd, node, state: NodeState, simulated: bool):
         raise NotImplementedError(
             f"Component {node!r} {what}: starting it with a life of its "
             "own (a measured level, or its own model) is not worked out "
-            "yet. Give its age alone, or leave it out (new)."
+            "yet. Give its state without it, or leave it out (new)."
             + (
                 " Or simulate it: availability(state=...)."
                 if "crews" in what
@@ -1694,7 +1710,10 @@ def _check_simulated(rbd, states: dict) -> None:
             _check_simulated(component, start)
             continue
         if start.stationary:
-            raise NotImplementedError(_STATIONARY_SIMULATION)
+            raise NotImplementedError(
+                f"Component {node!r} is given its long-run state. "
+                f"{_STATIONARY_SIMULATION}"
+            )
         if start.new or _crews._markov(rbd, node):
             continue
         if (

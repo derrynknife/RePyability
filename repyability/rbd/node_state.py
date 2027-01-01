@@ -83,7 +83,10 @@ class NodeState:
     ----------
     age : float, optional
         The component's current age / accumulated operating time (``>= 0``),
-        by default ``0.0``. Age 0 is the same as no conditioning whenever the
+        by default 0 (new). A component that is up and has a
+        ``since_scheduled`` above 0 (and no ``level``) must be given it:
+        without it, the unit would be taken as put in just now, which is
+        ``age=0``. Age 0 is the same as no conditioning whenever the
         component's reliability at time 0 is 1, as for ordinary lifetime
         distributions. In a ``RepairableRBD`` it is on the diagram's
         clock: for a component that operates part of the time (a spec's
@@ -106,9 +109,12 @@ class NodeState:
         block replacement, or its last test (of hidden failures, at which
         it was found working; with an ``age`` below it, or of 0, it was
         put into service since, and has not been tested, so may have been
-        dead on arrival), by default None: on
-        its calendar as from new (a test's first at its ``"offset"``,
-        known up at 0; with no offset, as 0). 0 is done at 0: the next
+        dead on arrival), by default None: on its calendar as from new (a
+        test's first at its ``"offset"``). A component tested for hidden
+        failures must be given it with an ``age`` above 0, as what may have
+        failed unseen depends on how long ago the last test was: its age, if
+        its tests are counted from when it was put in and none has been
+        done; 0, if it is known to be working now. 0 is done at 0: the next
         falls after an interval, whatever a test's offset. The whole
         interval is due now and not done yet: the next falls at 0 (which a
         component down at 0 misses). A block replacement brought forward,
@@ -183,7 +189,8 @@ class NodeState:
     ------
     ValueError
         If ``age``, ``down_for``, ``since_scheduled`` or ``virtual_age``
-        is negative or not finite, ``down_for`` or ``maintenance`` is given
+        is negative or not finite, ``since_scheduled`` is above 0 with no
+        ``age`` (see there), ``down_for`` or ``maintenance`` is given
         for a component that is alive, ``level`` or ``model`` for one that
         is down or with a ``virtual_age``, ``level`` is not a finite
         number, another field is given with ``stationary``,
@@ -325,7 +332,8 @@ class NodeState:
     0.0
     """
 
-    age: float = 0.0
+    # None is not given, which is 0.0 once the state is built.
+    age: float = None  # type: ignore[assignment]
     alive: bool = True
     down_for: float = 0.0
     maintenance: bool = False
@@ -339,6 +347,9 @@ class NodeState:
     state: Optional[Hashable] = None
 
     def __post_init__(self) -> None:
+        given = self.age is not None
+        if not given:
+            object.__setattr__(self, "age", 0.0)
         if self.age < 0:
             raise ValueError(
                 f"NodeState.age must be non-negative, got {self.age!r}."
@@ -428,6 +439,21 @@ class NodeState:
                 )
         if self.state is not None:
             self._check_named()
+        if (
+            self.since_scheduled
+            and not given
+            and self.alive
+            and not self.stationary
+            and self.level is None
+        ):
+            raise ValueError(
+                "NodeState.since_scheduled says when the component was last "
+                "replaced or tested, not how long its unit has been in "
+                "service, and with no age the unit would be taken as put in "
+                f"just now: give its age too (age={self.since_scheduled!r} "
+                "if it was put in new then, more if it was in service "
+                "before, 0 if it was put in just now)."
+            )
 
     def _check_named(self) -> None:
         """Raise unless ``state`` can name a state, and is given alone."""

@@ -120,7 +120,9 @@ def test_a_unit_kept_in_service_to_its_own_life_is_nothing(more):
     # component without its upgrade, run for run.
     kept = one(upgrade=upgrade(life=LIFE, replace_in_service=False), **more)
     alone = one(**more)
-    for state in (None, {"a": NodeState(age=100.0)}):
+    tested = 0.0 if "inspection" in more else None  # just now
+    aged = NodeState(age=100.0, since_scheduled=tested)
+    for state in (None, {"a": aged}):
         mine = kept.cost(1000.0, mc_samples=500, seed=3, state=state)
         theirs = alone.cost(1000.0, mc_samples=500, seed=3, state=state)
         np.testing.assert_array_equal(mine.samples, theirs.samples)

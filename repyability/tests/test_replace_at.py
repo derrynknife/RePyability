@@ -400,7 +400,7 @@ def test_from_a_state_the_plan_is_counted_from_now():
     "state, message",
     [
         (
-            NodeState(since_scheduled=10.0),
+            NodeState(age=10.0, since_scheduled=10.0),
             "Component 'a' is replaced at the times of its plan "
             "(replace_at), counted from now, which place its "
             "replacements: leave its since_scheduled out.",
