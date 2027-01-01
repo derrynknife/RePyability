@@ -446,8 +446,9 @@ each of these again compiled where numba is installed. It compares three things:
   the lists and the counts with some parts folded out. A diagram with too many sets for the calculator to list is left out, and counted.
 - **Common causes**, on a third of the diagrams, as they take the package longer: up to four groups of two to four parts, with every
   model (`BetaFactor`, `MGL` and `AlphaFactor`, with causes that exclude each other, independent ones and shares of the rate, and
-  `Shocks`). Each is worked out in the way that the package chooses, with every group taken within the diagram, and with every one
-  written out. What each cause does and how often is worked out by the script itself, to more digits than a float has.
+  `Shocks`). Each is worked out in the way that the package chooses, with every group taken within the diagram, and with the groups that
+  share a part of the diagram written out (one alone never is). What each cause does and how often is worked out by the script itself,
+  to more digits than a float has.
 
 The run of 1 January 2027, shortened:
 
@@ -507,10 +508,10 @@ with, among them:
    1,720  a group that only the core joins
      859  several groups with one owner
      553  shocks from outside
-   1,761  causes written out
-     612  exclusive causes written out as independent ones
+     734  causes written out
+     337  exclusive causes written out as independent ones
 The largest: 40 vertices, 40 different parts.
-The worst difference within 1e-12: 3e-14 (in small 2025).
+The worst difference within 1e-12: 1e-14 (in small 3369).
 
 Every answer agrees.
 ```
