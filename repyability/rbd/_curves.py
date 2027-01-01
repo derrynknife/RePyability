@@ -387,17 +387,13 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
     shelf = r.refusal(partial(_requirements._require_no_shelf, rbd, node))
     if shelf:
         return r.REFUSED, shelf
-    tied = _tied_chain.group_of(rbd, node)
-    if tied is not None:
-        message = r.refusal(partial(_tied_chain.require, rbd, tied))
-        if message:
-            return r.REFUSED, message
-        how = (
-            _tied_chain.WORN
-            if _tied_chain.wears(rbd, tied)
-            else _tied_chain.HOW
-        )
-        return r.NUMERICAL, f"{how}, followed over time"
+    for group in rbd._joint_groups:
+        if node in group.members and _tied_chain.built_here(rbd, group):
+            message = r.refusal(partial(_tied_chain.require, rbd, group))
+            if message:
+                return r.REFUSED, message
+            how = _tied_chain.how(rbd, group)
+            return r.NUMERICAL, f"{how}, followed over time"
     if node in rbd._standby:
         message = r.refusal(
             partial(_long_run._require_standby_over_time, rbd, node)

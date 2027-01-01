@@ -494,11 +494,17 @@ def _replacements(rbd, node, long_run: bool = False):
         "spares_demand(method='simulate')."
     )
     _requirements._require_reliabilities(rbd, node)
-    if _tied_chain.group_of(rbd, node) is not None:
-        raise NotImplementedError(
-            f"Component {node!r} is tied to others by dependencies, whose "
-            f"states decide when it can fail: {simulate}"
-        )
+    for group in rbd._joint_groups:
+        if node in group.members and _tied_chain.built_here(rbd, group):
+            with_others = (
+                "tied to others by dependencies"
+                if _tied_chain.is_tied(group)
+                else f"in the common-cause group {list(group.members)}"
+            )
+            raise NotImplementedError(
+                f"Component {node!r} is {with_others}, whose states decide "
+                f"when it can fail: {simulate}"
+            )
     rbd = _requirements._own_failures(rbd, node, simulate)
     if node in rbd._standby:
         if rbd._standby[node].key == "markov":

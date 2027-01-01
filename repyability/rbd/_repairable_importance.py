@@ -43,6 +43,7 @@ from repyability.rbd import (
     _windows,
 )
 from repyability.rbd._common import (
+    _constant_rate,
     _squeeze_values,
 )
 from repyability.rbd.rbd import Pairs
@@ -1047,6 +1048,18 @@ def _require_pfd_groups(rbd) -> None:
             "out). For their total, ask for mean_unavailability() and take "
             "off that of the diagram without them."
         )
+    for group in rbd.ccf_groups:
+        for member in group.members:
+            if _constant_rate(rbd.components[member].reliability) is None:
+                raise NotImplementedError(
+                    f"Common-cause group {list(group.members)}: without its "
+                    "shared causes, whose share of the whole pfd_breakdown "
+                    "finds so, a member is left its own life and the shocks "
+                    "that fail it alone, which it takes together for an "
+                    f"exponential life, and that of member {member!r} is "
+                    "not. For the group's share, take mean_unavailability() "
+                    "of the diagram without it off that with it."
+                )
 
 
 def _with_shared_causes(rbd, kept: Collection[int]):

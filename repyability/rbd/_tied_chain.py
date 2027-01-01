@@ -58,12 +58,6 @@ from repyability.rbd.dependencies import Ties, clusters, more_than_a_unit
 #: probabilities are kept at every step.
 MAX_OVER_TIME = 4_096
 
-#: How a member's own values are found, and the system's with it.
-HOW = "the Markov chain of the components it is tied to by dependencies"
-WORN = (
-    "the states of the components it is tied to, with how far each life and "
-    "each repair has gone"
-)
 JOINTLY = (
     " Components tied together by dependencies are taken jointly, from the "
     "Markov chain of their states"
@@ -128,6 +122,19 @@ def wears(rbd, group) -> bool:
         )
         for component in (rbd.components[member] for member in group.members)
     )
+
+
+def how(rbd, group) -> str:
+    """How a member's own values are found, and the system's with it, in a
+    route's words."""
+    if not wears(rbd, group):
+        return "the Markov chain of the components it is tied to"
+    others = (
+        "the components it is tied to"
+        if is_tied(group)
+        else "its common-cause group's members"
+    )
+    return f"the states of {others}{FOLLOWED}"
 
 
 def jointly(rbd) -> str:

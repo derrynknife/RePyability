@@ -311,12 +311,16 @@ def _own_cause(rbd, group, member) -> float:
     """The rate of a member's own cause in its group's chain (see
     ``_ccf_chain.causes``): its share of the members' rate, or, in a
     ``Shocks`` group, its own life's and that of the shocks that fail it
-    alone (for exponential members, as ``_ccf_rates`` refuses others)."""
+    alone (for exponential lives, as ``_require_pfd_groups`` refuses
+    others)."""
     if not isinstance(group.model, Shocks):
         own = _own_rate(rbd, member)
         assert own is not None  # refused (see _ccf_rates)
         return own
-    lives, _ = _ccf_rates(rbd, group)
+    lives = tuple(
+        _constant_rate(rbd.components[node].reliability)
+        for node in group.members
+    )
     place = (group.members.index(member),)
     return next(
         rate

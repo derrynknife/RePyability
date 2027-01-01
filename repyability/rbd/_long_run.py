@@ -154,10 +154,11 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         message = r.refusal(partial(check, node))
         if message:
             return r.REFUSED, message
-    if tied:
-        if _tied_chain.wears(rbd, _tied_chain.group_of(rbd, node)):
-            return r.NUMERICAL, f"the long run of {_tied_chain.WORN}"
-        return r.EXACT, f"the long run of {_tied_chain.HOW}"
+    for group in rbd._joint_groups:
+        if node in group.members and _tied_chain.built_here(rbd, group):
+            return (
+                r.NUMERICAL if _tied_chain.wears(rbd, group) else r.EXACT
+            ), f"the long run of {_tied_chain.how(rbd, group)}"
     if node in rbd._upgrades:
         # Another life from a time: no long run of its own (the
         # long-run methods ask the diagram after its upgrades).
@@ -372,6 +373,15 @@ def _long_run_route(rbd, groups: bool = True) -> "AnalysisRoute":
                 "followed on pieces of the time since each test, each at "
                 "constant rates"
                 if _ccf_groups._timings_vary(rbd)
+                else ""
+            )
+            + (
+                "; how far each life and each repair has gone with them, "
+                "where these are not exponential and no test finds a failure"
+                if any(
+                    _tied_chain.built_here(rbd, group)
+                    for group in rbd.ccf_groups
+                )
                 else ""
             )
             + ")."

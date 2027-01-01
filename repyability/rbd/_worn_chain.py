@@ -77,8 +77,9 @@ _SOON, _LATE, _LONGER, _SAME = 1.0, 1e14, 100.0, 1e-9
 #: typical one (``OverTime.longest``), a span of time is followed by itself,
 #: each so many times as long as the one before, from the first.
 _SPAN, _SPANS = 2.0, 16
-#: At how many times of a span two levels have to agree, whatever is asked.
-_TRIED = 5
+#: At how many times of a span two levels have to agree, and how long before
+#: the shortest typical run the first of them is with no spans.
+_TRIED, _EARLY = 5, 16.0
 #: The most steps of the last length.
 _REPEATS = 20
 
@@ -492,16 +493,13 @@ class OverTime:
 
     def tried(self, last: float) -> np.ndarray:
         """The times of the span up to ``last`` at which two levels have to
-        agree, whatever is asked."""
+        agree."""
         if last < math.inf:
             return last * np.geomspace(1.0 / _SPAN, 1.0, _TRIED)
         times = [time for unit in self.runs.units for time in unit.times]
         typical = [t.typical for t in times if 0.0 < t.typical < math.inf]
-        if not self.longest and not typical:
-            return np.empty(0)
-        start = self.longest or min(typical)
-        stop = max([start, *typical])
-        return np.geomspace(start, _SPAN * stop, 2 * _TRIED)
+        start = self.longest or min(typical) / _EARLY
+        return np.geomspace(start, _SPAN * max(start, *typical), 2 * _TRIED)
 
     def at(self, level: Level, last: float = math.inf) -> Any:
         """The chances of its places as they are followed at a ``level``,
@@ -573,82 +571,74 @@ class Columns:
         self.moves = shares.moves @ np.hstack(moves)
         #: Which columns count moves.
         self.made = np.any(self.moves, axis=0)
-        self._first: Dict[tuple, int] = {}
+        self._levels: Dict[Tuple[str, float], Level] = {}
 
     def _sizes(self, chances: np.ndarray, often: np.ndarray) -> np.ndarray:
         """What the sums are worked out as a share of: what they add up."""
         out = np.abs(chances) @ np.abs(self.states)
         return out + np.abs(often) @ np.abs(self.moves)
 
-    def _summed(self, x, read, least) -> np.ndarray:
-        """The sums, ``read`` of each level's chain at the times ``x``, once
-        two levels agree to ``RTOL`` of what they add up, or ``least``. They
-        agree at times of the chain's own too, and all those of a span are of
-        one level, so that the sums run on smoothly from one to the next."""
-        x = np.asarray(x, dtype=float).ravel()
-        out = np.empty((len(x), self.states.shape[1]))
-        spans = self.over.spans(x)
-        for last in np.unique(spans):
-            on, key = spans == last, (read, last)
-            first, looked, asked = self._first.get(key, 0), 0, x[on]
-            if key not in self._first:
-                asked = np.append(asked, self.over.tried(last))
-            sums = sizes = np.empty(0)
+    def _level(self, read: str, last: float) -> Level:
+        """The level that the sums, ``read`` of its chain (``at`` a time or
+        ``until`` it), are taken of up to the time ``last`` of a span: the
+        second of two that agree to ``RTOL`` of what they add up at times of
+        the chain's own, so that no value turns on which others are asked for,
+        and those of a span run on smoothly from one time to the next."""
+        if (read, last) not in self._levels:
+            x = self.over.tried(last)
+            sizes, reached = np.empty(0), _any_lives.LEVELS[0]
 
             def value(level: Level) -> Tuple[np.ndarray, np.ndarray]:
-                nonlocal sums, sizes, looked
-                looked += 1
+                nonlocal sizes, reached
                 carried = self.over.at(level, last)
-                chances, often = getattr(carried, read)(asked)
+                chances, often = getattr(carried, read)(x)
                 sizes = np.maximum(
-                    self._sizes(chances, often), least(carried, asked) / RTOL
+                    self._sizes(chances, often),
+                    self._least(read, x, carried.short) / RTOL,
                 )
+                reached = level
                 sums = chances @ self.states + often @ self.moves
                 return sums, np.zeros(sums.shape)
 
-            _any_lives.settled(
-                value, RTOL, lambda got: sizes, _any_lives.LEVELS[first:]
-            )
-            self._first[key] = first + looked - 2
-            out[on] = sums[: len(x[on])]
-        return out
+            _any_lives.settled(value, RTOL, lambda got: sizes)
+            self._levels[read, last] = reached
+        return self._levels[read, last]
 
-    def values(self, x) -> np.ndarray:
-        """Each column's sum at each of the times ``x`` (rows): of how often
-        moves are made, to what makes ``_LEAST`` of a count by then."""
+    def _least(self, read: str, x: np.ndarray, short: float) -> np.ndarray:
+        """The least of each sum (columns) that the levels have to agree on
+        at each of the times ``x`` (rows): ``_LEAST`` of a chance or a count,
+        and of how often a move is made what comes to it by then, or in the
+        ``short``est run."""
+        if read == "until":
+            return np.where(self.made, _LEAST, _LEAST * x[:, None])
+        rate = _LEAST / np.minimum(x, short)
+        return np.where(self.made, rate[:, None], _LEAST)
 
-        def least(carried, x: np.ndarray) -> np.ndarray:
-            with np.errstate(divide="ignore"):
-                rate = _LEAST / np.minimum(x, carried.short)
-            return np.where(self.made, rate[:, None], _LEAST)
-
-        return self._summed(x, "at", least)
-
-    def paces(self, x) -> np.ndarray:
-        """``values``, for a sum over time: of the level at which the
-        integrals agree, which how often a move is made at a time need not
-        by then."""
-        self.integrals(x)
+    def _summed(self, x, read: str, settled: str) -> np.ndarray:
+        """The sums ``read`` at the times ``x``, of the levels at which those
+        ``settled`` are (see ``_level``)."""
         x = np.asarray(x, dtype=float).ravel()
         out = np.empty((len(x), self.states.shape[1]))
         spans = self.over.spans(x)
         for last in np.unique(spans):
-            level = _any_lives.LEVELS[self._first["until", last] + 1]
-            on = spans == last
-            chances, often = self.over.at(level, last).at(x[on])
-            out[on] = chances @ self.states + often @ self.moves
+            carried = self.over.at(self._level(settled, last), last)
+            chances, often = getattr(carried, read)(x[spans == last])
+            out[spans == last] = chances @ self.states + often @ self.moves
         return out
+
+    def values(self, x) -> np.ndarray:
+        """Each column's sum at each of the times ``x`` (rows)."""
+        return self._summed(x, "at", "at")
+
+    def paces(self, x) -> np.ndarray:
+        """``values``, for a sum over time: as close as the integrals need,
+        by which two levels' rates of a move may not agree yet."""
+        return self._summed(x, "at", "until")
 
     def integrals(self, x) -> np.ndarray:
         """Each column's integral from 0 to each of the times ``x`` (rows):
         of what moves count for, their expected count before it."""
-        return self._summed(
-            x,
-            "until",
-            lambda carried, x: np.where(
-                self.made, _LEAST, _LEAST * x[:, None]
-            ),
-        )
+        return self._summed(x, "until", "until")
 
     @property
     def settle(self) -> float:
@@ -677,7 +667,7 @@ class Every(Columns):
         from scipy import sparse
 
         self.over = over
-        self._first = {}
+        self._levels = {}
         states, moves = over.runs.shares
         self.made = np.full((moves if made else states).shape[1], made)
         down = over.runs.down

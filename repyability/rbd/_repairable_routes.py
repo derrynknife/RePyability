@@ -77,7 +77,14 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         as the components' are."""
         if long_run.route == r.REFUSED:
             return long_run
-        return r.with_nodes(route, reason, long_run_nodes, "long-run values")
+        found = r.with_nodes(route, reason, long_run_nodes, "long-run values")
+        if (found.route, long_run.route) == (r.EXACT, r.NUMERICAL):
+            return r.AnalysisRoute(
+                r.NUMERICAL,
+                f"{reason} The long-run values: {long_run.reason}",
+                long_run.nodes,
+            )
+        return found
 
     give(("mean_availability", "mean_unavailability"), long_run)
     out["node_availability"] = (
