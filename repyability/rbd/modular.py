@@ -1775,10 +1775,10 @@ class _Drawn:
     appearance of a component drawn in several places is one variable, named
     after the component, as in ``_from_path_sets``.
 
-    A component all of whose appearances are in line with a part that is
-    drawn there alone (a shock's cause, after each of the parts that it
-    fails) is no vertex: ``causes`` holds the variables that each such one
-    fails, for ``bdd.joined``."""
+    One that is in line, wherever it is drawn, with a part that is nowhere
+    drawn without it (a shock's cause, after each of the parts that it fails)
+    is no vertex: ``causes`` holds the variables that each such one fails, for
+    ``bdd.joined``."""
 
     def __init__(
         self, reduction: _Reduction, aliases: Dict[Hashable, Hashable]
@@ -1799,11 +1799,9 @@ class _Drawn:
                     canonical[component] = v
                     self.terms[v] = (NODE, component)
                 self.variable[v] = canonical[component]
+        self.causes: Dict[int, set] = {}
         drawn = Counter(self.variable.values())
-        self.causes: Dict[int, set] = {
-            x: set() for x, places in drawn.items() if places > 1
-        }
-        if self.causes:
+        if max(drawn.values()) > 1:
             self._take_out(drawn)
 
     def _chains(self) -> List[List[int]]:
@@ -1824,20 +1822,33 @@ class _Drawn:
         return chains
 
     def _take_out(self, drawn: Mapping[int, int]) -> None:
-        """Find what each of ``causes`` fails, leave out of them the ones
-        drawn in a line of no part of its own, and the rest out of the
+        """Find the ``causes`` and what each fails, and take them out of the
         graph. (``drawn``: in how many places each variable is.)"""
-        variable, causes = self.variable, self.causes
-        chains = self._chains()
-        for chain in chains:
-            own = [v for v in chain if drawn[variable[v]] == 1]
+        variable, chains = self.variable, self._chains()
+        lines: Dict[int, set] = {x: set() for x in drawn}
+        for i, chain in enumerate(chains):
             for v in chain:
-                if not own:
-                    causes.pop(variable[v], None)
-                elif variable[v] in causes:
-                    causes[variable[v]].add(own[0])
-        if not causes:
+                lines[variable[v]].add(i)
+        left_in = [dict.fromkeys(variable[v] for v in c) for c in chains]
+
+        def fails(x: int, line: int) -> List[int]:
+            # The parts in the line that are nowhere drawn without x.
+            return [
+                y for y in left_in[line] if y != x and lines[y] <= lines[x]
+            ]
+
+        # From the most widely drawn, as one may be in line with another.
+        for x in sorted(drawn, key=lambda x: -len(lines[x])):
+            if drawn[x] > 1 and all(fails(x, line) for line in lines[x]):
+                self.causes[x] = set()
+                for line in lines[x]:
+                    del left_in[line][x]
+        if not self.causes:
             return
+        causes = self.causes
+        for x, failed in causes.items():
+            for line in lines[x]:
+                failed.add(min(fails(x, line), key=drawn.__getitem__))
         # Each line less those components, in the place of the whole line.
         kept = [[v for v in c if variable[v] not in causes] for c in chains]
         first = {c[0]: left[0] for c, left in zip(chains, kept)}

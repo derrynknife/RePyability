@@ -341,6 +341,83 @@ def test_shocks_that_reach_many(m, k):
     assert rbd.sf(100.0) == close(1.0 - failed_by_shocks(m, k))
 
 
+@pytest.mark.parametrize("m, k", [(5, 1), (9, 4), (10, 2)])
+def test_shocks_that_reach_parts_drawn_twice(m, k):
+    # Parts in a ring, of which so many next to each other are to work in
+    # pairs: each is drawn in two places, and so is each of its causes.
+    first, again = ([f"{x}{i}" for i in range(m)] for x in "ab")
+    pairs = list(zip(first, again[1:] + again[:1]))
+    rbd = NonRepairableRBD(
+        [e for a, b in pairs for e in (("s", a), (a, b), (b, "t"))],
+        {**{a: E([2e-3]) for a in first}, **dict(zip(again, first))},
+        k={"t": k},
+        ccf_groups=[CCFGroup(first, Shocks(1e-3, 0.4))],
+    )
+    assert not rbd.structure_check["is_too_meshed"]
+
+    def all_last(n):
+        # Of so many, whatever becomes of the rest, at 300.
+        return np.exp(-0.6 * n - 0.3 * (1.0 - 0.6**n))
+
+    works = 0.0
+    for up in itertools.product((0, 1), repeat=m):
+        if sum(a & b for a, b in zip(up, up[1:] + up[:1])) >= k:
+            n = sum(up)
+            works += sum(
+                (-1) ** j * comb(m - n, j) * all_last(n + j)
+                for j in range(m - n + 1)
+            )
+    assert rbd.sf(300.0) == pytest.approx(works, rel=1e-12)
+    assert rbd.ff(300.0) == pytest.approx(1.0 - works, rel=1e-12)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_components_in_line_with_others_wherever_they_are(seed, monkeypatch):
+    # Some drawn in several places, mostly in line with what is drawn there:
+    # joined to the decision diagram of the rest where that holds for all of
+    # their places, and the values are those of the minimal path sets.
+    rng = random.Random(seed)
+    names = [f"n{i}" for i in range(rng.randint(3, 7))]
+    after = {
+        x: rng.sample(["s", *names[:i]], min(i + 1, rng.choice([1, 2, 3])))
+        for i, x in enumerate(names)
+    }
+    ends = set(names) - {x for before in after.values() for x in before}
+    after["t"] = sorted(ends | set(rng.sample(names, 1)))
+    nodes = {x: rng.uniform(0.01, 0.6) for x in names}
+    for i in range(rng.randint(1, 4)):
+        for j, x in enumerate(rng.sample(names, rng.randint(2, 3))):
+            # After one of the names, in line with it or to one side.
+            here = f"c{i}_{j}"
+            nodes[here] = f"c{i}_0" if j else rng.uniform(0.01, 0.6)
+            after = {
+                v: [here if u == x and v != here else u for u in before]
+                for v, before in after.items()
+            }
+            after[here] = [x]
+            if rng.random() < 0.2:
+                after["t"].append(x)
+    diagram = (
+        [(u, v) for v, before in after.items() for u in set(before)],
+        {
+            x: (
+                p
+                if isinstance(p, str)
+                else surv.FixedEventProbability.from_params(p)
+            )
+            for x, p in nodes.items()
+        },
+    )
+    values = []
+    for how in ("paths", "bdd"):
+        monkeypatch.setattr(modular, "CORE_METHOD", how)
+        rbd = NonRepairableRBD(*diagram)
+        values.append(
+            [rbd.sf(), rbd.ff(), *rbd.birnbaum_importance().values()]
+        )
+    assert values[1] == pytest.approx(values[0], rel=1e-12, abs=1e-15)
+
+
 def test_the_lives_of_many_that_shocks_reach():
     # Each system's from its units' and its shocks' by the diagram itself.
     lives = shocked(9, 2).random(40_000, seed=1)

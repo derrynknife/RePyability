@@ -71,7 +71,8 @@ release between minors that only adds (0.19.1).
   They take some thousandths of a second now (see above).
 - The same with a `Shocks` process that reaches nine or ten parts of which a
   few are needed: nine took 5 GB or ran out of memory. Ten take a second or
-  two.
+  two. So do ten that are drawn in more than one place, as in a ring of which
+  some neighbours are needed, which was refused as too meshed.
 - A core given to its minimal path sets, as one with few of them is, could
   likewise take all the memory where the sets are long, or fail with a
   `RecursionError`. Past 25 million steps, about a gigabyte
