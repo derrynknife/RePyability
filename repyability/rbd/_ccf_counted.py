@@ -16,8 +16,12 @@ of ``r - 1``; else it leaves ``n``. Once every member of a group is among
 them, the chances of each number are known, and their sum is taken: so the
 numbers are kept apart only from a group's first member to its last, and the
 order the members are decided in is chosen to keep the groups open at once
-few (``arranged``). Every value is a sum of products, and nothing is
+few (``orders``). Every value is a sum of products, and nothing is
 subtracted, so a small probability keeps its precision.
+
+A group with one shared cause, that of all of it (a ``BetaFactor``'s), needs
+no count: the cause is a leaf of its own (``Cause``), without which none of the
+members works.
 
 ``Layers.back`` gives the system's probabilities, with any of the members in
 given states; ``Layers.slopes`` how fast its probability of failing rises
@@ -137,47 +141,39 @@ class Tally:
     """A group's members at given points, as ``Layers`` takes them: what each
     does where no shared cause has struck it (``leaf``), and the chances of
     each number of them not struck (``chances``, a row each, a column each
-    point). Where one cause strikes the whole group or none of it (``whole``),
-    the two rows are those.
+    point).
 
     ``Q`` and ``R`` are the members' probabilities of failing and of working.
     Where the shared causes are independent, each member's own is counted with
-    them, and where they exclude each other, or are one, it is not."""
+    them, and where they exclude each other, it is not."""
 
     def __init__(self, group, Q, R):
         model, m = group.model, len(group.members)
         self.members, self.size = tuple(group.members), m
         shares = model._shares(m)
         self.exclusive = model.shocks == "exclusive"
-        self.whole = of_one_cause(group)
         #: How fast a given set of each size's cause strikes as the members'
         #: probability of failing rises, where it has not.
         self.speeds = np.array([model._rate_of(c, Q, R) for c in shares])
-        clear = np.array([model._clear(c, Q, R) for c in shares])
         self.leaf, self.own_speed = Leaf(1.0, 0.0), np.zeros_like(Q)
-        if self.exclusive or self.whole:
-            self.leaf = Leaf(np.exp(clear[1]), -np.expm1(clear[1]))
-            self.own_speed = self.speeds[1] * self.leaf.works
-            self.speeds[1], clear[1] = 0.0, 0.0
-        if self.whole:
-            self.chances = np.array([-np.expm1(clear[m]), np.exp(clear[m])])
-        elif self.exclusive:
-            sets = np.array([float(comb(m, k)) for k in range(m + 1)])
-            struck = (sets * shares)[:, None] * Q
-            struck[0], struck[1] = model._no_shock(group.members, Q, R), 0.0
-            self.chances = struck[::-1]
-            # A cause strikes only where none has: its share is of the whole.
-            self.speeds = np.tile(np.array(shares)[:, None], len(Q))
-            self.speeds[1] = 0.0
-        else:
+        if not self.exclusive:
+            clear = np.array([model._clear(c, Q, R) for c in shares])
             self.chances = struck_counts(clear)[::-1]
+            return
+        self.leaf = _strikes(model._clear(shares[1], Q, R))
+        self.own_speed = self.speeds[1] * self.leaf.works
+        sets = np.array([float(comb(m, k)) for k in range(m + 1)])
+        struck = (sets * shares)[:, None] * Q
+        struck[0], struck[1] = model._no_shock(group.members, Q, R), 0.0
+        self.chances = struck[::-1]
+        # A cause strikes only where none has: its share is of the whole.
+        self.speeds = np.tile(np.array(shares)[:, None], len(Q))
+        self.speeds[1] = 0.0
 
     def at(self, points) -> "Tally":
         """The group at some of its points (an index of them)."""
         out = copy.copy(self)
-        out.leaf = Leaf(
-            *(x if np.ndim(x) == 0 else x[points] for x in self.leaf)
-        )
+        out.leaf = _at(self.leaf, points)
         out.own_speed = self.own_speed[points]
         out.chances = self.chances[:, points]
         out.speeds = self.speeds[:, points]
@@ -188,13 +184,7 @@ class Tally:
         the members, from its probabilities of working and of failing given
         each number of them not struck (``given``), and how fast it rises as
         members fail on their own (``own``)."""
-        total = own * self.own_speed
-        if self.whole:
-            turns = self.chances[1] * self.speeds[self.size]
-            return total + turns * gained(
-                tuple(given[:, 1]), tuple(given[:, 0])
-            )
-        m = self.size
+        total, m = own * self.own_speed, self.size
         for n in range(m if self.exclusive else 1, m + 1):
             # So many are not struck, and a cause strikes ``more`` of them.
             chance = 1.0 if self.exclusive else self.chances[n]
@@ -214,9 +204,6 @@ class Tally:
         """The chance that ``up`` given members work and ``down`` others have
         failed."""
         works, fails = self.leaf[:2]
-        if self.whole:
-            unstruck = self.chances[1] * works**up * fails**down
-            return unstruck if up else unstruck + self.chances[0]
         m, total = self.size, np.zeros(self.chances.shape[1])
         for spared, chance in enumerate(self.chances):
             # Of those that have failed, so many were not struck.
@@ -236,9 +223,52 @@ class Tally:
         return self.chance(0, len(nodes))
 
 
+class OneCause:
+    """A group with one shared cause at most, that of all of it, at given
+    points: what the cause (``cause``) and each member on its own (``leaf``)
+    do."""
+
+    def __init__(self, group, Q, R):
+        model, shares = group.model, group.model._shares(len(group.members))
+        self.cause, self.leaf = (
+            _strikes(model._clear(shares[k], Q, R)) for k in (-1, 1)
+        )
+        #: How fast the cause strikes, and a member fails on its own, as the
+        #: members' probability of failing rises.
+        self.cause_speed, self.own_speed = (
+            model._rate_of(shares[k], Q, R) * leaf.works
+            for k, leaf in ((-1, self.cause), (1, self.leaf))
+        )
+
+    def at(self, points) -> "OneCause":
+        """The group at some of its points (an index of them)."""
+        out = copy.copy(self)
+        out.cause, out.leaf = _at(self.cause, points), _at(self.leaf, points)
+        out.cause_speed = self.cause_speed[points]
+        out.own_speed = self.own_speed[points]
+        return out
+
+    def slope(self, given: Any, own: Any) -> Any:
+        """How fast the system's probability of failing rises with that of
+        the members, from how fast it does as the cause strikes (``given``) and
+        as members fail on their own (``own``)."""
+        return given * self.cause_speed + own * self.own_speed
+
+
 def of_one_cause(group) -> bool:
     """Whether a group has one shared cause at most, that of all of it."""
     return not any(group.model._shares(len(group.members))[2:-1])
+
+
+def _strikes(clear: np.ndarray) -> Leaf:
+    """What a cause does, from the logarithm of the chance that it has not
+    struck."""
+    return Leaf(np.exp(clear), -np.expm1(clear))
+
+
+def _at(leaf: Leaf, at) -> Leaf:
+    """A leaf at some of its points."""
+    return Leaf(*(x if np.ndim(x) == 0 else x[at] for x in leaf))
 
 
 @dataclass(frozen=True)
@@ -256,19 +286,17 @@ class Seen:
 class Layers:
     """The functions ``roots`` of ``diagrams`` (an ``OrderedBDD`` whose
     variable ``i`` is the ``i``-th leaf decided, true where it works), every
-    leaf decided in turn on every path. ``group_of`` gives each leaf's group
-    (None for one in none), and ``wholes`` the groups of one cause."""
+    leaf decided in turn on every path. ``group_of`` gives the group that each
+    leaf is counted in (None for one in none)."""
 
     def __init__(
         self,
         diagrams: OrderedBDD,
         roots: Sequence[int],
         group_of: Sequence[Optional[int]],
-        wholes: frozenset = frozenset(),
         most: float = float("inf"),
     ):
         self.group_of = list(group_of)
-        self.wholes = wholes
         # The groups open at each leaf (from it on), and how many of the
         # group's members are still to be decided there.
         self.left: List[int] = []
@@ -292,7 +320,7 @@ class Layers:
         left = dict(self.size)
         for i, g in enumerate(self.group_of):
             here = {*self.open[i]} if g is None else {*self.open[i], g}
-            rows = prod(2 if h in wholes else left[h] + 1 for h in here)
+            rows = prod(left[h] + 1 for h in here)
             self.widest = max(self.widest, len(states) * rows)
             self.values += len(states) * rows
             if self.values > most:
@@ -325,15 +353,9 @@ class Layers:
         where it is and where it is not."""
         g, left = self.group_of[i], self.left[i]
         axis = sorted({*self.open[i + 1], g}).index(g)
-        last = left == 1
-        if g in self.wholes:
-            spared, one, other = [0.0, 1.0], [0, 1], [0, 1]
-            if last:
-                one, other = [0, 0], [0, 0]
-        else:
-            spared = [n / left for n in range(left + 1)]
-            one = [max(n - 1, 0) for n in range(left + 1)]
-            other = [min(n, left - 1) for n in range(left + 1)]
+        spared = [n / left for n in range(left + 1)]
+        one = [max(n - 1, 0) for n in range(left + 1)]
+        other = [min(n, left - 1) for n in range(left + 1)]
         return axis, (np.array(spared), one, other)
 
     def _first(self, i: int) -> bool:
@@ -521,72 +543,60 @@ class Layers:
         return out
 
 
-def _at(leaf: Leaf, at: slice) -> Leaf:
-    """A leaf at some of its points."""
-    return Leaf(*(x if np.ndim(x) == 0 else x[at] for x in leaf))
-
-
 # -- an owner's groups, counted --------------------------------------------
+
+
+@dataclass(frozen=True)
+class Member:
+    """A leaf: a member of a common-cause group."""
+
+    node: Hashable
+
+
+@dataclass(frozen=True)
+class Cause:
+    """A leaf: the one shared cause of a group, which works where it has not
+    struck."""
+
+    group: int
 
 
 class Counted:
     """A part of a structure (``owner``, a term of ``conditioned``, or its
-    core) whose common-cause groups ``groups`` are counted: its ``leaves`` (the
-    members, each as a tuple of it alone, and the position of each largest term
-    under it that holds none) in the order they are decided, and the ``layers``
-    that decide them. A group of an owner within the part, whose members the
-    part's own may be among, is one of them too. Refused
-    (``NotImplementedError``) where that takes more than ``MOST_NODES`` or
-    ``MOST_VALUES``.
+    core) whose common-cause groups ``groups`` are counted: its ``leaves`` in
+    the order they are decided, and the ``layers`` that decide them. A leaf is
+    a ``Member``, the ``Cause`` of a group of ``one_cause``, or the position
+    of a largest term that holds no member. A group of an owner within the
+    part, whose members the part's own may be among, is one of them too.
+    Refused (``NotImplementedError``) where that takes more than ``MOST_NODES``
+    or ``MOST_VALUES``.
 
     The layers' first root is whether the part works. With ``cut_sets``, those
-    after it are, for each of the leaves ``critical``, whether every other leaf
-    of some minimal cut set of the part that holds it has failed: and it too,
-    where it is a member."""
+    after it are, for each of the leaves ``critical`` (a member, or a term),
+    whether every other leaf of some minimal cut set of the part that holds it
+    has failed: and it too, where it is a member."""
 
     def __init__(
         self,
         conditioned,
         owner: int,
         groups: Dict[int, tuple],
-        wholes: frozenset,
+        one_cause: frozenset,
         cut_sets: bool = False,
     ):
         self.conditioned, self.owner = conditioned, owner
         self.terms = self._opened(groups)
         #: The groups counted.
         self.groups = sorted(groups)
-        group_of = {(m,): g for g in self.groups for m in groups[g]}
-        leaves: List[Any] = []
-        for i in self._in_order():
-            kind, name = conditioned.terms[i][:2]
-            one = (name,)
-            leaves.append(one if kind == NODE and one in group_of else i)
+        group_of = {Member(m): g for g in self.groups for m in groups[g]}
+        leaves = self._in_order(group_of)
         # A member in no path set still tells of what has struck its group.
-        leaves += group_of.keys() - set(leaves)
+        leaves += [x for x in group_of if x not in set(leaves)]
         most = MOST_VALUES
-        for order in orders(leaves, group_of):
+        for order in orders(leaves, group_of, one_cause):
             try:
-                diagrams = OrderedBDD(MOST_NODES, _TOO_LARGE)
-                roots, critical = [self._built(diagrams, order)], []
-                if cut_sets:
-                    critical, closures = critical_closures(diagrams, roots[0])
-                    roots += [
-                        (
-                            diagrams.ite(
-                                diagrams.node(i, FALSE, TRUE), FALSE, f
-                            )
-                            if isinstance(order[i], tuple)
-                            else f
-                        )
-                        for i, f in zip(critical, closures)
-                    ]
-                layers = Layers(
-                    diagrams,
-                    roots,
-                    [group_of.get(x) for x in order],
-                    wholes,
-                    most,
+                roots, critical, layers = self._laid(
+                    order, group_of, one_cause, cut_sets, most
                 )
             except NotImplementedError:
                 continue
@@ -595,7 +605,31 @@ class Counted:
         if most == MOST_VALUES:
             raise NotImplementedError(_TOO_LARGE)
         #: The leaves that are terms.
-        self.parts = [x for x in self.leaves if not isinstance(x, tuple)]
+        self.parts = [x for x in self.leaves if isinstance(x, int)]
+
+    def _laid(self, order, group_of, one_cause, cut_sets: bool, most: int):
+        """The part's layers (see ``Counted``) with its leaves in ``order``,
+        and the leaves with failed cut sets among their roots."""
+        d = OrderedBDD(MOST_NODES, _TOO_LARGE)
+        place = {leaf: i for i, leaf in enumerate(order)}
+        roots, critical = [self._built(d, order)], []
+        if cut_sets:
+            variables, closures = critical_closures(d, roots[0])
+            critical = [order[i] for i in variables]
+            for i, f in zip(variables, closures):
+                if isinstance(order[i], Member):
+                    f = d.ite(d.node(i, FALSE, TRUE), FALSE, f)
+                roots.append(f)
+        for g in one_cause.intersection(self.groups):
+            # Where its cause strikes, every member of the group has failed.
+            cause = d.node(place[Cause(g)], FALSE, TRUE)
+            members = {place[x] for x, of in group_of.items() if of == g}
+            failed = d.restricted(roots, members, False)
+            roots = [d.ite(cause, f, h) for f, h in zip(roots, failed)]
+        counted = [
+            None if g in one_cause else g for g in map(group_of.get, order)
+        ]
+        return roots, critical, Layers(d, roots, counted, most)
 
     def _opened(self, groups: Dict[int, tuple]) -> List[int]:
         """The terms under the owner that hold members of ``groups``, children
@@ -631,20 +665,21 @@ class Counted:
                 left.extend(c.terms[i][1])
         return sorted(inside)
 
-    def _in_order(self) -> List[int]:
+    def _in_order(self, group_of) -> List[Any]:
         """The leaves as they come in the structure."""
         c, opened = self.conditioned, set(self.terms)
         if self.owner >= 0:
             left = [self.owner]
         else:
             left = pivots_in_turn(c.decomposition.core_plan())[::-1]
-        out = []
+        out: List[Any] = []
         while left:
             i = left.pop()
+            member = Member(c.terms[i][1]) if c.terms[i][0] == NODE else None
             if i in opened:
                 left.extend(reversed(c.terms[i][1]))
             else:
-                out.append(i)
+                out.append(member if member in group_of else i)
         return out
 
     def _built(self, d: OrderedBDD, order: Sequence[Any]) -> int:
@@ -653,7 +688,7 @@ class Counted:
         c = self.conditioned
         made = {
             (
-                c.position.get(leaf[0]) if isinstance(leaf, tuple) else leaf
+                c.position.get(leaf.node) if isinstance(leaf, Member) else leaf
             ): d.node(i, FALSE, TRUE)
             for i, leaf in enumerate(order)
         }
@@ -683,22 +718,26 @@ class Counted:
 _TOO_LARGE = "Too large to count the members of its common-cause groups."
 
 
-def orders(leaves: Sequence[Hashable], group_of: Dict[Hashable, int]) -> list:
+def orders(
+    leaves: Sequence[Any], group_of: Dict[Any, int], one_cause: frozenset
+) -> list:
     """Orders to decide the leaves in, given as they come in the structure:
     so; and with each member followed by the others of its group, where that
-    has so many members at most, for each size there is."""
+    has so many members at most, for each size there is. The ``Cause`` of each
+    group of ``one_cause`` comes before its first member."""
     groups: Dict[int, list] = {}
     for leaf in leaves:
         if leaf in group_of:
             groups.setdefault(group_of[leaf], []).append(leaf)
-    out = [list(leaves)]
-    for most in sorted({len(members) for members in groups.values()}):
-        order: Dict[Hashable, None] = {}
+    out: list = []
+    for most in [0, *sorted({len(members) for members in groups.values()})]:
+        order: Dict[Any, None] = {}
         for leaf in leaves:
-            members = groups.get(group_of.get(leaf, -1), [])
-            order.update(
-                dict.fromkeys(members if len(members) <= most else [leaf])
-            )
+            g = group_of.get(leaf)
+            if g in one_cause:
+                order.setdefault(Cause(g))
+            if g is not None and len(groups[g]) <= most:
+                order.update(dict.fromkeys(groups[g]))
             order.setdefault(leaf)
         if list(order) not in out:
             out.append(list(order))

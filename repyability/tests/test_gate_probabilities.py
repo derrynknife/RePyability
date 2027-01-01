@@ -219,7 +219,7 @@ def test_common_causes_strike_where_a_gate_has_their_members(seed):
 def test_many_groups_across_the_trains(monkeypatch):
     # Eight parts of each of three trains, a group of each kind of part
     # across the three: past the combinations worked out one by one, their
-    # causes are written out, for the top event and for a gate that holds
+    # struck members are counted, for the top event and for a gate that holds
     # two of a group's three, or seven of the groups.
     gates = {
         "no flow": ("or", ["all trains", "all halves"]),
@@ -236,20 +236,19 @@ def test_many_groups_across_the_trains(monkeypatch):
         CCFGroup([f"{i}{x}" for x in "abc"], BetaFactor(beta))
         for i in range(8)
     ]
-    written = set()
-    expanded = FaultTree._ccf_expanded
+    counted = []
+    count = _ccf_modules.Conditioned.count
 
-    def recorded(self, chosen, gate, groups):
-        written.add(gate)
-        return expanded(self, chosen, gate, groups)
+    def recorded(self, *args):
+        counted.append(1)
+        return count(self, *args)
 
-    monkeypatch.setattr(FaultTree, "_ccf_expanded", recorded)
+    monkeypatch.setattr(_ccf_modules.Conditioned, "count", recorded)
     assert 2**7 > _ccf_modules.COMBINATIONS
     events = {f"{i}{x}": q for i in range(8) for x in "abc"}
     got = FaultTree(gates, events, ccf_groups=groups).gate_probabilities()
-    assert written == {
-        name for name in gates if name[:4] not in ("trai", "half")
-    }
+    # Once for each gate but the trains and the halves, of one train each.
+    assert len(counted) == len(gates) - 6
 
     def failed(trains, parts):
         """So many trains of so many parts all failed: one of the shared

@@ -194,12 +194,12 @@ def test_as_two_lives_that_fail_at_once_begin(system, offset):
             assert pair.df(99.9999) == 0.0
 
 
-@pytest.mark.parametrize("written", [False, True])
-def test_as_a_group_begins(monkeypatch, written):
+@pytest.mark.parametrize("counted", [False, True])
+def test_as_a_group_begins(monkeypatch, counted):
     # Two pairs in line that fail from 100 h on at 1e-3 an hour each, a tenth
     # of it a pair together: 0.0019 an hour for a pair just after 100 h, and
     # nothing before.
-    monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 0 if written else 64)
+    monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 0 if counted else 64)
     lives = {n: E([1e-3], gamma=100.0) for n in "abcd"}
     groups = [
         CCFGroup(p, BetaFactor(0.1, basis="rate"))
@@ -456,22 +456,21 @@ SPLITS = [
     (MGL(0.2, 0.3), (0.8, 0.07, 0.06), "independent"),
     (MGL(0.2, 0.3, shocks="exclusive"), (0.8, 0.07, 0.06), "exclusive"),
     (MGL(0.2, 0.3, basis="rate"), (0.8, 0.07, 0.06), "rate"),
-    # (No independent causes do as these do: see _as_independent.)
     (MGL(0.2, 0.0, shocks="exclusive"), (0.8, 0.1, 0.0), "exclusive"),
     (AlphaFactor([0.9, 0.06, 0.04]), (0.9, 0.03, 0.04), "independent"),
     (AlphaFactor([0.9, 0.06, 0.04], basis="rate"), (0.9, 0.03, 0.04), "rate"),
 ]
 
 
-@pytest.mark.parametrize("written", [False, True], ids=["given", "written"])
+@pytest.mark.parametrize("counted", [False, True], ids=["given", "counted"])
 @pytest.mark.parametrize("model, shares, how", SPLITS, ids=repr)
 def test_a_group_of_each_kind_of_component(
-    monkeypatch, model, shares, how, written
+    monkeypatch, model, shares, how, counted
 ):
     # Three trains of a pump and a valve, any one enough, the three pumps in
     # a group and the three valves: whether each group is conditioned on, or
-    # its causes are written out as events of their own.
-    monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 0 if written else 64)
+    # its struck members are counted.
+    monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 0 if counted else 64)
     pump, valve = (1000.0, 1.5), (3000.0, 0.8)
     parts = [(i, "p" + i, "v" + i) for i in "123"]
     lives = {p: W([*pump]) for _, p, _ in parts}
@@ -509,13 +508,10 @@ def test_a_group_of_each_kind_of_component(
         )
 
 
-@pytest.mark.parametrize("written", [False, True])
-def test_what_a_density_takes(monkeypatch, written):
+def test_what_a_density_takes(monkeypatch):
     # A bridge's five in two groups, whose causes have ten outcomes between
     # them: the bridge is gone down from its end to its parts twice (from the
-    # chances that it works and that it fails), every outcome at once, or the
-    # causes written out as events of their own.
-    monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 0 if written else 64)
+    # chances that it works and that it fails), every outcome at once.
     edges = [("s", "a"), ("s", "b"), ("a", "d"), ("b", "e"), ("a", "c")]
     edges += [("b", "c"), ("c", "d"), ("c", "e"), ("d", "t"), ("e", "t")]
     groups = [
@@ -527,11 +523,11 @@ def test_what_a_density_takes(monkeypatch, written):
     made = []
     kept = Decomposition._core_gradient
 
-    def counted(self, *args):
+    def noted(self, *args):
         made.append(1)
         return kept(self, *args)
 
-    monkeypatch.setattr(Decomposition, "_core_gradient", counted)
+    monkeypatch.setattr(Decomposition, "_core_gradient", noted)
     x = np.array([100.0, 900.0])
     density = rbd.df(x)
     assert len(made) == 2

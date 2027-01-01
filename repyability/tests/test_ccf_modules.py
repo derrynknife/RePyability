@@ -1,10 +1,10 @@
-"""Common-cause groups worked out module by module, or as shock events
-(#219).
+"""Common-cause groups worked out module by module, and by counting the
+members that are struck (#219).
 
 Each group is conditioned on within the smallest module holding its
-members, and where several groups of one would multiply their outcomes they
-are written out as shock events instead: either way the values are those
-of conditioning on every combination of every group's outcomes (what
+members, and where the groups of one would multiply their outcomes, how many
+of each one's members are struck is counted instead: either way the values are
+those of conditioning on every combination of every group's outcomes (what
 ``ccf.shock_outcomes`` enumerates), which the tests take as the reference,
 in time that grows with the number of groups rather than doubling.
 """
@@ -26,7 +26,7 @@ from repyability import (
     NonRepairableRBD,
 )
 from repyability.rbd import _ccf_modules
-from repyability.rbd.ccf import _as_independent, shock_outcomes
+from repyability.rbd.ccf import shock_outcomes
 from repyability.tests._work import growth
 
 # The diagrams here reach large probabilities of failing on purpose, to try
@@ -245,16 +245,14 @@ X = np.array([10.0, 200.0, 900.0])
     "kinds, model",
     [
         (3, lambda i: BetaFactor(0.1 + 0.02 * i)),
-        (7, lambda i: BetaFactor(0.1 + 0.02 * i)),  # written out
+        (7, lambda i: BetaFactor(0.1 + 0.02 * i)),  # counted
         (7, lambda i: BetaFactor(0.1, basis="rate")),
         (2, lambda i: MGL(0.1, 0.3)),
         (3, lambda i: MGL(0.1, 0.3)),
-        # Exclusive, as independent causes.
         (3, lambda i: MGL(0.1, 0.3, shocks="exclusive")),
         (3, lambda i: MGL(0.1, 0.3, basis="rate")),
         (3, lambda i: MGL(0.1, 0.3) if i % 2 else BetaFactor(0.15)),
         (3, lambda i: MGL(0.1, 0.0)),
-        # Exclusive, with no independent equivalent.
         (3, lambda i: MGL(0.1, 0.0, shocks="exclusive")),
         (3, lambda i: AlphaFactor([0.9, 0.07, 0.03])),
         (3, lambda i: AlphaFactor([0.9, 0.07, 0.03], testing="non-staggered")),
@@ -267,32 +265,23 @@ def test_trains_agree_with_every_combination(kinds, model):
     agree(trains(kinds, 3, model), X)
 
 
-def test_groups_that_would_multiply_are_written_out():
-    rbd = trains(7, 3, lambda i: BetaFactor(0.1))
-    plan = rbd._ccf_plan(rbd.ccf_groups)
-    assert sorted(plan.expanded) == list(range(7))
-    evaluation = rbd._ccf_evaluation(
-        *rbd._importance_inputs(X, set(), set()), set(), set()
-    )
-    assert sorted(evaluation.causes) == list(range(7))
+def counted(rbd) -> list:
+    """The groups whose members are counted, when the rest are conditioned
+    on."""
+    conditioned = rbd._ccf_plan(rbd.ccf_groups).conditioned
+    return sorted({*range(len(rbd.ccf_groups))} - conditioned.conditioned)
+
+
+def test_groups_that_would_multiply_are_counted():
+    assert counted(trains(2, 3, lambda i: MGL(0.1, 0.3))) == []
+    assert counted(trains(7, 3, lambda i: BetaFactor(0.1))) == list(range(7))
     # The common-cause guide's trains: thirty MGL groups (5 ** 30
-    # combinations), each written out as its causes, or as independent
-    # ones that do as its exclusive causes do, none conditioned on.
+    # combinations).
     for shocks in ("independent", "exclusive"):
         rbd = trains(30, 3, lambda i: MGL(0.1, 0.3, shocks=shocks))
-        plan = rbd._ccf_plan(rbd.ccf_groups)
-        assert sorted(plan.expanded) == list(range(30))
-        evaluation = rbd._ccf_evaluation(
-            *rbd._importance_inputs(X, set(), set()), set(), set()
-        )
-        assert sorted(evaluation.causes) == list(range(30))
-    # Exclusive causes with no independent equivalent are conditioned on.
+        assert counted(rbd) == list(range(30))
     rbd = trains(4, 3, lambda i: MGL(0.1, 0.0, shocks="exclusive"))
-    assert rbd._ccf_plan(rbd.ccf_groups).expanded
-    evaluation = rbd._ccf_evaluation(
-        *rbd._importance_inputs(X, set(), set()), set(), set()
-    )
-    assert not evaluation.causes
+    assert counted(rbd) == list(range(4))
 
 
 def random_diagram(rng: random.Random):
@@ -348,10 +337,10 @@ def test_random_diagrams_agree_with_every_combination(seed):
     agree(random_diagram(random.Random(seed)), X)
 
 
-def test_written_out_groups_in_random_diagrams(monkeypatch):
-    # Every group written out, however few outcomes its module's groups
-    # have between them.
-    monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 1)
+def test_groups_counted_in_random_diagrams(monkeypatch):
+    # Every group counted, however few outcomes its module's groups have
+    # between them.
+    monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 0)
     for seed in range(15):
         rbd = random_diagram(random.Random(100 + seed))
         agree(rbd, X)
@@ -387,11 +376,11 @@ def test_groups_in_separate_modules_cost_a_sum_each():
     ],
 )
 def test_many_groups_across_trains_are_quick(model):
-    # Thirty groups in one module: written out, none conditioned on, and
+    # Thirty groups in one module: counted, none conditioned on, and
     # the work grows as a low power of the trains (2 to 3.2 times for
     # twice as many), where conditioning would grow it 5 ** 15 times.
     rbd = trains(30, 3, model)
-    assert sorted(rbd._ccf_plan(rbd.ccf_groups).expanded) == list(range(30))
+    assert counted(rbd) == list(range(30))
 
     def work(kinds):
         rbd = trains(kinds, 3, model)
@@ -419,75 +408,13 @@ def test_many_groups_across_trains_are_quick(model):
         )
 
 
-@pytest.mark.parametrize("Q", [1e-6, 1e-3, 0.05, 0.3, 0.9])
-@pytest.mark.parametrize(
-    "model, members",
-    [
-        (MGL(0.1, 0.3, shocks="exclusive"), ("a", "b", "c")),
-        (MGL(0.2, 0.5, 0.4, shocks="exclusive"), ("a", "b", "c", "d")),
-        (
-            AlphaFactor([0.9, 0.07, 0.03], shocks="exclusive"),
-            ("a", "b", "c"),
-        ),
-        (
-            AlphaFactor(
-                [0.8, 0.1, 0.06, 0.04],
-                testing="non-staggered",
-                shocks="exclusive",
-            ),
-            ("a", "b", "c", "d"),
-        ),
-    ],
-)
-def test_exclusive_causes_as_independent_ones(model, members, Q):
-    # Independent causes failing the same sets of members as often as the
-    # exclusive shocks do.
-    Q = np.array([Q])
-    q_independent, r_independent, shocks = model._split(members, Q, 1 - Q)
-    split = _as_independent(
-        members,
-        q_independent,
-        r_independent,
-        shocks,
-        model._cause_sets(members),
-    )
-    assert split is not None
-    _, _, fired = split
-    unions = {frozenset(): 1.0}
-    for struck, fires, holds in fired:
-        after: dict = {}
-        for union, p in unions.items():
-            after[union] = after.get(union, 0.0) + p * holds
-            after[union | struck] = after.get(union | struck, 0.0) + p * fires
-        unions = after
-    expected = {frozenset(s): p for s, p in shocks}
-    expected[frozenset()] = 1.0 - sum(expected.values())
-    for subset in itertools.chain.from_iterable(
-        itertools.combinations(members, k) for k in range(len(members) + 1)
-    ):
-        key = frozenset(subset)
-        assert unions.get(key, 0.0) == pytest.approx(
-            expected.get(key, 0.0), rel=1e-9, abs=1e-300
-        )
-
-
-@pytest.mark.parametrize("Q", [0.01, 1e-8, 1e-10, 1e-13, 1e-16])
-def test_exclusive_causes_with_no_independent_equivalent(Q):
-    # Without the triple shock, two pair causes would strike all three
-    # together, which the exclusive shocks never do, however seldom.
-    model = MGL(0.1, 0.0, shocks="exclusive")
-    members = ("a", "b", "c")
-    Q = np.array([Q])
-    assert model._fired(members, Q, 1 - Q) is None
-
-
 @pytest.mark.parametrize("Q", [1e-3, 1e-8, 1e-9, 1e-10, 1e-12])
 def test_parts_that_next_to_never_fail(Q):
-    # Three trains of four kinds of part, with so many outcomes that the
-    # causes would be written out. A kind fails all three trains by a pair's
+    # Three trains of four kinds of part, with so many outcomes that their
+    # members are counted. A kind fails all three trains by a pair's
     # cause and the third part's own failure, or by three of their own: two
-    # pair causes never happen together. (Taken as independent at a small Q,
-    # they did, and the answer was 1.2 times this one.)
+    # pair causes never happen together. (Where two did, the answer was 1.2
+    # times this one.)
     kinds, model = "abcd", MGL(0.8, 0.0, shocks="exclusive")
     units = {
         f"{kind}{j}": surv.FixedEventProbability.from_params(Q)

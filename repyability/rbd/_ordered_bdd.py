@@ -12,7 +12,16 @@ Everything iterates, with no recursion, so the order may hold any number
 of variables.
 """
 
-from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
+from typing import (
+    Callable,
+    Collection,
+    Dict,
+    Hashable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 #: The two constant diagrams.
 FALSE, TRUE = 0, 1
@@ -139,6 +148,51 @@ class OrderedBDD:
             after = now
         return after[k]
 
+    def rebuilt(
+        self,
+        f: int,
+        rule: Callable[[int, int, int], int],
+        memo: dict,
+        after: float = float("inf"),
+    ) -> int:
+        """``f``'s diagram rebuilt bottom up, each node by ``rule(node, new
+        low, new high)``, constants kept, and the nodes of variables ``after``
+        or later in the order kept as they are, unvisited. ``memo`` keeps what
+        each node has become."""
+        stack = [f]
+        while stack:
+            n = stack[-1]
+            if n in memo:
+                stack.pop()
+                continue
+            if n <= TRUE or self.var[n] > after:
+                memo[n] = n
+                stack.pop()
+                continue
+            pending = [c for c in (self.low[n], self.high[n]) if c not in memo]
+            if pending:
+                stack.extend(pending)
+                continue
+            stack.pop()
+            memo[n] = rule(n, memo[self.low[n]], memo[self.high[n]])
+        return memo[f]
+
+    def restricted(
+        self, diagrams: Sequence[int], variables: Collection[int], to: bool
+    ) -> List[int]:
+        """Each of ``diagrams`` with every one of ``variables`` true (``to``)
+        or false."""
+
+        def rule(n, low, high):
+            if self.var[n] in variables:
+                return high if to else low
+            return self.node(int(self.var[n]), low, high)
+
+        memo: dict = {}
+        # The nodes after the last of them do not depend on them.
+        last = max(variables)
+        return [self.rebuilt(f, rule, memo, last) for f in diagrams]
+
     def plan(
         self, roots: Sequence[int], pivot: Callable[[int], Hashable]
     ) -> Tuple[list, List[int]]:
@@ -182,42 +236,6 @@ def critical_closures(
     minimal cut set that holds it has every other member failed (see
     ``modular.Decomposition._core_cut_plan``)."""
 
-    def mapped(
-        f: int,
-        rule: Callable[[int, int, int], int],
-        memo: dict,
-        after: float = float("inf"),
-    ) -> int:
-        """``f``'s diagram rebuilt bottom up, each node by ``rule(node,
-        new low, new high)``, constants kept, and the nodes of variables
-        ``after`` or later in the order kept as they are, unvisited."""
-        stack = [f]
-        while stack:
-            n = stack[-1]
-            if n in memo:
-                stack.pop()
-                continue
-            if n <= TRUE or d.var[n] > after:
-                memo[n] = n
-                stack.pop()
-                continue
-            pending = [c for c in (d.low[n], d.high[n]) if c not in memo]
-            if pending:
-                stack.extend(pending)
-                continue
-            stack.pop()
-            memo[n] = rule(n, memo[d.low[n]], memo[d.high[n]])
-        return memo[f]
-
-    def cofactor(f: int, v: int, works: bool) -> int:
-        def rule(n, low, high):
-            if d.var[n] == v:
-                return high if works else low
-            return d.node(int(d.var[n]), low, high)
-
-        # The nodes after ``v`` in the order do not depend on it.
-        return mapped(f, rule, {}, after=v)
-
     closed: dict = {}
 
     def closure(f: int) -> int:
@@ -225,16 +243,16 @@ def critical_closures(
         def rule(n, low, high):
             return d.node(int(d.var[n]), d.ite(low, TRUE, high), high)
 
-        return mapped(f, rule, closed)
+        return d.rebuilt(f, rule, closed)
 
     variables = sorted({int(d.var[n]) for n in _reachable(d, structure)})
     roots = []
     for v in variables:
         # Works with it, and fails without it.
-        critical = d.ite(
-            cofactor(structure, v, False), FALSE, cofactor(structure, v, True)
+        (without,), (with_it,) = (
+            d.restricted([structure], {v}, works) for works in (False, True)
         )
-        roots.append(closure(critical))
+        roots.append(closure(d.ite(without, FALSE, with_it)))
     return variables, roots
 
 

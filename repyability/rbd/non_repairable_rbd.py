@@ -108,7 +108,6 @@ from .helper_classes import (
 from .joint_node import JointNode, as_node, is_joint
 from .load_sharing_node import LoadSharingModel
 from .markov_node import MarkovComponent
-from .modular import GraphStructure
 from .node_state import NodeState
 from .rbd import (
     RBD,
@@ -1294,7 +1293,7 @@ class NonRepairableRBD(RBD):
                 for node in self.nodes
             }
         self._require_ccf_free(working, broken, self.ccf_groups)
-        tallies = _ccf_modules.tallies(
+        states = _ccf_modules.members_states(
             self.ccf_groups, p, q, self._check_ccf_validity
         )
         _, failing, size = self._node_pairs(p, q)
@@ -1313,7 +1312,7 @@ class NonRepairableRBD(RBD):
         for node_set in node_sets:
             value = np.broadcast_to(
                 np.asarray(
-                    _ccf_modules.expected_product(node_set, failing, tallies),
+                    _ccf_modules.expected_product(node_set, failing, states),
                     dtype=float,
                 ),
                 (size,),

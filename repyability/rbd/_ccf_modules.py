@@ -52,8 +52,11 @@ import numpy as np
 
 from repyability.rbd._ccf_counted import (
     HELD,
+    Cause,
     Counted,
     Leaf,
+    Member,
+    OneCause,
     Seen,
     Tally,
     of_one_cause,
@@ -105,18 +108,19 @@ def _first_member(group, p, q) -> Tuple[np.ndarray, np.ndarray]:
     return R, Q
 
 
-def tallies(groups, p, q=None, check=None) -> List[Tally]:
-    """Each common-cause group's ``Tally`` at the nodes' probabilities of
-    working ``p`` and of failing ``q`` (each node's own ``ff``, so that a small
-    one keeps its precision; else one less ``p``). ``check(index, group, Q)``
-    sees each group's members' probability of failing (the diagrams warn past
-    ``ccf.VALIDITY``)."""
+def members_states(groups, p, q=None, check=None) -> List[Any]:
+    """What ``expected_product`` needs of each common-cause group at the nodes'
+    probabilities of working ``p`` and of failing ``q`` (each node's own
+    ``ff``, so that a small one keeps its precision; else one less ``p``).
+    ``check(index, group, Q)`` sees each group's members' probability of
+    failing (the diagrams warn past ``ccf.VALIDITY``)."""
     out = []
     for index, group in enumerate(groups):
         R, Q = _first_member(group, p, q)
         if check is not None:
             check(index, group, Q)
-        out.append(Tally(group, Q, R))
+        make = _Table.of if of_one_cause(group) else Tally
+        out.append(make(group, Q, R))
     return out
 
 
@@ -277,12 +281,12 @@ class Conditioned:
         #: The owners whose groups' members are counted.
         self.counted: Dict[int, Counted] = {}
 
-    def count(self, owner: int, wholes, cut_sets: bool) -> None:
+    def count(self, owner: int, one_cause, cut_sets: bool) -> None:
         """Count the members of ``owner``'s groups (see ``Counted``), and, with
         ``cut_sets``, those of its failed cut sets: refused where that is too
         large."""
         groups = {g: self.groups[g] for g in self.owned[owner]}
-        counted = Counted(self, owner, groups, wholes, cut_sets)
+        counted = Counted(self, owner, groups, one_cause, cut_sets)
         for i in counted.terms:
             if i != owner:  # its groups are counted with the owner's
                 self.owned.pop(i, None)
@@ -379,7 +383,7 @@ class Plan:
         if tabled:
             return
         self.counts = [outcome_count(group) for group in groups]
-        wholes = frozenset(
+        one_cause = frozenset(
             g for g, group in enumerate(groups) if of_one_cause(group)
         )
         # The outermost first: what it counts may hold the others'.
@@ -387,7 +391,7 @@ class Plan:
             owned = c.owned.get(owner, ())
             if owned and self._together(owned) > COMBINATIONS:
                 try:
-                    c.count(owner, wholes, cut_sets)
+                    c.count(owner, one_cause, cut_sets)
                 except NotImplementedError:
                     pass
 
@@ -504,10 +508,13 @@ class Evaluation:
         failing (1-d arrays of length ``shape``); ``check(index, group,
         Q)`` sees each group's members' probability of failing."""
         self.shape = shape
-        #: Each group's outcomes, conditioned on (None for one counted).
+        #: Each group's outcomes, where its values are summed over them, or
+        #: those of its members' states are (None where they are counted).
         self.tables: List[Any] = []
         #: The groups whose members are counted, and those in no owner.
         self.tallies: Dict[int, Tally] = {}
+        #: The groups of one cause whose owners count their others' members.
+        self.causes: Dict[int, OneCause] = {}
         #: Each node's group, by its index.
         self.group_of: Dict[Hashable, int] = {
             member: g
@@ -527,11 +534,14 @@ class Evaluation:
             R, Q = self.members[g]
             if check is not None:
                 check(g, group, Q)
-            if g in self.c.conditioned:
+            alone = of_one_cause(group)
+            if alone or g in self.c.conditioned:
                 self.tables.append(_Table.of(group, Q, R))
             else:
                 self.tables.append(None)
                 self.tallies[g] = Tally(group, Q, R)
+            if alone and g not in self.c.conditioned:
+                self.causes[g] = OneCause(group, Q, R)
         self._settle()
 
     def _settle(self) -> None:
@@ -824,7 +834,10 @@ class Evaluation:
         R, Q = self._terms_at(counted.parts, fixed, hold, frame)
         size = (self.shape,) if frame is None else tuple(frame)
         points = math.prod(size)
-        groups = {g: self.tallies[g] for g in counted.groups}
+        groups = {
+            g: self.causes[g] if g in self.causes else self.tallies[g]
+            for g in counted.groups
+        }
         if frame is not None:
             at = np.repeat(np.arange(self.shape), points // self.shape)
             groups = {g: group.at(at) for g, group in groups.items()}
@@ -834,10 +847,17 @@ class Evaluation:
 
         leaves = []
         for leaf in counted.leaves:
-            if not isinstance(leaf, tuple):
+            if isinstance(leaf, Cause):
+                # Members given as they are have been struck, or not.
+                struck = self.c.members[leaf.group] <= fixed.keys()
+                leaves.append(
+                    HELD[True] if struck else groups[leaf.group].cause
+                )
+                continue
+            if not isinstance(leaf, Member):
                 leaves.append(Leaf(flat(R[leaf]), flat(Q[leaf])))
                 continue
-            (node,) = leaf
+            node = leaf.node
             state = hold.get(node)
             if node in fixed:
                 works, fails = map(flat, fixed[node])
@@ -994,9 +1014,11 @@ class Evaluation:
         slopes: Dict[int, Any] = {}
         own: Dict[int, Any] = dict.fromkeys(groups, 0.0)
         for leaf, rise in zip(counted.leaves, rises):
-            if isinstance(leaf, tuple):
-                g = self.group_of[leaf[0]]
+            if isinstance(leaf, Member):
+                g = self.group_of[leaf.node]
                 own[g] = own[g] + rise
+            elif isinstance(leaf, Cause):
+                given[leaf.group] = rise
             else:
                 slopes[leaf] = rise.reshape(size)
         R, Q = self._terms_at(counted.parts, fixed, {}, frame)
@@ -1008,7 +1030,7 @@ class Evaluation:
 
     def _count(self, g: int) -> int:
         """How many outcomes of group ``g`` are summed over."""
-        return 1 if g in self.tallies else len(self.tables[g].works)
+        return len(self.tables[g].works) if g in self.c.conditioned else 1
 
     def _beneath(self, top: int) -> int:
         """How many combinations of outcomes may be laid out again for each
@@ -1330,10 +1352,10 @@ class Evaluation:
             (_, *failed), _ = counted.layers.back(
                 *self._laid_out(owner, fixed, {}, frame)
             )
-            for i, value in zip(counted.critical, failed):
-                leaf, value = counted.leaves[i], value.reshape(size)
-                if isinstance(leaf, tuple):
-                    out[leaf[0]] = value
+            for leaf, value in zip(counted.critical, failed):
+                value = value.reshape(size)
+                if isinstance(leaf, Member):
+                    out[leaf.node] = value
                     continue
                 for node, share in shares[leaf].items():
                     out[node] = share * value
@@ -1408,7 +1430,7 @@ class Tabled(Evaluation):
     def __init__(self, plan: Plan, groups, p, q, shape, tables):
         self.shape = shape
         self.plan, self.c = plan, plan.conditioned
-        self.tallies = {}
+        self.tallies, self.causes = {}, {}
         self.groups = list(groups)
         self.tables = []
         #: Each group's states with a probability at some point.
