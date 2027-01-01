@@ -1313,13 +1313,15 @@ def _change(
 
 #: What a diagram keeps that a diagram rebuilt with a lever moved reuses
 #: for the components it shares (see ``_rebuilt``): the cycles and tested
-#: units keyed by their models' identities and their own schedules.
+#: units keyed by their models' identities and their own schedules, and the
+#: states of the repair crews' chains, which are the same whatever the rates.
 _REUSED = (
     "age_cycles",
     "block_cycles",
     "settled_curves",
     "tested_lives",
     "tested_units",
+    "crew_moves",
 )
 
 

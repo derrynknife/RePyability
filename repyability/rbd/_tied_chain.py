@@ -122,11 +122,14 @@ def _chain(
     rbd, group, lives: Tuple[float, ...], repairs: Tuple[float, ...]
 ) -> Optional[_crew_chain.CrewChain]:
     """The members' Markov chain and its long run, solved once for each set
-    of rates and kept; None where it has too many states."""
+    of rates and kept, its states enumerated once for them all; None where
+    it has too many."""
     count = len(group.members)
     key = ("tied", group.members, group.model.key(), lives, repairs)
     kept = rbd._cache.kept("crew_chains")
     if key not in kept:
+        moves = rbd._cache.kept("crew_moves")
+        alike = (*key[:3], tuple(map(_crew_chain.shape, repairs)))
         solved = _crew_chain.solve(
             group.members,
             lives,
@@ -135,7 +138,9 @@ def _chain(
             crews=count,
             limit=_crew_chain.MAX_STATES + 1,
             ties=group.model,
+            moves=moves.get(alike),
         )
+        moves[alike] = solved.moves
         kept[key] = None if solved.probabilities is None else solved
     return kept[key]
 

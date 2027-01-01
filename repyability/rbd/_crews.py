@@ -676,7 +676,8 @@ def _crew_chain(
     its long-run distribution (see ``_crew_chain.py``), leaving out the
     nodes held ``working`` or ``broken``: held working a node never fails,
     and held broken it is never repaired, so neither needs a crew. Solved
-    once for each set of rates and kept."""
+    once for each set of rates and kept, its states enumerated once for them
+    all (``crew_chain.Moves``)."""
     _require_crew_chain(rbd)
     rates = _crew_chain_rates(rbd)
     assert rbd.repair_crews is not None  # limited crews only
@@ -701,6 +702,14 @@ def _crew_chain(
     )
     cache = rbd._cache.kept("crew_chains")
     if key not in cache:
+        moves = rbd._cache.kept("crew_moves")
+        alike = (
+            rbd.repair_crews,
+            call_when,
+            tuple(zip(nodes, map(crew_chain.shape, repairs), priorities)),
+            tuple((struck, group) for struck, _, group in shared),
+            key[-1],
+        )
         cache[key] = crew_chain.solve(
             nodes,
             [own[node] for node in nodes],
@@ -710,7 +719,9 @@ def _crew_chain(
             call_when,
             shared,
             ties=ties,
+            moves=moves.get(alike),
         )
+        moves[alike] = cache[key].moves
     return cache[key]
 
 

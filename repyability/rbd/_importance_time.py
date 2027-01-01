@@ -55,6 +55,9 @@ JOINT = "joint"
 #: The measures the crews' chain holds each node for (the others are
 #: averages over its states).
 _HELD = (BIRNBAUM, IMPROVEMENT, RAW, RRW)
+#: What rounding may do to an unavailability from the crews' chain, as a share
+#: of it.
+_LAST_DIGITS = 16.0 * np.finfo(float).eps
 
 
 class Spec(NamedTuple):
@@ -332,6 +335,13 @@ def held(rbd, measure: str, working, broken, unavailability: Callable) -> dict:
     improvement potential ``U - U(1_i)``, the risk achievement worth
     ``U(0_i) / U`` and the risk reduction worth ``U / U(1_i)``. A node
     already held is held the other way for its own measure."""
+
+    def more(one, other):
+        # Each comes from a chain of its own, right but for its last digits:
+        # where those alone tell them apart there is no difference.
+        apart = one - other
+        return np.where(np.abs(apart) <= _LAST_DIGITS * one, 0.0, apart)
+
     base = unavailability(working, broken)
     out: Dict = {}
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -339,8 +349,8 @@ def held(rbd, measure: str, working, broken, unavailability: Callable) -> dict:
             up = unavailability(working | {node}, broken - {node})
             down = unavailability(working - {node}, broken | {node})
             out[node] = {
-                BIRNBAUM: down - up,
-                IMPROVEMENT: base - up,
+                BIRNBAUM: more(down, up),
+                IMPROVEMENT: more(base, up),
                 RAW: down / base,
                 RRW: base / up,
             }[measure]
