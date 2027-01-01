@@ -63,7 +63,7 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 - **A `NonRepairableRBD` with a large common-cause group could run on and
-  and fill the memory**: with the default model of nine members or more of
+  fill the memory**: with the default model of nine members or more of
   which up to about three are needed, as a 3-out-of-9 vote. Such a group is now
   worked out from its outcomes directly, in some hundredths of a second for
   ten members. Groups of ten or more in a `FaultTree`, and groups whose causes
