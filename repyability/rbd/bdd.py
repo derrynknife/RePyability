@@ -26,6 +26,14 @@ seconds rather than a fraction of one. The states still grow with the
 frontier's width, not with the number of paths, so the order is chosen to
 keep the frontier narrow (``order``).
 
+A component that fails many vertices at once (a shock, a cause that a group
+shares) would be one more value to remember from the first of them to the
+last, and many such components one each, in every combination. They are left
+out of the graph, and joined to the plan of the rest (``joined``): what
+matters of all those that have come up is which of the vertices still to be
+decided they have failed between them, and those that fail the most come
+first.
+
 The plan has the format of ``shannon._shannon_plan``'s: step ``i`` fills
 value slot ``i + 2`` from its pivot's active and inactive branches, slots 0
 and 1 being the system failing and working. Everything that replays a plan

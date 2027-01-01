@@ -303,7 +303,7 @@ def test_the_issues_pairs_cost_a_sum_each(monkeypatch):
     # sees): forty are each conditioned on in a module of its own, and
     # nothing here splits by every combination.
     rbd = pairs(40)
-    owned = rbd._ccf_plan(rbd._decomposition()).base.owned
+    owned = rbd._ccf_plan(rbd._decomposition()).conditioned.owned
     assert len(owned) == 40
     assert all(len(groups) == 1 for groups in owned.values())
 

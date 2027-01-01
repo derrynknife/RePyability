@@ -2,6 +2,7 @@
 held to the path-set route on random diagrams and through the public
 methods, and run where the path sets are too many to list."""
 
+import itertools
 from math import comb
 
 import numpy as np
@@ -10,7 +11,7 @@ import surpyval as surv
 from surpyval import FixedEventProbability
 
 from repyability import RBD, NonRepairableRBD, RepairableRBD
-from repyability.rbd import bdd, modular
+from repyability.rbd import bdd, modular, shannon
 from repyability.rbd.modular import decompose
 from repyability.tests.test_rbd_modular import random_diagram
 
@@ -109,6 +110,70 @@ def test_components_drawn_in_several_places():
         assert_same(paths, graph, components, rng)
         checked += 1
     assert checked > 40
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_components_joined_to_what_they_fail(seed):
+    # Components that each fail some of a diagram's parts as they fail:
+    # against every state of them and the parts.
+    rng = np.random.default_rng(seed)
+    parts = list(range(int(rng.integers(3, 7))))
+    paths = [
+        frozenset(int(i) for i in rng.choice(parts, size, replace=False))
+        for size in rng.integers(1, len(parts), int(rng.integers(1, 5)))
+    ]
+    steps, root = plan = shannon._shannon_plan(paths)
+    if root <= bdd.WORK:
+        return
+    causes = {
+        f"c{i}": [int(x) for x in rng.choice(parts, size, replace=False)]
+        for i, size in enumerate(rng.integers(1, len(parts) + 1, 5))
+    }
+    order = modular.pivots_in_turn(plan)
+    for x in order:
+        causes["c0"].append(x)  # one that fails them all
+    causes = {c: [x for x in of if x in order] for c, of in causes.items()}
+    causes = {c: of for c, of in causes.items() if of}
+    joined = bdd.joined(plan, order, causes)
+    for state in itertools.product((False, True), repeat=len(causes)):
+        works = dict(zip(causes, state))
+        failed = {x for c, of in causes.items() if not works[c] for x in of}
+        for up in itertools.product((False, True), repeat=len(order)):
+            own = dict(zip(order, up))
+            left = {x: ok and x not in failed for x, ok in own.items()}
+            assert bdd.walk(joined, works | own) == bdd.walk(plan, left)
+    # Reduced: no step twice, none whose two branches are one.
+    made = joined[0]
+    assert len(set(made)) == len(made)
+    assert all(a != b for _, a, b in made)
+
+
+def test_joining_too_many_is_too_large(monkeypatch):
+    plan = shannon._shannon_plan([frozenset(range(6))])
+    causes = {"c": [0, 1], "d": [2, 3]}
+    monkeypatch.setattr(bdd, "STEP_LIMIT", 20)
+    with pytest.raises(bdd.TooLarge, match="takes more than 20 steps"):
+        bdd.joined(plan, modular.pivots_in_turn(plan), causes)
+
+
+def test_a_few_points_at_a_time_give_the_same(monkeypatch):
+    # However few values are kept at once.
+    lives = {f"{x}{b}": W([100.0, 1.5 + b]) for x in "abcde" for b in range(4)}
+    edges = bridges(4)
+    x = np.linspace(1.0, 90.0, 23)
+
+    def asked():
+        lives_ = {**lives, **{f"j{b}": E([1e-4]) for b in range(3)}}
+        rbd = NonRepairableRBD(edges, lives_)
+        assert rbd._decomposition().from_graph
+        slopes = rbd.birnbaum_importance(x)
+        return [rbd.sf(x), rbd.ff(x), rbd.df(x), *slopes.values()]
+
+    whole = asked()
+    for most in (1000, 1):
+        monkeypatch.setattr(bdd, "AT_ONCE", most)
+        for one, other in zip(whole, asked()):
+            np.testing.assert_array_equal(one, other)
 
 
 def bridges(n):

@@ -105,8 +105,9 @@ _WRITTEN_OUT = 5000
 #: have more than ``AUTO_PATHS`` minimal path sets, which multiply in a
 #: meshed core while the diagram grows with the mesh's width, or whose path
 #: sets, few but long, take more than ``shannon.STEP_LIMIT`` steps to work
-#: through; and the path sets for any other. Read when a diagram is
-#: decomposed (on construction).
+#: through, or where a component drawn in several places is in line with a
+#: part of its own at each (a shared cause; see ``_Drawn``); and the path
+#: sets for any other. Read when a diagram is decomposed (on construction).
 CORE_METHOD = "auto"
 #: The most minimal path sets (as ``_path_count`` bounds them) for which
 #: ``"auto"`` lists them: beyond, the decision diagram is several times

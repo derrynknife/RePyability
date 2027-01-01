@@ -839,9 +839,9 @@ class NonRepairableRBD(RBD):
         Shannon decomposition of the structure's modules. Nodes are
         independent apart from any
         common-cause groups: with ``ccf_groups`` each group is conditioned
-        on within the smallest module holding its members, or its shared
-        causes written out as events of their own where a module's groups
-        would multiply their outcomes (see the common-cause guide),
+        on within the smallest module holding its members, or its members
+        that its shared causes strike are counted there, where the groups of
+        a module would multiply their outcomes (see the common-cause guide),
         so the cost grows with the number of groups rather than doubling.
 
         ``working_nodes`` and ``broken_nodes`` condition on the state of
@@ -1045,14 +1045,13 @@ class NonRepairableRBD(RBD):
         and the system's given it, over the member's own, the other groups
         conditioned on within their modules (#219). A node outside the
         groups is independent of them, so its "given" values are the
-        system's with it held working or failed. A member of a group
-        written out as shock events (see ``_ccf_modules.Plan``) works
-        while neither its own causes nor its shocks have fired. Every term
-        is a product of probabilities, the system's worked out as for
-        ``ff``, so a small one keeps its precision (see
-        ``_ccf_modules.Evaluation.given``). Fussell-Vesely sums each
-        outcome's numerators (see ``_fv_numerators``), the nodes being
-        independent given it."""
+        system's with it held working or failed. Where a group's
+        struck members are counted (see ``_ccf_counted.Counted``) the member
+        given its state is one of those struck or not. Every term is a product
+        of probabilities, the system's worked out as for ``ff``, so a small one
+        keeps its precision (see ``_ccf_modules.Evaluation.given``). Fussell-
+        Vesely sums each outcome's numerators (see ``_fv_numerators``), the
+        nodes being independent given it."""
         one_of("kind", kind, ("failure", "success"))
         if fv_type not in ("c", "p"):
             raise ValueError(
@@ -1217,8 +1216,8 @@ class NonRepairableRBD(RBD):
         ``ff``, so that a small one keeps its precision; or one less the
         first), with the common-cause groups (``groups``, the RBD's by
         default) each conditioned on within the smallest module holding its
-        members, or written out as shock events where those would multiply
-        (#219, see ``_ccf_modules``). With ``structure`` (the structure the
+        members, or its struck members counted there where those would
+        multiply (#219, see ``_ccf_modules``). With ``structure`` (the structure the
         path and cut sets are read from, or its dual), over it, the groups
         conditioned on."""
         groups = self.ccf_groups if groups is None else groups
