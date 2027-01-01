@@ -9,6 +9,8 @@ down written out in fractions, the unrepaired group between two tests (see
 diagrams, every state of every component.
 """
 
+import copy
+import functools
 import itertools
 import math
 import random
@@ -30,7 +32,7 @@ from repyability import (
     RepairableRBD,
     Shocks,
 )
-from repyability.rbd import capacity
+from repyability.rbd import _ccf_groups, capacity
 from repyability.tests.test_capacity import assert_same, enumerated
 from repyability.tests.test_large_ccf_groups import (
     RATE,
@@ -497,3 +499,117 @@ def test_what_repaired_groups_apart_and_within_each_other_carry():
         rbd.capacity_distribution(),
         enumerated(edges, {}, carries, works, joint=joint(groups, works)),
     )
+
+
+# --- Hidden failures whose tests and repairs take time -----------------------
+
+
+def found_at_tests(m: int, k: int, takes, mends, ccf, **options):
+    """``k`` needed of ``m`` parts, tested every 200 hours, each test lasting
+    ``takes``; ``mends`` gives each part's own repair time."""
+    parts = [f"a{i}" for i in range(m)]
+    test = {"interval": 200.0} | ({} if takes is None else {"duration": takes})
+    return RepairableRBD(
+        [("s", a) for a in parts] + [(a, "t") for a in parts],
+        {
+            a: {
+                "reliability": E([RATE]),
+                "repairability": mends(i),
+                "inspection": test,
+            }
+            for i, a in enumerate(parts)
+        },
+        k={"t": k},
+        ccf_groups=[CCFGroup(parts, ccf)],
+        **options,
+    )
+
+
+@pytest.mark.parametrize("m, k", [(3, 2), (16, 2), (16, 12)])
+def test_a_group_whose_tests_and_repairs_take_a_known_time(m, k):
+    # Through the first test nothing ages, and until the first repairs are over
+    # no part is back: a group that nobody mends, younger by the test.
+    takes, mends = (surv.ExactEventTime.from_params(d) for d in (3.0, 20.0))
+    plant = found_at_tests(
+        m, k, takes, lambda i: mends, MGL(*letters(m), basis="rate")
+    )
+    t = np.array([1.0, 199.0, 203.5, 222.0])
+    want = [fails(m, k, "rate", x)[0] for x in (1.0, 199.0, 200.5, 219.0)]
+    np.testing.assert_allclose(plant.point_unavailability(t), want, rtol=1e-10)
+    assert plant.point_unavailability([200.0, 202.9]) == pytest.approx(1.0)
+    # Just after them, those that had failed by the test are back.
+    assert plant.point_unavailability(223.5) < want[-1]
+
+
+@pytest.mark.parametrize("m", [2, 12])
+def test_how_fast_parts_come_back_after_a_test(m):
+    # One cause fails all the parts at once, and any one part is enough: the
+    # system is up where a part has been back since the cause last struck.
+    life, law = E([RATE]), surv.Weibull.from_params([12.0, 1.7])
+    plant = found_at_tests(m, 1, None, lambda i: law, BetaFactor(1.0))
+    nodes, weights = np.polynomial.legendre.leggauss(40)
+
+    def over(s, of):
+        """The mean of ``of`` the time at which the cause last struck."""
+        at = s * (1 + nodes) / 2
+        inside = (weights * of(at) * RATE * np.exp(-RATE * (s - at))).sum()
+        return s / 2 * inside + np.exp(-RATE * s) * float(of(np.zeros(1))[0])
+
+    since = np.array([0.5, 3.0, 11.0, 30.0])
+    back, rate = [], []
+    for s in since:
+        still = functools.partial(lambda s, at: law.sf([s])[0] + law.ff(at), s)
+        back.append(over(s, lambda at: 1 - still(at) ** m))
+        rises = over(s, lambda at: m * law.df([s])[0] * still(at) ** (m - 1))
+        rate.append(rises - RATE * back[-1])
+    down = float(life.ff([200.0])[0])
+    up = np.exp(-RATE * since)
+    found = plant.availability_rate(200.0 + since)
+    want = down * np.array(rate) - (1 - down) * RATE * up
+    np.testing.assert_allclose(found.rate, want, rtol=1e-4)
+    np.testing.assert_allclose(
+        plant.point_availability(200.0 + since),
+        down * np.array(back) + (1 - down) * up,
+        rtol=1e-5,
+    )
+
+
+@pytest.mark.parametrize(
+    "takes, mends",
+    [
+        (None, W([12.0, 1.7])),
+        (surv.ExactEventTime.from_params(3.0), E([1 / 15])),
+        (E([1 / 2]), surv.ExactEventTime.from_params(9.0)),
+        (surv.Gamma.from_params([2.0, 1.0]), W([12.0, 1.7])),
+    ],
+    ids=["repairs", "a test of 3 h", "tests at random", "both"],
+)
+def test_counted_and_told_apart_when_tests_take_time(takes, mends):
+    # Repairs that differ in a last digit make parts that are not alike, which
+    # are told apart: the other way to follow them.
+    apart = [copy.deepcopy(mends) for _ in range(4)]
+    for i, one in enumerate(apart):
+        one.params = np.array(one.params) * (1 + 4e-16 * i)
+    options = {"capacity": {f"a{i}": 10.0 for i in range(4)}}
+    ccf = Shocks(1e-3, 1 / 3)
+    one, two = (
+        found_at_tests(4, 2, takes, of, ccf, **options)
+        for of in (lambda i: mends, apart.__getitem__)
+    )
+    counted, each = (
+        _ccf_groups._group_states(p, p.ccf_groups[0], np.zeros(1))
+        for p in (one, two)
+    )
+    assert type(counted) is not type(each)
+    t = np.array([150.0, 201.0, 204.0, 212.0, 215.0, 390.0, 407.0])
+    for asked in (
+        lambda p: p.point_unavailability(t),
+        lambda p: p.availability_rate(t).rate,
+        lambda p: [*p.availability_rate(t).node_rate.values()],
+        lambda p: p.mean_unavailability(),
+        lambda p: p.system_failure_frequency(),
+        lambda p: [*p.birnbaum_importance().values()],
+        lambda p: p.expected_events(450.0).system_failures,
+        lambda p: p.capacity_distribution().probabilities,
+    ):
+        np.testing.assert_allclose(asked(one), asked(two), rtol=1e-10)
