@@ -413,9 +413,9 @@ class Plan:
                 f"over {worst:,} combinations of what the groups' causes "
                 f"fail: more than the {MOST_COMBINATIONS:,} that are worked "
                 "out. Use a BetaFactor, whose one shared cause fails its "
-                "whole group, for some of them, or raise the limit "
-                "(repyability.rbd._ccf_modules.MOST_COMBINATIONS: a million "
-                "take about a second at each time)."
+                "whole group, for some of them, or raise the limit of the "
+                "values that counting them may keep for each time "
+                "(repyability.rbd._ccf_counted.MOST_VALUES)."
             )
 
     @staticmethod
