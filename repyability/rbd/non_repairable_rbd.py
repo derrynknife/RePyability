@@ -1739,7 +1739,7 @@ class NonRepairableRBD(RBD):
         base = self._base_node_probabilities(x, working_nodes, broken_nodes)
         failing = self._base_node_failures(x, working_nodes, broken_nodes)
         self._require_ccf_free(working_nodes, broken_nodes, self.ccf_groups)
-        groups = []
+        counted = []
         for index, group in enumerate(self.ccf_groups):
             first = group.members[0]
             self._check_ccf_validity(index, group, failing[first])
@@ -1747,22 +1747,44 @@ class NonRepairableRBD(RBD):
             works, fails = np.broadcast_arrays(*numbers.leaf[:2], x)[:2]
             base.update(dict.fromkeys(group.members, works))
             failing.update(dict.fromkeys(group.members, fails))
-            groups.append(_capacity.Spared(group.members, numbers.chances))
+            counted.append(
+                _capacity.Spared(
+                    group.members,
+                    numbers.chances,
+                    _ccf_counted.of_one_cause(group),
+                )
+            )
         drawn: set = set()
         for group, causes in self._shocks_counted(
             {*working_nodes, *broken_nodes}
         ):
             drawn |= causes
-            chances = _ccf_counted.struck_counts(
-                -np.outer(group.model._rates(len(group.members)), x)
-            )
-            groups.append(_capacity.Spared(group.members, chances[::-1]))
+            assert isinstance(group.model, Shocks)
+            rates = np.array(group.model._rates(len(group.members)))
+            chances = _ccf_counted.struck_counts(-rates[:, None] * x)
+            counted.append(_capacity.Spared(group.members, chances[::-1]))
         arrays, size = self._node_arrays(base)
-        fails, _ = self._node_arrays(failing, failures=True)
+        down, _ = self._node_arrays(failing, failures=True)
         levels, rows = self._capacity_arrays(
-            arrays, size, own, fails, groups, drawn
+            arrays, size, own, down, counted, drawn
         )
         return CapacityDistribution(levels, rows[:, 0] if scalar else rows)
+
+    def _require_counted_capacity(self) -> None:
+        """Raise if the common-cause groups are too large together for
+        ``capacity_distribution``."""
+        shocks = self._shocks_counted(set())
+        drawn: set = set().union(*(causes for _, causes in shocks))
+        _capacity.require_few(
+            self._capacity_flow(drawn),
+            [
+                *(
+                    (group.members, _ccf_counted.of_one_cause(group))
+                    for group in self.ccf_groups
+                ),
+                *((group.members, False) for group, _ in shocks),
+            ],
+        )
 
     def _shocks_counted(self, held: set) -> List[Tuple[CCFGroup, set]]:
         """The groups of shocks, each with the nodes that its causes are drawn
@@ -5395,8 +5417,10 @@ class NonRepairableRBD(RBD):
                 "quadrature." + note,
             )
         )
-        capacity = r.refusal(self._require_capacity) or r.refusal(
-            self._require_capacity_outside_groups
+        capacity = (
+            r.refusal(self._require_capacity)
+            or r.refusal(self._require_capacity_outside_groups)
+            or r.refusal(self._require_counted_capacity)
         )
         out["capacity_distribution"] = (
             r.refused(capacity)

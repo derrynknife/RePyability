@@ -38,6 +38,7 @@ from typing import (
     Hashable,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -225,8 +226,12 @@ class Structured(RepairableRBD):
         size: int,
         own: Optional[Dict] = None,
         failures: Optional[Dict] = None,
+        groups: Sequence = (),
+        unstruck: Collection = (),
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """``RBD._capacity_arrays``, by the structure."""
+        """``RBD._capacity_arrays``, by the structure (of no common-cause
+        groups)."""
+        assert not groups and not unstruck
         return self._structure.capacity_distribution(arrays, own, failures)
 
     def _capacity_in_states(

@@ -2380,25 +2380,7 @@ class RBD:
         out of the diagram, each one's inputs feeding what it feeds (shocks
         drawn as nodes, whose strikes ``groups`` has)."""
         own = own or {}
-        self._require_capacity()
-        if not self.structure_check["is_valid"]:
-            raise ValueError(
-                "The capacity analysis needs a valid diagram: this one "
-                "failed the structure check (see structure_check)."
-            )
-        meshed = self._too_meshed()
-        if meshed is not None:
-            raise NotImplementedError(meshed)
-        if unstruck:
-            flow = self._flow_without(frozenset(unstruck))
-        else:
-            flow = self._decomposition().flow
-        if flow is None:
-            raise ValueError(
-                "The capacity analysis needs a valid diagram: this one "
-                "failed the structure check (see structure_check)."
-            )
-
+        flow = self._capacity_flow(unstruck)
         junctions = self._junctions()
 
         def component(name):
@@ -2418,6 +2400,28 @@ class RBD:
             )
 
         return _capacity.system_distribution(flow, component, size, groups)
+
+    def _capacity_flow(self, unstruck: Collection = ()) -> FlowGraph:
+        """The reduced diagram that the capacity is worked out on (see
+        ``_capacity_arrays``)."""
+        self._require_capacity()
+        if not self.structure_check["is_valid"]:
+            raise ValueError(
+                "The capacity analysis needs a valid diagram: this one "
+                "failed the structure check (see structure_check)."
+            )
+        meshed = self._too_meshed()
+        if meshed is not None:
+            raise NotImplementedError(meshed)
+        if unstruck:
+            return self._flow_without(frozenset(unstruck))
+        flow = self._decomposition().flow
+        if flow is None:
+            raise ValueError(
+                "The capacity analysis needs a valid diagram: this one "
+                "failed the structure check (see structure_check)."
+            )
+        return flow
 
     def _flow_without(self, nodes: frozenset) -> FlowGraph:
         """The reduced diagram for the capacity analysis with ``nodes`` taken

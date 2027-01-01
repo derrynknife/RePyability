@@ -306,11 +306,7 @@ def _own_rate(rbd, node) -> Optional[float]:
             rate = _constant_rate(rbd.components[node].reliability)
             if rate is None:
                 return None
-            for struck, cause in _ccf_chain.causes(
-                group.model, group.members, rate
-            ):
-                if struck == (group.members.index(node),):
-                    return float(cause)
+            return float(group.model._shares(len(group.members))[1] * rate)
     return None
 
 
@@ -434,6 +430,18 @@ def _tests_of_each(group, tests) -> List[tuple]:
         tuple((t.time, t.full) for t in tests if t.member == i)
         for i in range(len(group.members))
     ]
+
+
+def _all_alike(rbd, group) -> bool:
+    """Whether the members of a common-cause group are all alike, so that how
+    many of them are down is all there is to know (``_group_states`` then
+    gives ``_ccf_states.NumbersDown``)."""
+    if _tied_chain.is_tied(group):
+        return False
+    life, repair = _ccf_rates(rbd, group)
+    if repair is None:
+        repair = _tests_of_each(group, _group_tests(rbd, group)[0])
+    return len(_kinds(group, life, repair)) == 1
 
 
 def _group_states(rbd, group, times: np.ndarray, counts=None):
@@ -991,7 +999,7 @@ def _ccf_fv_shares(
             if fv_type == "p" or evaluation.tallies:
                 if fv_type == "p":
                     structure = structure.dual()
-                evaluation = _ccf_tabled(rbd, *inputs, structure, True)
+                evaluation = _ccf_tabled(rbd, *inputs[:3], structure, True)
             failed = evaluation.failed_cut_sets()
         return {
             node: np.broadcast_to(

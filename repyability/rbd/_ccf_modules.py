@@ -525,7 +525,7 @@ class Evaluation:
         #: those of its members' states are (None where they are counted).
         self.tables: List[Any] = []
         #: The groups whose members are counted, and those in no owner.
-        self.tallies: Dict[int, Tally] = {}
+        self.tallies: Dict[int, Numbers] = {}
         #: The groups of one cause whose owners count their others' members.
         self.causes: Dict[int, OneCause] = {}
         #: Each node's group, by its index.
@@ -555,6 +555,8 @@ class Evaluation:
                 self.tallies[g] = Tally(group, Q, R)
             if alone and g not in self.c.conditioned:
                 self.causes[g] = OneCause(group, Q, R)
+        self.R: list = []
+        self.Q: list = []
         self._settle()
 
     def _settle(self, changed: Optional[frozenset] = None) -> None:

@@ -24,6 +24,7 @@ from scipy.linalg import expm
 from repyability import (
     MGL,
     RBD,
+    BetaFactor,
     CCFGroup,
     NonRepairableRBD,
     RepairableRBD,
@@ -308,6 +309,51 @@ def test_what_shocks_leave_to_carry():
     some = want > 0.0
     assert got.levels.tolist() == (10.0 * np.flatnonzero(some)).tolist()
     np.testing.assert_allclose(got.probabilities, want[some], rtol=1e-10)
+
+
+def lines(n: int, stages: int, k: int, kind: str = ""):
+    """``n`` lines of so many parts, those of each stage a group with one
+    shared cause, or repaired ones of two or more (``kind``)."""
+    parts = [[f"{s}.{i}" for i in range(n)] for s in range(stages)]
+    edges = [("s", part) for part in parts[0]]
+    edges += [e for one, two in zip(parts, parts[1:]) for e in zip(one, two)]
+    edges += [(part, "t") for part in parts[-1]]
+    names = [part for stage in parts for part in stage]
+    spec = {"reliability": E([RATE]), "repairability": E([MENDS])}
+    shared = BetaFactor(0.2, basis="rate") if kind == "" else model(n, "mgl")
+    return (RepairableRBD if kind == "repaired" else NonRepairableRBD)(
+        edges,
+        dict.fromkeys(names, spec if kind == "repaired" else E([RATE])),
+        k={"t": k},
+        ccf_groups=[CCFGroup(stage, shared) for stage in parts],
+        capacity=dict.fromkeys(names, 10.0),
+    )
+
+
+def test_many_pairs_across_two_lines():
+    # Each line lasts on its own as its parts do; both, as the fifteen pairs.
+    stages, t = 15, np.array([2.0, 60.0])
+    got = lines(2, stages, 1).capacity_distribution(t)
+    one, both = (np.exp(-RATE * each * stages * t) for each in (1.0, 1.8))
+    assert got.levels.tolist() == [0.0, 10.0, 20.0]
+    assert got.probabilities[2] == close(both)
+    assert got.probabilities[1] == close(2 * (one - both))
+    assert got.probabilities[0] == close(1 - 2 * one + both)
+
+
+@pytest.mark.parametrize("kind", ["repaired", "unrepaired"])
+def test_groups_too_large_together_are_refused(kind):
+    plant = lines(6, 7, 3, kind)
+    route = plant.analysis_routes()["capacity_distribution"]
+    assert route.route == "refused"
+    assert "MOST_NUMBERS" in route.reason
+    when = [] if kind == "repaired" else [100.0]
+    with pytest.raises(NotImplementedError) as refused:
+        plant.capacity_distribution(*when)
+    assert str(refused.value) == route.reason
+    # Five of them are not.
+    route = lines(6, 5, 3, kind).analysis_routes()["capacity_distribution"]
+    assert route.route == "exact"
 
 
 def test_a_shock_that_is_held_is_a_component_as_drawn():

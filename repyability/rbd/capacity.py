@@ -43,6 +43,7 @@ rounding (``0.1 + 0.2`` and ``0.3``) are one level.
 import functools
 import math
 from typing import (
+    Any,
     Callable,
     Collection,
     Dict,
@@ -145,7 +146,8 @@ def _gathered(
     levels: np.ndarray, codes: np.ndarray, probabilities: np.ndarray
 ) -> Part:
     """``merged``, of levels each with its code: those equal in both."""
-    tidied = np.array([tidy(v) for v in np.ravel(levels)], dtype=float)
+    levels, which = np.unique(np.ravel(levels), return_inverse=True)
+    tidied = np.array([tidy(v) for v in levels], dtype=float)[which]
     codes = np.ravel(codes)
     # Each level's rows summed together after one stable sort (#246), as
     # ``np.add.at`` sums them but faster: equal to it up to rounding (a
@@ -205,41 +207,52 @@ def working(distribution: Distribution) -> Distribution:
     return levels, given
 
 
-def combine(a: Part, b: Part, how: Callable) -> Part:
+def combine(a: Part, b: Part, how: Callable, shared: int = 0) -> Part:
     """The distribution of ``how(x, y)`` for ``x`` and ``y`` distributed as
     ``a`` and ``b``, independent given how many of each common-cause group's
-    members are spared."""
-    levels = how(a.levels[:, None], b.levels[None, :])
-    codes = a.codes[:, None] + b.codes[None, :]
-    probabilities = (
-        a.probabilities[:, None, :] * b.probabilities[None, :, :]
-    ).reshape(-1, a.probabilities.shape[1])
-    return _gathered(levels, codes, probabilities)
+    members are spared. ``shared`` are the bits of the codes that the two must
+    have alike (``_Counting.shared``)."""
+    # Each of a's with those of b's that have these bits, which come one after
+    # another once b's are put in order of them.
+    bits = b.codes & shared
+    order = np.argsort(bits, kind="stable")
+    first, end = (
+        np.searchsorted(bits[order], a.codes & shared, side)
+        for side in ("left", "right")
+    )
+    count = end - first
+    i = np.repeat(np.arange(len(a.codes)), count)
+    j = order[np.arange(len(i)) - np.repeat(np.cumsum(count) - end, count)]
+    return _gathered(
+        how(a.levels[i], b.levels[j]),
+        a.codes[i] + (b.codes[j] & ~shared),
+        a.probabilities[i] * b.probabilities[j],
+    )
 
 
-def _koon(members: List[Part], k: int) -> Part:
+def _koon(members: List[Part], k: int, shared: Sequence[int]) -> Part:
     """A k-out-of-n group's distribution: the sum of its members'
-    capacities while at least ``k`` of them work, and 0 otherwise."""
+    capacities while at least ``k`` of them work, and 0 otherwise. ``shared``
+    is ``combine``'s for each member after those before it."""
     size = members[0].probabilities.shape[1]
     nothing = Part(np.zeros(1), np.zeros(1, np.int64), np.ones((1, size)))
     # How many members work so far (up to k), and the distribution of
     # their total.
     totals: Dict[int, Part] = {0: nothing}
-    for member in members:
-        updated: Dict[int, Part] = {}
+    for member, alike in zip(members, shared):
+        up = member.levels > 0.0
+        ways = [
+            (works, Part(*(of[chosen] for of in member)))
+            for works, chosen in enumerate((~up, up))
+            if chosen.any()
+        ]
+        updated: Dict[int, List[Part]] = {}
         for count, total in totals.items():
-            for works in (False, True):
-                chosen = (member.levels > 0.0) == works
-                if not chosen.any():
-                    continue
-                part = combine(
-                    total, Part(*(of[chosen] for of in member)), np.add
+            for works, its in ways:
+                updated.setdefault(min(count + works, k), []).append(
+                    combine(total, its, np.add, alike)
                 )
-                at = min(count + works, k)
-                if at in updated:
-                    part = _together([updated[at], part])
-                updated[at] = part
-        totals = updated
+        totals = {at: _together(parts) for at, parts in updated.items()}
     return _together(
         [
             (
@@ -254,6 +267,8 @@ def _koon(members: List[Part], k: int) -> Part:
 
 def _together(parts: Sequence[Part]) -> Part:
     """The distribution of whichever of ``parts`` holds."""
+    if len(parts) == 1:
+        return parts[0]
     return _gathered(*(np.concatenate(of) for of in zip(*parts)))
 
 
@@ -262,10 +277,16 @@ class Spared:
     its shared causes strike all but just 0, 1, ... of them (a row each, a
     column each evaluation), any so many as likely as any other. A member
     struck carries nothing; one spared has its own distribution, independent
-    of the others'."""
+    of the others'. ``together`` says that they strike all or none."""
 
-    def __init__(self, members: Collection[Hashable], chances: np.ndarray):
+    def __init__(
+        self,
+        members: Collection[Hashable],
+        chances: np.ndarray,
+        together: bool = False,
+    ):
         self.members = tuple(members)
+        self.together = together
         size = len(self.members)
         each = np.array(
             [row / math.comb(size, n) for n, row in enumerate(chances)]
@@ -278,13 +299,19 @@ class Spared:
             self.given.insert(0, self.given[0][:-1] + self.given[0][1:])
 
 
+#: The most combinations of how many members of each common-cause group are
+#: spared that the capacity is worked out for, all its steps together: past it
+#: a diagram is refused (``_Counting``).
+MOST_NUMBERS = 1 << 23
+
+
 class _Counting:
     """How many of the members of each common-cause group are spared, carried
-    with a level as one number, its *code*: the sum of the groups' numbers,
-    each times the group's ``stride``, that of a group below another (in a
-    module of it) the larger, and groups in modules apart sharing theirs. A
-    group's number is taken off once all of its members that are drawn are in,
-    for its chance (``after``)."""
+    with a level as one number, its *code*: some of its bits are each group's
+    (from ``low``, as many as ``ones`` has), groups in modules apart sharing
+    theirs. A group's are cleared once all of its members that are drawn are
+    in, for its chance (``after``). Of a group whose causes strike all or none
+    (``Spared.together``), the one bit says whether they are spared."""
 
     def __init__(self, flow: FlowGraph, groups: Sequence[Spared]):
         self.groups = list(groups)
@@ -305,10 +332,13 @@ class _Counting:
         # smallest to hold all of each.
         self.seen: Dict[int, Dict[int, int]] = {}
         places: Dict[int, int] = {}
+        work = 0
         for i in self.terms:
-            kind, of = flow.terms[i][:2]
+            term = flow.terms[i]
+            kind, of = term[:2]
             if kind != NODE:
                 self.seen[i] = added(self.still_open(c) for c in of)
+                work += self._combinations(of, term[2] if kind == KOON else 1)
             elif of in self.group_of:
                 self.seen[i] = {self.group_of[of]: 1}
             else:
@@ -316,12 +346,31 @@ class _Counting:
             for g, count in self.seen[i].items():
                 if count == self.drawn[g]:
                     places.setdefault(g, i)
-        self.stride: Dict[int, int] = {}
-        above = self._stride([g for g in self.drawn if g not in places], 1)
+        work += self._combinations(flow.vertices, 1)
+        if work > MOST_NUMBERS:
+            among = [
+                list(group.members)
+                for g, group in enumerate(self.groups)
+                if self.drawn.get(g, 0) > 1
+            ]
+            raise NotImplementedError(
+                f"The common-cause groups {among} are too large together for "
+                "the capacity to be worked out: it takes how many members of "
+                f"each are spared, {work:,} combinations, more than "
+                f"{MOST_NUMBERS:,} (repyability.rbd.capacity.MOST_NUMBERS). "
+                "Leave out the groups that matter least, or work out the "
+                "capacity of the diagram's parts."
+            )
+        self.ones = {
+            g: 1 if self.groups[g].together else (1 << n.bit_length()) - 1
+            for g, n in self.drawn.items()
+        }
+        self.low: Dict[int, int] = {}
+        above = self._laid([g for g in self.drawn if g not in places], 0)
         start = dict.fromkeys(flow.vertices, above)
         for i in reversed(self.terms):
             here = [g for g, place in places.items() if place == i]
-            within = self._stride(here, start[i])
+            within = self._laid(here, start[i])
             if flow.terms[i][0] != NODE:
                 start.update(dict.fromkeys(flow.terms[i][1], within))
 
@@ -329,19 +378,48 @@ class _Counting:
         """How many members are in a term of each group that is not all in."""
         return {g: n for g, n in self.seen[i].items() if n < self.drawn[g]}
 
-    def _stride(self, groups: Collection[int], stride: int) -> int:
-        """Give ``groups`` strides from ``stride`` on, and the next one."""
+    def _laid(self, groups: Collection[int], low: int) -> int:
+        """Give ``groups`` their bits from ``low`` on: where the next are."""
         for g in groups:
-            self.stride[g] = stride
-            stride *= self.drawn[g] + 1
-        if stride > np.iinfo(np.int64).max:
-            raise NotImplementedError(
-                f"{len(groups)} common-cause groups meet in one part of the "
-                "diagram, too many for its capacity to be worked out. Leave "
-                "out the groups that matter least, or work out the capacity "
-                "of its parts."
+            self.low[g] = low
+            low += self.ones[g].bit_length()
+        return low
+
+    def _before(self, terms: Sequence[int]) -> List[Dict[int, int]]:
+        """How many members of each group are in by each of ``terms``, taken
+        one after another (``still_open`` ones alone)."""
+        out: List[Dict[int, int]] = [{}]
+        for i in terms:
+            out.append(added([out[-1], self.still_open(i)]))
+        return out[:-1]
+
+    def _combinations(self, terms: Sequence[int], k: int) -> int:
+        """How many combinations of numbers spared meet as ``terms`` are taken
+        one after another, ``k`` of them counted at most."""
+        total = 0
+        for place, (before, i) in enumerate(zip(self._before(terms), terms)):
+            its, each = self.still_open(i), min(place + 1, k)
+            for g in {**before, **its}:
+                each *= (
+                    2
+                    if self.groups[g].together
+                    else (before.get(g, 0) + 1) * (its.get(g, 0) + 1)
+                )
+            total += each
+        return total
+
+    def shared(self, terms: Sequence[int]) -> List[int]:
+        """For each of ``terms``, taken one after another, the bits that its
+        codes have alike with those before it: of the groups spared together
+        that both have members of."""
+        return [
+            sum(
+                1 << self.low[g]
+                for g in self.still_open(i)
+                if g in before and self.groups[g].together
             )
-        return stride
+            for before, i in zip(self._before(terms), terms)
+        ]
 
     def member(self, name: Hashable, distribution: Distribution) -> Part:
         """A component's distribution: where it is in a group, its own while
@@ -352,46 +430,62 @@ class _Counting:
             return Part(levels, np.zeros(len(levels), np.int64), rows)
         return _gathered(
             np.append(levels, 0.0),
-            np.append(np.full(len(levels), self.stride[g]), 0),
+            np.append(np.full(len(levels), 1 << self.low[g]), 0),
             np.vstack([rows, np.ones((1, rows.shape[1]))]),
         )
 
-    def number(self, code: int, g: int) -> int:
-        """How many of group ``g``'s members are spared."""
-        return code // self.stride[g] % (self.drawn[g] + 1)
-
-    def after(self, code: int, seen: Mapping[int, int], all_in: bool = False):
-        """``code`` once ``seen`` members of each group are in, less the
+    def after(
+        self, codes: np.ndarray, seen: Mapping[int, int], all_in: bool = False
+    ) -> Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]:
+        """``codes`` once ``seen`` members of each group are in, less the
         groups that are then all in (or every one, ``all_in``: what comes no
-        longer matters), and the chance to take for them (None for none taken
-        off, 0 for a code that cannot be)."""
-        chance = None
+        longer matters); the chances to take for these, if there are any; and
+        which of the codes can be."""
+        chances = None
+        can_be = np.ones(len(codes), bool)
         for g, count in seen.items():
-            spared = self.number(code, g)
+            spared = codes >> self.low[g] & self.ones[g]
+            if self.groups[g].together:
+                spared = spared * count
             given = self.groups[g].given[count][spared]
-            if not given.any():
-                return code, 0.0
+            can_be &= given.any(axis=1)
             if all_in or count == self.drawn[g]:
-                code -= spared * self.stride[g]
-                chance = given if chance is None else chance * given
-        return code, chance
+                codes = codes & ~(self.ones[g] << self.low[g])
+                chances = given if chances is None else chances * given
+        return codes, chances, can_be
+
+    def after_one(
+        self, code: int, seen: Mapping[int, int], all_in: bool = False
+    ) -> Tuple[int, Any]:
+        """``after`` of one code: what is left of it, and the chance to take
+        (0 where it cannot be, None for nothing to take)."""
+        codes, chances, (can_be,) = self.after(np.array([code]), seen, all_in)
+        if not can_be:
+            return code, np.zeros(1)
+        return int(codes[0]), None if chances is None else chances[0]
 
     def settled(self, part: Part, seen: Mapping[int, int]) -> Part:
         """``part`` with the chances of the groups that are all in taken."""
         if not seen:
             return part
-        out = []
-        for code in np.unique(part.codes).tolist():
-            rows = part.codes == code
-            after, chance = self.after(code, seen)
-            probabilities = part.probabilities[rows]
-            if chance is not None:
-                probabilities = probabilities * chance
-            levels = part.levels[rows]
-            out.append(
-                Part(levels, np.full(len(levels), after), probabilities)
-            )
-        return _together(out)
+        codes, chances, can_be = self.after(part.codes, seen)
+        rows = part.probabilities
+        if chances is not None:
+            rows = rows * chances
+        return _gathered(part.levels[can_be], codes[can_be], rows[can_be])
+
+
+def require_few(flow: FlowGraph, groups) -> None:
+    """Refuse a diagram whose common-cause ``groups`` (each one's members, and
+    whether its causes strike all or none of them) are too large together for
+    its capacity."""
+    _Counting(
+        flow,
+        [
+            Spared(members, np.ones((len(members) + 1, 1)), together)
+            for members, together in groups
+        ],
+    )
 
 
 def added(counts) -> Dict[int, int]:
@@ -432,13 +526,16 @@ def _term_distributions(
         if kind == NODE:
             value = counting.member(term[1], component(term[1]))
         elif kind == KOON:
-            value = _koon([out[c] for c in term[1]], term[2])
+            value = _koon(
+                [out[c] for c in term[1]], term[2], counting.shared(term[1])
+            )
         else:
             assert kind in (SERIES, PARALLEL)
             how = np.minimum if kind == SERIES else np.add
             value = out[term[1][0]]
-            for member in term[1][1:]:
-                value = combine(value, out[member], how)
+            alike = counting.shared(term[1])
+            for member, shared in zip(term[1][1:], alike[1:]):
+                value = combine(value, out[member], how, shared)
         out[i] = counting.settled(value, counting.seen[i])
     return out
 
@@ -563,16 +660,14 @@ def system_distribution(
         ((), (), (), math.inf, 0): np.ones(size)
     }
     seen: Dict[int, int] = {}
-    for step, v in zip(steps, flow.vertices):
+    alike = counting.shared(flow.vertices)
+    for step, v, shared in zip(steps, flow.vertices, alike):
         levels, codes, chances = terms[v]
         entries = list(zip(levels.tolist(), codes.tolist(), chances))
         if step.known is None:
             seen = added([seen, counting.still_open(v)])
         after = functools.lru_cache(maxsize=None)(
-            functools.partial(counting.after, seen=seen)
-        )
-        whole = functools.lru_cache(maxsize=None)(
-            functools.partial(counting.after, seen=seen, all_in=True)
+            functools.partial(counting.after_one, seen=seen)
         )
         updated: Dict[tuple, np.ndarray] = {}
         for state, probability in states.items():
@@ -582,8 +677,9 @@ def system_distribution(
             reach, known, totals, least, code = state
             if step.known is None:
                 choices = [
-                    (level, code + its, probability * chance)
+                    (level, code + (its & ~shared), probability * chance)
                     for level, its, chance in entries
+                    if not (code ^ its) & shared
                 ]
             else:
                 choices = [(known[step.known], code, probability)]
@@ -601,7 +697,7 @@ def system_distribution(
                     if total < new_least:
                         new_least = total
                 if new_least == 0.0:
-                    chance = whole(spared)[1]
+                    chance = after(spared, all_in=True)[1]
                     _add(
                         updated, _NOTHING, p if chance is None else p * chance
                     )

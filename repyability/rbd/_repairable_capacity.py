@@ -184,8 +184,31 @@ def _capacity_refusal(rbd) -> Optional[Tuple[str, tuple]]:
         )
         if message:
             return message, (node,)
-    message = r.refusal(rbd._require_capacity)
+    message = r.refusal(rbd._require_capacity) or r.refusal(
+        partial(_require_counted, rbd)
+    )
     return (message, ()) if message else None
+
+
+def _require_counted(rbd) -> None:
+    """Raise if the common-cause groups that are counted (see ``_split``) are
+    too large together."""
+    from repyability.rbd import routes as r
+
+    if (
+        not rbd.ccf_groups
+        or rbd._crews_couple()
+        or r.refusal(partial(_ccf_groups._require_ccf_long_run, rbd))
+    ):
+        return
+    _capacity.require_few(
+        rbd._capacity_flow(),
+        [
+            (group.members, False)
+            for group in rbd.ccf_groups
+            if _ccf_groups._all_alike(rbd, group)
+        ],
+    )
 
 
 def _crew_capacity(
