@@ -83,6 +83,21 @@ release between minors that only adds (0.19.1).
     them.
 
 ### Fixed
+- **From today's state, what a test found of one member of a common-cause
+  group says how likely the others are to have failed**, in the exact values
+  and the simulation alike. A member found failed may have been struck by a
+  cause that struck the others too, and one that has worked all along was
+  struck by none. Both were left out, which is on the unsafe side just after a
+  failure is found: of two valves that share a tenth of their failures
+  (2e-6 an hour), last tested 8,000 hours ago, one found failed today, the
+  other has failed with a chance of 0.114, and 0.016 was given. With one
+  found working it is 0.0143, and 0.0159 was given. Each member's own expected
+  failures go by the same chance. States that cannot be together (one member
+  failed by a cause that would have failed another, which worked on) are now
+  refused.
+  - Seeded simulations that start a group whose failures are hidden from its
+    members' states give other draws than before, where the group has more
+    than one shared cause or a member is down.
 - **`availability_rate` of a system with a hidden common-cause group was wrong
   after a test that takes time or whose repairs do**, where the repairs follow a
   Weibull, a Gamma or any other uneven time, or take a fixed time after a test

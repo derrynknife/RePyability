@@ -713,35 +713,75 @@ plant_shared.availability_allocation(0.983).mttf["v"]   # -> 1704.4   the valve'
 
 The values over time, and the simulations, start from the members' states
 (`state=`, a `NodeState` each, see [condition-based
-evaluation](condition-based.md)). The members' lives are exponential, so a
-state needs no age, only what the member is doing:
+evaluation](condition-based.md)), which says what the member is doing. The
+members' lives are exponential, so an `age` says nothing of how soon one
+fails, only since when it has been there for a shared cause to strike:
 
 - a member up whose failures are revealed is up now;
 - a member up whose failures are hidden was last known to be up when it was
   last tested and found working (`since_scheduled` ago, which also places
   its test calendar) or put into service (`age` ago), whichever is later.
   It may have failed since, unseen: by its own cause, or by a shared cause,
-  which would have struck the other members up then too. The chain starts
-  from every member up at the earliest of those times and follows the causes
-  to 0, each member put back up as it comes to be known up;
-- a member down (`alive=False`) is in a repair under way for `down_for`;
+  which would have struck the other members up then too;
+- a member down (`alive=False`) is in a repair under way for `down_for`. If
+  its failures are hidden, the last test due before the repair found it
+  failed (or, where the repair began longer after that than a test takes,
+  something else did, as the repair began), and the test before had found it
+  working;
 - a member called on now that may not start (`start_probability`) is up,
   as above, with that chance, and otherwise in a repair just begun. Each
   member starts or fails to start on its own: the group's causes are of
-  failures in service, not of failures to start;
+  failures in service, not of failures to start, so one that does not start
+  says nothing of the others;
 - `state="stationary"` starts every member in the group's long run, whose
   values over time then repeat the long run's every period. A group's
   members are in their long run together or not at all.
 
-The simulations start from the same states: a member's own cause's life is
-drawn from when it was last known up, and for each shared cause, when it
-last struck before 0 (a draw of its own), which fails each member it names
-known up since before then. With two pumps of the example above, one in a
-repair that has run four hours:
+What the tests found of one member says how likely the others are to have
+failed too. One found failed may have been struck by a cause that struck
+them as well. One that has worked all along (up when last tested, and in
+service since `age` ago) was struck by none, so no cause that it shares
+failed another before that test. The chain starts from every member up at the
+earliest time that one was last known to be, follows the causes to 0, and
+keeps, at each test, what agrees with its finding.
+
+Two trip channels tested every year, one tested today and found failed, the
+other last tested eleven months ago, with a tenth of the failures shared:
 
 ```python
 from repyability import NodeState
 
+trip = {
+    "reliability": surv.Exponential.from_params([2e-6]),
+    "repairability": surv.Exponential.from_params([1 / 24]),
+    "inspection": {"interval": 8760.0},
+}
+trips = RepairableRBD(
+    [("s", "x"), ("s", "y"), ("x", "t"), ("y", "t")],
+    {"x": trip, "y": trip},
+    ccf_groups=[CCFGroup(["x", "y"], BetaFactor(0.1))],
+)
+found = {
+    "x": NodeState(alive=False),
+    "y": NodeState(age=30000.0, since_scheduled=8000.0),
+}
+trips.point_unavailability(0.0, state=found)   # -> 0.10582   both are failed
+```
+
+With no shared cause the chance that `y` has failed would be 1.6%, and had
+`x` been found working instead, 1.4%. Two things a state does not say, so
+the values do not know them. A member found failed and already back in service is up at
+its `age`: nothing says that the unit before it had failed, and so that the
+others may have with it. Test them, or work out how likely it is from a
+[fault tree](fault-trees.md)'s `conditional_probabilities`. And a member
+whose failures are hidden and repaired in no time cannot be given as down.
+
+The simulations start from the same chances: a member's own cause's life is
+drawn from when it was last known up, and one draw a group says which of the
+members its shared causes have struck since. With two pumps of the example
+above, one in a repair that has run four hours:
+
+```python
 shared.point_availability(10.0, state={"p1": NodeState(alive=False, down_for=4.0)})
 # -> 0.97262   p1 in a repair at 0
 shared.point_availability(10.0, state="stationary")   # -> 0.98415   the long run's

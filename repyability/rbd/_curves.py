@@ -1085,11 +1085,7 @@ def _node_curve(
         )
     # Last known up at its last test, or, put into service since, when
     # it was (at 0, with no since_scheduled: see _test_phase).
-    since = (
-        phase
-        if start.stationary
-        else min(start.age, start.since_scheduled or 0.0)
-    )
+    since = phase if start.stationary else _ccf_groups.known_up(start)[1]
     return InspectionCurve(rate, interval, phase, since)
 
 
@@ -1227,8 +1223,7 @@ def _tested_unit_curve(rbd, node, unit: TestedUnit, horizon: float, start):
         elif not start.alive:
             given += (("down", start.down_for),)
         else:
-            since = min(start.age, start.since_scheduled or 0.0)
-            given += (("alive", start.age, since),)
+            given += (("alive", *_ccf_groups.known_up(start)),)
     return _followed(unit, horizon, *given)
 
 
@@ -2355,6 +2350,7 @@ def _groups_window(
         causes=causes,
     )
     curves = dict(system_curve.curves)
+    states = _ccf_groups.as_found(rbd, states)
     for member in (m for group in rbd._joint_groups for m in group.members):
         own = _availability_curves(
             _requirements._own_failures(rbd, member, _SIMULATE_COUNTS, states),
