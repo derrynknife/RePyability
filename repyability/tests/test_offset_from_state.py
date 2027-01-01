@@ -1,8 +1,9 @@
-"""A tested component with an inspection offset, started from a state
-with no ``since_scheduled``: on its calendar as from new, first tested at
-its offset and every interval after it, known up at 0. The exact methods
-and the simulation agree, for each kind of tested component (instant
-tests and repairs of an exponential life, any life, and timed repairs).
+"""A tested component with an inspection offset, started from a state on
+its own calendar: last tested as long ago as makes the next test fall at the
+offset, and every interval after it, its unit known up at that test, or from
+0 if it is put in then. The exact methods and the simulation agree, for each
+kind of tested component (instant tests and repairs of an exponential life,
+any life, and timed repairs).
 """
 
 import numpy as np
@@ -35,7 +36,10 @@ KINDS = {
         "inspection": INSPECTION,
     },
 }
-AGED = {"a": NodeState(age=100.0)}
+#: In service for 100, last tested 30 ago: tested next at 20, its offset.
+AGED = {"a": NodeState(age=100.0, since_scheduled=30.0)}
+#: Put in now, on the same calendar.
+NEW = {"a": NodeState(age=0.0, since_scheduled=30.0)}
 
 
 def _rbd(kind):
@@ -43,38 +47,45 @@ def _rbd(kind):
 
 
 def test_the_mission_availability_by_hand():
-    # Known up at 0; tested at 20, 70, ..., 970: 20 before the first
-    # test, 19 whole intervals, then 30.
     def up(length):
         return -np.expm1(-LAM * length) / LAM
 
-    by_hand = (up(20.0) + 19 * up(50.0) + up(30.0)) / 1000.0
+    # Put in at 0; tested at 20, 70, ..., 970: 20 before the first test, 19
+    # whole intervals, then 30.
+    new = (up(20.0) + 19 * up(50.0) + up(30.0)) / 1000.0
     rbd = _rbd("closed")
-    assert rbd.mission_availability(1000.0, state=AGED) == pytest.approx(
-        by_hand, rel=1e-12
+    assert rbd.mission_availability(1000.0, state=NEW) == pytest.approx(
+        new, rel=1e-12
     )
-    assert by_hand == pytest.approx(0.922951, abs=1e-6)
-    # The same as from new: a memoryless life, on the same calendar.
-    assert rbd.mission_availability(1000.0, state=AGED) == pytest.approx(
+    assert new == pytest.approx(0.922951, abs=1e-6)
+    # The same as with no state: new, on the same calendar.
+    assert rbd.mission_availability(1000.0, state=NEW) == pytest.approx(
         rbd.mission_availability(1000.0), rel=1e-12
+    )
+    # In service, it is known up from its last test, 30 before 0: what is
+    # left of that interval, and the same from there.
+    aged = (up(50.0) - up(30.0) + 19 * up(50.0) + up(30.0)) / 1000.0
+    assert rbd.mission_availability(1000.0, state=AGED) == pytest.approx(
+        aged, rel=1e-12
     )
 
 
 def test_the_first_test_is_at_the_offset():
     x = np.array([10.0, 24.0])
-    # Instant tests and repairs: renewed at 20, up 4 since.
+    # Instant tests and repairs: known up 30 before 0, renewed at 20, up 4
+    # since.
     closed = _rbd("closed").point_availability(x, state=AGED)
     np.testing.assert_allclose(
-        closed, np.exp(-LAM * np.array([10.0, 4.0])), rtol=1e-12
+        closed, np.exp(-LAM * np.array([40.0, 4.0])), rtol=1e-12
     )
     # Any life: one that failed by 20 is new from then.
     model = W([300.0, 2.0])
-    kept = model.sf(124.0) / model.sf(100.0)
-    renewed = (1.0 - model.sf(120.0) / model.sf(100.0)) * model.sf(4.0)
+    kept = model.sf(124.0) / model.sf(70.0)
+    renewed = (1.0 - model.sf(120.0) / model.sf(70.0)) * model.sf(4.0)
     life = _rbd("life").point_availability(x, state=AGED)
     np.testing.assert_allclose(
         life,
-        [model.sf(110.0) / model.sf(100.0), kept + renewed],
+        [model.sf(110.0) / model.sf(70.0), kept + renewed],
         rtol=1e-9,
     )
     # A repair of 3: one found failed at 20 is up again, new, at 23.
@@ -82,8 +93,8 @@ def test_the_first_test_is_at_the_offset():
     np.testing.assert_allclose(
         unit,
         [
-            np.exp(-LAM * 10.0),
-            np.exp(-LAM * 24.0) - np.expm1(-LAM * 20.0) * np.exp(-LAM),
+            np.exp(-LAM * 40.0),
+            np.exp(-LAM * 54.0) - np.expm1(-LAM * 50.0) * np.exp(-LAM),
         ],
         rtol=1e-9,
     )
@@ -91,13 +102,12 @@ def test_the_first_test_is_at_the_offset():
 
 @pytest.mark.parametrize("kind", sorted(KINDS))
 @pytest.mark.parametrize(
-    "start",
-    [NodeState(age=100.0), NodeState(age=0.0)],
-    ids=["aged", "new"],
+    "state",
+    [AGED, NEW, {"a": NodeState(age=0.0)}],
+    ids=["aged", "new", "new, no calendar given"],
 )
-def test_exact_matches_the_simulation(kind, start):
+def test_exact_matches_the_simulation(kind, state):
     rbd = _rbd(kind)
-    state = {"a": start}
     exact = rbd.mission_availability(1000.0, state=state)
     run = rbd.availability(
         1000.0,

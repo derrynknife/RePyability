@@ -718,7 +718,7 @@ def test_what_a_state_cannot_be():
     rbd = maintained_pair()
     with pytest.raises(ValueError, match="not on a calendar"):
         rbd.point_availability(
-            1.0, state={"a": NodeState(since_scheduled=1.0)}
+            1.0, state={"a": NodeState(age=1.0, since_scheduled=1.0)}
         )
     with pytest.raises(ValueError, match="not a component"):
         rbd.point_availability(1.0, state={"z": NodeState()})
@@ -736,7 +736,9 @@ def test_what_a_state_cannot_be():
         preventive={"policy": "block", "interval": 100.0},
     )
     with pytest.raises(ValueError, match="at most its interval"):
-        block.availability(1.0, state={"a": NodeState(since_scheduled=101.0)})
+        block.availability(
+            1.0, state={"a": NodeState(age=9.0, since_scheduled=101.0)}
+        )
     with pytest.raises(ValueError, match="no preventive maintenance"):
         block.availability(
             1.0, state={"a": NodeState(alive=False, maintenance=True)}

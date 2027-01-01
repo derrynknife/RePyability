@@ -556,7 +556,8 @@ level means fewer failures but more replacements.
   and the time since the last inspection (`since_scheduled`): the unit goes
   on from that level, and its next inspection, the rest of an interval
   later, reads its level from there and replaces it at or past `"level"`.
-  A unit new on its calendar's phase starts at `y0`; one in a repair or a
+  A unit put in just now, part way through an interval (`age=0`, with the
+  `since_scheduled`), starts at `y0`; one in a repair or a
   replacement starts a new unit at `y0` once it is over; in its long-run
   state (`"stationary"`) the unit is in the interval the long run repeats.
   The exact values follow the level's distribution from the state to the

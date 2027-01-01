@@ -414,7 +414,7 @@ def test_what_a_state_cannot_be():
     down = {"a": NodeState(alive=False, down_for=1.0)}
     with pytest.raises(ValueError, match="always over"):
         rbd.point_availability(1.0, state=down)
-    own = {"a": NodeState(age=1.0, model=E([0.02]))}
+    own = {"a": NodeState(age=1.0, since_scheduled=0.0, model=E([0.02]))}
     with pytest.raises(NotImplementedError, match="life of its own"):
         rbd.point_availability(1.0, state=own)
     with pytest.raises(NotImplementedError, match="life of its own"):

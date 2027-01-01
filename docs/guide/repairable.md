@@ -1025,10 +1025,14 @@ availability, failures, cost and capacity over the next month?* Pass
 - **on a calendar:** `since_scheduled`, the time since its last block
   replacement or test, so that the next falls `interval - since_scheduled`
   from now: 0 where one has just been done, the whole `interval` where one is
-  due now and still to be done. A unit with
+  due now and still to be done. Give the unit's `age` with it, as the one
+  does not say the other: `NodeState(age=420.0, since_scheduled=120.0)`, or
+  `age=0` for a unit put in just now, between two dates. A unit with
   hidden failures is known to have been up only at its last test (or when
   put into service, if that was since): it may have failed since, unseen,
-  and the next test finds it;
+  and the next test finds it. So its age alone is refused too: a valve put in
+  2,000 days ago and last tested 500 days ago is
+  `NodeState(age=2000.0, since_scheduled=500.0)`;
 - **its next planned replacement moved:** `due_in`, the time from now to it,
   where that is not when its policy has it. `NodeState(age=700.0,
   due_in=300.0)` is a pump replaced at 800 hours whose replacement has been
@@ -1252,6 +1256,13 @@ distributions over its parameters, or a list of models (refits to bootstrap
 resamples, say); one given without a role is the life's. Every draw of a
 population, or of a common-cause group's members, gives them all the same
 models.
+
+The values over time take the components' states (`state=`), each draw starting
+from them. A state that gives its unit a [model of its
+own](condition-based.md#a-units-own-model) is refused, as the draws would take
+that model as certain. Leave it out, and the draws are of the node's own life;
+or work `mission_availability(t, state=...)` out once for each of a number of
+models drawn from the unit's own fit.
 
 **Whose uncertainty widens the interval.** `uncertainty_importance` splits
 the variance among the inputs: by the delta method by default

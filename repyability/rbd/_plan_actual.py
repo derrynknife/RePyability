@@ -309,10 +309,10 @@ def _on_calendar(t: float, interval: float) -> float:
 
 
 def _start_of(start_state, node) -> NodeState:
-    if start_state is None:
-        return NodeState()
-    value = start_state.get(node)
-    return value if isinstance(value, NodeState) else NodeState()
+    """The state that component ``node`` started in (checked by the value of
+    the whole plan): new, where ``start_state`` does not give it."""
+    value = (start_state or {}).get(node, NodeState())
+    return NodeState(stationary=True) if value == "stationary" else value
 
 
 def _still_in(rbd, node, now: float, start: NodeState) -> NodeState:

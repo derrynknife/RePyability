@@ -617,7 +617,7 @@ def test_tests_counted_in_operating_time_against_the_operating_process(
         ),
         (
             {"inspection": {"interval": 100.0, "basis": "operating"}},
-            NodeState(since_scheduled=40.0),
+            NodeState(age=0.0, since_scheduled=40.0),
         ),
     ],
     ids=["age", "virtual age", "age replacement", "block phase", "tests"],

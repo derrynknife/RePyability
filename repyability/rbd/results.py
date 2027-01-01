@@ -309,7 +309,7 @@ class EventsByWindow(_ResultMapping):
     ...         "preventive": {"interval": 100.0, "policy": "block"},
     ...     }},
     ... )
-    >>> state = {"c": NodeState(since_scheduled=40.0)}
+    >>> state = {"c": NodeState(age=40.0, since_scheduled=40.0)}
     >>> windows = rbd.expected_events_by_window(
     ...     width=100.0, count=3, state=state
     ... )

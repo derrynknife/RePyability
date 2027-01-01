@@ -247,7 +247,7 @@ def hidden():
     )
     return rbd, {
         "a": NodeState(age=250.0, since_scheduled=30.0, start_probability=0.9),
-        "b": NodeState(age=40.0, start_probability=0.85),
+        "b": NodeState(age=40.0, since_scheduled=40.0, start_probability=0.85),
     }
 
 

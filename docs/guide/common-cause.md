@@ -717,10 +717,13 @@ evaluation](condition-based.md)), which says what the member is doing. The
 members' lives are exponential, so an `age` says nothing of how soon one
 fails, only since when it has been there for a shared cause to strike:
 
-- a member up whose failures are revealed is up now;
-- a member up whose failures are hidden was last known to be up when it was
-  last tested and found working (`since_scheduled` ago, which also places
-  its test calendar) or put into service (`age` ago), whichever is later.
+- a member up whose failures are revealed is up now, and needs no age;
+- a member up whose failures are hidden needs both of its times:
+  `NodeState(age=12000, since_scheduled=4000)`. It was last known to be up
+  when it was last tested and found working (`since_scheduled` ago, which
+  also places its test calendar) or put into service (`age` ago), whichever is
+  later. A state with one of the two and not the other is refused, as there is
+  no telling how long the member has been out of sight.
   It may have failed since, unseen: by its own cause, or by a shared cause,
   which would have struck the other members up then too;
 - a member down (`alive=False`) is in a repair under way for `down_for`. If
@@ -770,8 +773,8 @@ trips.point_unavailability(0.0, state=found)   # -> 0.10582   both are failed
 
 With no shared cause the chance that `y` has failed would be 1.6%, and had
 `x` been found working instead, 1.4%. Two things a state does not say, so
-the values do not know them. A member found failed and already back in service is up at
-its `age`: nothing says that the unit before it had failed, and so that the
+the values do not know them. A member found failed and already back in
+service is up at its `age`: nothing says that the unit before it had failed, and so that the
 others may have with it. Test them, or work out how likely it is from a
 [fault tree](fault-trees.md)'s `conditional_probabilities`. And a member
 whose failures are hidden and repaired in no time cannot be given as down.

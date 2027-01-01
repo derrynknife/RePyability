@@ -98,6 +98,31 @@ release between minors that only adds (0.19.1).
   - Seeded simulations that start a group whose failures are hidden from its
     members' states give other draws than before, where the group has more
     than one shared cause or a member is down.
+- **A state's fields are used or refused.** Some `NodeState` fields were taken
+  without a word and made no difference. Calls that ran, and gave the wrong
+  answer, now raise a `ValueError` that names the component and says what to
+  give instead:
+  - **In a `NonRepairableRBD`**, `down_for`, `maintenance`, `since_scheduled`,
+    `stationary`, `virtual_age` and `due_in`, in every method that takes a
+    state. Nothing there is repaired, replaced or tested. A unit of
+    `NodeState(age=500, virtual_age=300)` was taken as 500 hours old: give
+    `age=800`.
+  - **A unit's own model in the uncertainty of a `RepairableRBD`.**
+    `point_availability_uncertainty`, `mission_availability_uncertainty`,
+    `expected_npv_uncertainty` and `uncertainty_importance` took a
+    `NodeState(model=...)` as certain, so their ranges were too narrow. They
+    refuse it, as a `NonRepairableRBD`'s uncertainty methods do.
+  - **A component tested for hidden failures, given one of its two times.**
+    What may have failed unseen depends on how long ago it was last tested
+    *and* on when it was put in. A valve last tested 12,000 hours ago, given as
+    `NodeState(since_scheduled=12000)` or as `NodeState(age=12000)`, was taken
+    as known to be working now: an unavailability of 0, and not of 0.018. The
+    first is refused when the state is made, for a block replacement or an
+    inspection too, where the unit was taken as new; the second by the analysis,
+    which knows that the component is tested. Give both. `age=0` still says that
+    a unit was put in just now, between two dates.
+  - **`plan_vs_actual(start_state={"a": "stationary"})`** took the component as
+    new at the plan's start. It is refused, as with `NodeState(stationary=True)`.
 - **`availability_rate` of a system with a hidden common-cause group was wrong
   after a test that takes time or whose repairs do**, where the repairs follow a
   Weibull, a Gamma or any other uneven time, or take a fixed time after a test
