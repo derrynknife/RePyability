@@ -126,6 +126,15 @@ class _Dependency:
         """It for components each called ``name`` of what it is here."""
         raise NotImplementedError
 
+    def exchanged(self, other: dict) -> tuple:
+        """What it says, with each of the names ``other`` has as another."""
+        triggers, dependents = (
+            frozenset(other.get(name, name) for name in names)
+            for names in (self.triggers, self.dependents)
+        )
+        what = getattr(self, "effect", None), self._speed
+        return type(self), what, triggers, dependents, self.k
+
     def _written(self, what: str) -> str:
         """It as given, with ``what`` its loss does."""
         one = len(self.triggers) == 1
@@ -790,9 +799,12 @@ def check_names(
                 )
 
 
-def more_than_a_unit(rbd, node: Hashable) -> Optional[str]:
+def more_than_a_unit(
+    rbd, node: Hashable, causes: bool = True
+) -> Optional[str]:
     """What a component of a built ``RepairableRBD`` is, in words, if it is
-    more than a life and a repair of its own; None if it is not."""
+    more than a life and a repair of its own (and, with ``causes``, if it is
+    in a common-cause group); None if it is not."""
     from repyability.rbd._covariate_schedule import scheduled
     from repyability.rbd.repairable_rbd import RepairableRBD
 
@@ -812,7 +824,7 @@ def more_than_a_unit(rbd, node: Hashable) -> Optional[str]:
             return what
     if scheduled(component) is not None:
         return "has a life that changes with the time on the clock"
-    if any(node in group.members for group in rbd.ccf_groups):
+    if causes and any(node in group.members for group in rbd.ccf_groups):
         return "is in a common-cause group"
     return None
 

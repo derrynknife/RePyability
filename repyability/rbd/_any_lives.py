@@ -94,6 +94,8 @@ _FIRST, _NEXT = 1e-13, 1e-12
 #: how far off they may be left where rounding allows no closer (as shares
 #: of the chances).
 _SOLVES, _CLOSE, _SETTLED = 80, 1e-12, 1e-8
+#: The least that the tolerance of a life that others may hurry is made.
+_HURRIED = 1e-4
 #: How many of the shortest typical run is as good as for ever.
 _FOR_EVER = 1e250
 #: A state of a chance below this (of a chance of 1, or of its group's) is
@@ -342,7 +344,7 @@ def moved(
         target,
         float(told.rate[k]),
         None if own < 0 else (alike[own], int(before[own])),
-        tuple((alike[i], int(before[i])) for i in sorted(struck - {own})),
+        tuple(sorted((alike[i], int(before[i])) for i in struck - {own})),
         tuple(
             (alike[i], int(after[i]))
             for i in range(len(after))
@@ -520,6 +522,14 @@ class _Step(NamedTuple):
     comes: np.ndarray
 
 
+def _unhurried(time: Time, last: float, by: float) -> float:
+    """Which share of the lives that are over by the age ``by``, to which
+    others may hurry them, are so by ``last``: as much closer are they
+    followed, to be as close where nothing hurries them."""
+    alone, hurried = time.over(np.array([last, by]))
+    return max(alone / hurried, _HURRIED) if hurried else 1.0
+
+
 class Followed:
     """The chances of the ``found`` places of ``units``, whose runs are
     followed at a ``level``; those by a ``last`` time alone, if given, for
@@ -578,14 +588,15 @@ class Followed:
             if kind in self.runs:
                 continue
             unit, time = self.units[kind[0]], times[kind]
-            life, by = kind[1] < unit.lives, math.inf
-            if unit.fastest and life:
+            life, by, tol = kind[1] < unit.lives, math.inf, self.level.tol
+            if unit.fastest and life and last < math.inf:
                 by = last * unit.fastest
+                tol *= _unhurried(time, last, by)
             if (id(time), by, life) not in told:
                 told[id(time), by, life] = _in_terms(
                     exponentials(
                         time,
-                        self.level.tol,
+                        tol,
                         self.level.tol * self.short,
                         self.level.points,
                         self.level.parts,
@@ -664,17 +675,25 @@ class Followed:
         return out
 
     def _taken(self, kind: Kind, m: int, own: int, struck: int) -> _Matrix:
-        """What takes out of a kind's ``m`` units one that ends of itself
-        (``own``) and so many that are struck."""
+        """What takes out of a kind's ``m`` units any one that ends of itself
+        (``own``) and then so many that are struck, each a given one."""
         run = self.runs[kind]
         if not own + struck:
             return _kept(self._size(kind, m))
-        if own + struck > 1:
-            raise AssertionError("components struck together are told apart")
-        way, other, term, count = _one_fewer(len(run.rates), m)
-        weights = run.ends if own else run.left
-        shape = self._size(kind, m), self._size(kind, m - 1)
-        return _Matrix(way, other, count * weights[term], shape)
+        from scipy import sparse
+
+        out = None
+        for units in range(m, m - own - struck, -1):
+            way, other, term, count = _one_fewer(len(run.rates), units)
+            any_one = own and units == m
+            weights = run.ends if any_one else run.left / units
+            shape = self._size(kind, units), self._size(kind, units - 1)
+            one = sparse.csr_matrix(
+                (count * weights[term], (way, other)), shape
+            )
+            out = one if out is None else out @ one
+        entries = sparse.coo_matrix(out)
+        return _Matrix(entries.row, entries.col, entries.data, entries.shape)
 
     def _put(self, kind: Kind, m: int, begun: int) -> _Matrix:
         """What puts so many units more in a kind of run, to make ``m``."""

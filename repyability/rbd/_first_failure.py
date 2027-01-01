@@ -74,6 +74,7 @@ bound is the integral of ``max(0, 1 - D - W(t))``.
 import copy
 import math
 import warnings
+from collections import Counter
 from contextlib import contextmanager
 from functools import partial
 from typing import (
@@ -425,13 +426,15 @@ def member_rates(rbd) -> Dict[Any, tuple]:
     }
 
 
-def causes(rbd, nodes: list) -> Tuple[Dict[Any, float], List[tuple]]:
+def causes(
+    rbd, nodes: list, refuse: Any = None
+) -> Tuple[Dict[Any, Optional[float]], List[tuple]]:
     """The common-cause groups' causes over the chain's ``nodes`` (see
     ``_crews._crew_causes``): each member's own cause's rate, and the
     shared causes."""
     if not rbd.ccf_groups:
         return {}, []
-    return _crews._crew_causes(rbd, nodes, member_rates(rbd))
+    return _crews._crew_causes(rbd, nodes, member_rates(rbd), refuse)
 
 
 def _group(rbd, node, start=None) -> tuple:
@@ -902,14 +905,13 @@ def alike_to(
 ) -> List[int]:
     """For each of ``nodes``, the first that it could change places with:
     of the same life, repair, priority and state, beside it in the structure
-    (``anywhere`` in it, for what does not ask when the system fails), and in
-    no common-cause group and no dependency."""
+    (``anywhere`` in it, for what does not ask when the system fails), and
+    which the common-cause groups and the dependencies treat alike
+    (``_exchanged``)."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
     same = NonRepairableRBD._same_model
-    apart = {name for d in rbd.dependencies for name in d.names()}
-    apart |= {member for group in rbd.ccf_groups for member in group.members}
-    apart |= rbd._standby.keys()
+    apart = rbd._standby.keys()
     terms = rbd._decomposition().terms
     under = {
         terms[child][1]: parent
@@ -928,12 +930,28 @@ def alike_to(
             and states.get(a) == states.get(b)
             and same(one.reliability, other.reliability)
             and same(one.time_to_replace, other.time_to_replace)
+            and _exchanged(rbd, a, b)
         )
 
     out: List[int] = []
     for i, node in enumerate(nodes):
         out.append(next((j for j in out if alike(nodes[j], node)), i))
     return out
+
+
+def _exchanged(rbd, a, b) -> bool:
+    """Whether the common-cause groups and the dependencies stay as they are
+    with the components ``a`` and ``b`` in each other's places."""
+    groups = [
+        (group.model, frozenset(group.members)) for group in rbd.ccf_groups
+    ]
+    other = {a: b, b: a}
+    return all(
+        (model, frozenset(other.get(m, m) for m in members)) in groups
+        for model, members in groups
+    ) and Counter(d.exchanged(other) for d in rbd.dependencies) == Counter(
+        d.exchanged({}) for d in rbd.dependencies
+    )
 
 
 def _followed(rbd, states: dict, nodes: list) -> Union["_Absorbing", _Runs]:

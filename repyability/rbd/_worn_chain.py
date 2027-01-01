@@ -29,9 +29,18 @@ Each value is worked out at one of ``_any_lives.LEVELS`` after another, until
 two agree on it to ``RTOL`` of itself.
 """
 
-import functools
 import math
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import numpy as np
 
@@ -52,9 +61,11 @@ from repyability.rbd._exponentials import gauss, lagrange, radau
 from repyability.rbd._model_utils import never_fails
 from repyability.rbd._phase_type import NotSettled, Unaffordable
 
-#: How close two levels have to come, as a share of each value: the value is
-#: the second's, which is several times closer than they are to each other.
-RTOL = 1e-3
+#: How close two levels have to come, as a share of each value. The value is
+#: the second's, and each level is some five times as close as the one before,
+#: or more (``test_each_level_is_closer``), so that it is then right to some
+#: 6e-4 of itself at worst, and mostly to 2e-4.
+RTOL = 3e-3
 #: The least chance (and count) that the levels have to agree on.
 _LEAST = 1e-12
 #: The step that what begins is taken to the long run by, as a multiple of
@@ -62,10 +73,12 @@ _LEAST = 1e-12
 #: is than the one before; and how close the chances are to have settled.
 _SOON, _LATE, _LONGER, _SAME = 1.0, 1e14, 100.0, 1e-9
 #: Lives that others change are followed by exponentials from the start, a
-#: small share of them ended only as closely as all: so up to when they are
-#: all but over (``_any_lives.longest``), a span of time is followed by
-#: itself, each so many times as long as the one before, from the first.
-_SPAN, _SPANS = 4.0, 8
+#: small share of them ended only as closely as all: so up to the longest
+#: typical one (``OverTime.longest``), a span of time is followed by itself,
+#: each so many times as long as the one before, from the first.
+_SPAN, _SPANS = 2.0, 16
+#: At how many times of a span two levels have to agree, whatever is asked.
+_TRIED = 5
 #: The most steps of the last length.
 _REPEATS = 20
 
@@ -247,13 +260,17 @@ def _served(told: Told, state: int) -> State:
 
 class Runs(NamedTuple):
     """The components' runs from a start: the ``units``, the chain of them
-    all told apart, its places with those ``alike`` counted, and how the one
-    is made of the other."""
+    all told apart, its places with those ``alike`` counted, how the one is
+    made of the other; and of the chain as it is asked about, the ``keys``
+    of its moves (``WornChain._keys``) and which components are ``down`` in
+    its states (rows)."""
 
     units: List[Unit]
     told: Told
     found: Places
     shares: _Shares
+    keys: Tuple[tuple, ...]
+    down: np.ndarray
 
 
 class WornChain:
@@ -366,7 +383,15 @@ class WornChain:
             (told.rate[k] / rates[first[k]], (row, np.array(own)[k])),
             (len(found.moves), len(self.moves)),
         )
-        return Runs(units, told, found, _Shares(states, moves))
+        shares = _Shares(states, moves)
+        return Runs(units, told, found, shares, tuple(self.moves), ~self.up())
+
+    def up(self) -> np.ndarray:
+        """Which components (columns) work in each state."""
+        up = np.ones((len(self.index), len(self.nodes)), dtype=bool)
+        for s, (serving, queue) in enumerate(self.index):
+            up[s, list(serving + queue)] = False
+        return up
 
     def for_ever(self) -> "OverTime":
         """The chain over time from its long run, in which it stays."""
@@ -410,9 +435,7 @@ class WornChain:
             rates = np.maximum(often, 0.0) / probabilities[source]
         rates = np.where(np.isfinite(rates), rates, 0.0)
         states = tuple(self.index)
-        up = np.ones((count, len(self.nodes)), dtype=bool)
-        for s, (serving, queue) in enumerate(states):
-            up[s, list(serving + queue)] = False
+        up = self.up()
         self._chain = CrewChain(
             self.nodes,
             up,
@@ -438,19 +461,47 @@ class OverTime:
     ``runs`` are followed: what its states and its moves count for is given
     with each question (``Columns``)."""
 
+    #: When its chances are as they will be: never, as far as is told.
+    settle = math.inf
+
     def __init__(self, runs: Runs):
         self.runs = runs
+        #: How long a life that others change takes, typically, if they do not
+        #: (0 with none).
+        self.longest = max(
+            (
+                time.typical
+                for unit in runs.units
+                if unit.fastest
+                for time in unit.times[: unit.lives]
+                if not time.rate and time.typical < math.inf
+            ),
+            default=0.0,
+        )
         self._kept: Dict[tuple, Any] = {}
 
     def spans(self, x: np.ndarray) -> np.ndarray:
         """The end of the span that each of the times ``x`` is in."""
-        longest = _any_lives.longest(self.runs.units)
-        if not longest:
+        if not self.longest:
             return np.full(len(x), math.inf)
         with np.errstate(divide="ignore"):
-            before = np.floor(np.log(longest / x) / math.log(_SPAN) + 1e-9)
-        ends = longest * _SPAN ** -np.clip(before, 0.0, _SPANS)
+            before = np.log(self.longest / x) / math.log(_SPAN)
+        before = np.floor(before + 1e-9)
+        ends = self.longest * _SPAN ** -np.clip(before, 0.0, _SPANS)
         return np.where(before < 0.0, math.inf, ends)
+
+    def tried(self, last: float) -> np.ndarray:
+        """The times of the span up to ``last`` at which two levels have to
+        agree, whatever is asked."""
+        if last < math.inf:
+            return last * np.geomspace(1.0 / _SPAN, 1.0, _TRIED)
+        times = [time for unit in self.runs.units for time in unit.times]
+        typical = [t.typical for t in times if 0.0 < t.typical < math.inf]
+        if not self.longest and not typical:
+            return np.empty(0)
+        start = self.longest or min(typical)
+        stop = max([start, *typical])
+        return np.geomspace(start, _SPAN * stop, 2 * _TRIED)
 
     def at(self, level: Level, last: float = math.inf) -> Any:
         """The chances of its places as they are followed at a ``level``,
@@ -484,6 +535,11 @@ class _Constant:
 class Settled(OverTime):
     """The same from the long run, in which it stays."""
 
+    settle = 0.0
+
+    def tried(self, last: float) -> np.ndarray:
+        return np.ones(1)
+
     def spans(self, x: np.ndarray) -> np.ndarray:
         return np.full(len(x), math.inf)
 
@@ -515,63 +571,145 @@ class Columns:
             moves.append(values if made else other)
         self.states = shares.states @ np.hstack(states)
         self.moves = shares.moves @ np.hstack(moves)
+        #: Which columns count moves.
+        self.made = np.any(self.moves, axis=0)
+        self._first: Dict[tuple, int] = {}
+
+    def _sizes(self, chances: np.ndarray, often: np.ndarray) -> np.ndarray:
+        """What the sums are worked out as a share of: what they add up."""
+        out = np.abs(chances) @ np.abs(self.states)
+        return out + np.abs(often) @ np.abs(self.moves)
 
     def _summed(self, x, read, least) -> np.ndarray:
         """The sums, ``read`` of each level's chain at the times ``x``, once
-        two levels agree to ``RTOL`` of what they add up, or ``least``."""
+        two levels agree to ``RTOL`` of what they add up, or ``least``. They
+        agree at times of the chain's own too, and all those of a span are of
+        one level, so that the sums run on smoothly from one to the next."""
         x = np.asarray(x, dtype=float).ravel()
         out = np.empty((len(x), self.states.shape[1]))
         spans = self.over.spans(x)
         for last in np.unique(spans):
-            on, sizes = spans == last, np.empty(0)
+            on, key = spans == last, (read, last)
+            first, looked, asked = self._first.get(key, 0), 0, x[on]
+            if key not in self._first:
+                asked = np.append(asked, self.over.tried(last))
+            sums = sizes = np.empty(0)
 
             def value(level: Level) -> Tuple[np.ndarray, np.ndarray]:
-                nonlocal sizes
+                nonlocal sums, sizes, looked
+                looked += 1
                 carried = self.over.at(level, last)
-                chances, often = getattr(carried, read)(x[on])
-                sizes = np.abs(chances) @ np.abs(self.states)
-                sizes += np.abs(often) @ np.abs(self.moves)
-                sizes = np.maximum(sizes, least(carried, x[on]) / RTOL)
-                got = chances @ self.states + often @ self.moves
-                return got, np.zeros(got.shape)
+                chances, often = getattr(carried, read)(asked)
+                sizes = np.maximum(
+                    self._sizes(chances, often), least(carried, asked) / RTOL
+                )
+                sums = chances @ self.states + often @ self.moves
+                return sums, np.zeros(sums.shape)
 
-            out[on] = _any_lives.settled(value, RTOL, lambda got: sizes)
+            _any_lives.settled(
+                value, RTOL, lambda got: sizes, _any_lives.LEVELS[first:]
+            )
+            self._first[key] = first + looked - 2
+            out[on] = sums[: len(x[on])]
         return out
 
     def values(self, x) -> np.ndarray:
-        """Each column's sum at each of the times ``x`` (rows)."""
-        made = np.any(self.moves, axis=0)
-        return self._summed(
-            x,
-            "at",
-            lambda carried, x: np.where(made, _LEAST / carried.short, _LEAST),
-        )
+        """Each column's sum at each of the times ``x`` (rows): of how often
+        moves are made, to what makes ``_LEAST`` of a count by then."""
+
+        def least(carried, x: np.ndarray) -> np.ndarray:
+            with np.errstate(divide="ignore"):
+                rate = _LEAST / np.minimum(x, carried.short)
+            return np.where(self.made, rate[:, None], _LEAST)
+
+        return self._summed(x, "at", least)
+
+    def paces(self, x) -> np.ndarray:
+        """``values``, for a sum over time: of the level at which the
+        integrals agree, which how often a move is made at a time need not
+        by then."""
+        self.integrals(x)
+        x = np.asarray(x, dtype=float).ravel()
+        out = np.empty((len(x), self.states.shape[1]))
+        spans = self.over.spans(x)
+        for last in np.unique(spans):
+            level = _any_lives.LEVELS[self._first["until", last] + 1]
+            on = spans == last
+            chances, often = self.over.at(level, last).at(x[on])
+            out[on] = chances @ self.states + often @ self.moves
+        return out
 
     def integrals(self, x) -> np.ndarray:
         """Each column's integral from 0 to each of the times ``x`` (rows):
         of what moves count for, their expected count before it."""
-        made = np.any(self.moves, axis=0)
         return self._summed(
             x,
             "until",
-            lambda carried, x: np.where(made, _LEAST, _LEAST * x[:, None]),
+            lambda carried, x: np.where(
+                self.made, _LEAST, _LEAST * x[:, None]
+            ),
         )
 
-    @functools.cached_property
+    @property
     def settle(self) -> float:
-        """When its chances are as they will be: never, as far as is told."""
-        return math.inf
+        return self.over.settle
 
     def knots(self, start: float, stop: float) -> np.ndarray:
-        """Times between which the sums are smooth."""
+        """Times between which the sums are smooth: where the steps begin,
+        and the spans."""
         at = self.over.at(_any_lives.LEVELS[0]).follow(stop)
+        ends = self.over.longest * _SPAN ** -np.arange(_SPANS + 1.0)
+        at = np.union1d(at, ends)
         return at[(at > start) & (at < stop)]
+
+
+class Every(Columns):
+    """The same with a column for the chance of each of its states, or
+    (``made``) for how often each of its moves is made.
+
+    A state is as close as a share of the chance of it or any worse, in which
+    more is down: whatever fails in it fails in them. So is a failure, as a
+    share of how often it is made from there. The repairs of a component that
+    are soon over are as close as a share of all its moves, as whatever counts
+    them counts its failures too."""
+
+    def __init__(self, over: OverTime, made: bool = False):
+        from scipy import sparse
+
+        self.over = over
+        self._first = {}
+        states, moves = over.runs.shares
+        self.made = np.full((moves if made else states).shape[1], made)
+        down = over.runs.down
+        # A row for each state, of those as bad or worse.
+        self._worse = np.all(down[None] >= down[:, None], axis=2).T.astype(
+            float
+        )
+        self.states, self.moves = states, moves
+        if not made:
+            self.moves = sparse.csr_matrix((moves.shape[0], states.shape[1]))
+            return
+        self.states = sparse.csr_matrix((states.shape[0], moves.shape[1]))
+        source, _, whose, struck, _ = zip(*over.runs.keys)
+        self._source, by = np.array(source), np.array(whose)
+        repairs = np.array([each is None for each in struck])
+        self._beside = ((by[:, None] == by) & repairs).astype(float)
+
+    def _sizes(self, chances: np.ndarray, often: np.ndarray) -> np.ndarray:
+        within = np.abs(chances) @ np.abs(self.over.runs.shares.states)
+        worse = within @ self._worse
+        if not self.made.any():
+            return worse
+        made = np.abs(often) @ np.abs(self.moves)
+        more = np.ones(worse.shape)
+        np.divide(worse, within, out=more, where=within > 0.0)
+        return np.maximum(more[:, self._source] * made, made @ self._beside)
 
 
 # -- a diagram's -------------------------------------------------------------
 
 
-def _built(rbd, nodes: list, broken) -> WornChain:
+def _built(rbd, nodes: list, broken: frozenset) -> WornChain:
     """The chain of the ``nodes``, with those ``broken`` held down. Raise
     ``Unaffordable`` if they come to too many states."""
     units, told = _first_failure.told_apart(
@@ -584,39 +722,34 @@ def _built(rbd, nodes: list, broken) -> WornChain:
         told,
         _first_failure.alike_to(rbd, nodes, {}, anywhere=True),
         [group for _, _, group in shared],
-        rbd.repair_crews,
-        frozenset(broken),
+        rbd.repair_crews if rbd._crews_couple() else len(nodes),
+        broken,
     )
 
 
-def _kept(rbd, working, broken) -> WornChain:
-    """``_built``, of the components that the crews work on but for those
-    held ``working`` or ``broken``: once, and kept."""
-    forced = {*working, *broken}
-    nodes = [n for n in _crews._crew_chain_nodes(rbd) if n not in forced]
-    key = (rbd.repair_crews, tuple(nodes), frozenset(broken))
+def _kept(rbd, nodes: list, broken: frozenset) -> WornChain:
+    """``_built``, once, and kept."""
+    key = (rbd.repair_crews, tuple(nodes), broken)
     cache = rbd._cache.kept("worn_chains")
     if key not in cache:
         cache[key] = _built(rbd, nodes, broken)
     return cache[key]
 
 
-def require(rbd) -> None:
-    """Raise if the crews' chain does not follow the lives and repairs: a
-    time with no distribution function, a share of lives that are over as
-    they begin or of repairs that never end, a common-cause group that splits
-    the failures of members that wear, or too many states at the second of
-    the levels, as two have to agree."""
-    refuse = _crews._no_crew_chain
+def require(rbd, nodes: list, refuse: Callable[[str], None]) -> None:
+    """Have ``refuse`` raise, given why, if the chain of the ``nodes`` does
+    not follow their lives and repairs: a time with no distribution function,
+    a share of lives that are over as they begin or of repairs that never
+    end, a common-cause group that splits the failures of members that wear,
+    or too many states at the second of the levels, as two have to agree."""
     for delay in _crews._delays(rbd):
         if delay is not None and not callable(getattr(delay, "ff", None)):
             refuse(
-                rbd,
                 "it follows repairs that are not exponential over time, and "
                 "how long the crews take to come has no distribution function "
-                "(ff) to take it from",
+                "(ff) to take it from"
             )
-    for node in _crews._crew_chain_nodes(rbd):
+    for node in nodes:
         component = rbd.components[node]
         for what, model in (
             ("life", component.reliability),
@@ -624,43 +757,41 @@ def require(rbd) -> None:
         ):
             if not callable(getattr(model, "ff", None)):
                 refuse(
-                    rbd,
                     "it follows lives and repairs that are not exponential "
                     f"over time, and the {what} of component {node!r} have no "
-                    "distribution function (ff) to take them from",
+                    "distribution function (ff) to take them from"
                 )
         if float(np.ravel(component.reliability.ff(np.zeros(1)))[0]) > 0.0:
             refuse(
-                rbd,
                 "beside lives or repairs that are not exponential, it has no "
                 "place for a life with a share of units dead on arrival, as "
-                f"component {node!r} has",
+                f"component {node!r} has"
             )
         if never_fails(component.time_to_replace) > 0.0:
             refuse(
-                rbd,
                 "beside lives or repairs that are not exponential, it has no "
                 "place for repairs that may never end, as those of component "
-                f"{node!r} may not",
+                f"{node!r} may not"
             )
-    _first_failure.causes(rbd, _crews._crew_chain_nodes(rbd))
+    _first_failure.causes(rbd, nodes, refuse)
     try:
-        _kept(rbd, (), ()).late.at(_any_lives.LEVELS[1])
+        _kept(rbd, nodes, frozenset()).late.at(_any_lives.LEVELS[1])
     except Unaffordable as error:
-        refuse(rbd, f"{error}, with lives or repairs that are not exponential")
+        refuse(f"{error}, with lives or repairs that are not exponential")
 
 
-def of(rbd, working, broken) -> CrewChain:
-    """The crews' chain of a diagram whose lives or repairs are not all
-    exponential (``require``), in the long run, leaving out the nodes held
-    ``working`` or ``broken`` (see ``_crews._crew_chain``)."""
+def of(rbd, nodes: list, why: str, broken: Collection[Any] = ()) -> CrewChain:
+    """The chain of the ``nodes``, whose lives or repairs are not all
+    exponential (``require``), in the long run, with those ``broken`` held
+    down (and left out). Raise ``NotSettled``, saying ``why`` they have a
+    chain, if it cannot be worked out."""
+    left = [node for node in nodes if node not in broken]
     try:
-        return _kept(rbd, working, broken).chain()
+        return _kept(rbd, left, frozenset(broken)).chain()
     except (Unaffordable, NotSettled) as error:
         raise NotSettled(
-            f"{_crews._can_wait(rbd)}, and its long run could not be worked "
-            f"out: {error} Simulate the system with availability() or "
-            "cost()."
+            f"{why}, and its long run could not be worked out: {error} "
+            "Simulate the system with availability() or cost()."
         ) from None
 
 

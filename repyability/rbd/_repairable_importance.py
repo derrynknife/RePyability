@@ -29,7 +29,6 @@ import numpy as np
 from surpyval import Exponential
 
 from repyability.rbd import (
-    _ccf_chain,
     _ccf_groups,
     _chain_transient,
     _crews,
@@ -573,7 +572,7 @@ def _groups_rates(
     Split by whose each move is, ``Q_g`` gives each member the part of its
     own cause and its repairs, and the group, under the tuple of its
     members, that of its causes that strike more than one: from the states
-    of the chain where it gives its moves (``_ccf_chain.Move``), and else
+    of the chain where it gives its moves (``_ccf_chain.Moves``), and else
     from the rates of the causes, and of the repairs, which put up a member
     that is down. The jumps are split by ``_groups_jumps``."""
     _ccf_groups._require_free_groups(rbd, working, broken)
@@ -617,22 +616,8 @@ def _groups_rates(
                         rise = pace * _measures.gained(down, up)
                         parts[member] = parts[member] - rise
                 continue
-            # The system's unavailability with the group in each of its
-            # combinations, and the group's chain's states.
-            down = evaluation.combinations(number, group.down)[1]
-            chances = group.raw(x)
-            for label, begin, end, rate in group.moves:
-                key = (
-                    group.members[label]
-                    if label != _ccf_chain.SHARED
-                    else tuple(group.members)
-                )
-                fall = (
-                    down[:, group.combination[end]]
-                    - down[:, group.combination[begin]]
-                )
-                part = -np.sum(chances[:, begin] * rate * fall, axis=1)
-                parts[key] = parts.get(key, 0.0) + part
+            made = evaluation.moved(number, group.down, group.moves, x)
+            parts.update({key: -sum(by) for key, by in made.items()})
         return parts
 
     jump_times, split = _groups_jumps(rbd, curves, system, horizon)

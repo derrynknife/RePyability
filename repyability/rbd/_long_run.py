@@ -155,6 +155,8 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         if message:
             return r.REFUSED, message
     if tied:
+        if _tied_chain.wears(rbd, _tied_chain.group_of(rbd, node)):
+            return r.NUMERICAL, f"the long run of {_tied_chain.WORN}"
         return r.EXACT, f"the long run of {_tied_chain.HOW}"
     if node in rbd._upgrades:
         # Another life from a time: no long run of its own (the
@@ -376,7 +378,11 @@ def _long_run_route(rbd, groups: bool = True) -> "AnalysisRoute":
             if rbd.ccf_groups and groups
             else "."
         )
-        + (_tied_chain.JOINTLY if rbd._tied_groups and groups else "")
+        + (
+            _tied_chain.jointly(rbd) + "."
+            if rbd._tied_groups and groups
+            else ""
+        )
         + (_shutdowns.HELD if _shutdowns.timed(rbd) else ""),
         nodes,
         "long-run values",

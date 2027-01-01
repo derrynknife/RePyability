@@ -228,6 +228,10 @@ class Uniformized:
         (columns)."""
         return self._mean(x, self.terms, self.limits, 0.0 * self.limits)
 
+    def paces(self, x) -> np.ndarray:
+        """``values``, for a sum over time (see ``_worn_chain.Columns``)."""
+        return self.values(x)
+
     def integrals(self, x) -> np.ndarray:
         """The integral of ``p(t) v`` from 0 to each time of ``x`` (rows)
         for each vector (columns)."""
@@ -424,6 +428,10 @@ class Doubled:
         (columns)."""
         return self.states(x)[0] @ self.vectors
 
+    def paces(self, x) -> np.ndarray:
+        """As ``Uniformized.paces``."""
+        return self.values(x)
+
     def integrals(self, x) -> np.ndarray:
         """The integral of ``p(t) v`` from 0 to each time of ``x`` (rows)
         for each vector (columns)."""
@@ -609,16 +617,21 @@ class CrewSystem:
         return available, pattern_weights(available, down)
 
     def evaluate(
-        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+        self,
+        values: dict,
+        x: np.ndarray,
+        failures: Optional[dict] = None,
+        summed: bool = False,
     ):
         """At the times ``x``, with each nested RBD up with the probability
         ``values[node]`` (an array over ``x``), and down with
         ``failures[node]`` (one less, by default): each nested RBD's
         Birnbaum importance (a dict), the system's availability and
-        unavailability, the rate of its failures by the chain's components,
-        and each of those components' unavailability (a dict)."""
+        unavailability, the rate of its failures by the chain's components
+        (as close as what it is ``summed`` to over time needs, or at each
+        time), and each of those components' unavailability (a dict)."""
         x = np.asarray(x, dtype=float).ravel()
-        columns = self.chain.values(x)
+        columns = self.chain.paces(x) if summed else self.chain.values(x)
         available, weights = self._patterns_at(values, failures, x)
         ups, downs, rates = np.split(
             columns[:, : self.own], 3, axis=1  # noqa: E203
@@ -651,11 +664,15 @@ class CrewSystem:
         return self.evaluate(values, x, failures)[0]
 
     def caused(
-        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+        self,
+        values: dict,
+        x: np.ndarray,
+        failures: Optional[dict] = None,
+        summed: bool = False,
     ) -> dict:
         """The rate of the system's failures by each of the chain's
         components at the times ``x`` (with ``causes``; else none), the
-        nested RBDs up and down as in ``evaluate``."""
+        nested RBDs up and down, and ``summed``, as in ``evaluate``."""
         if not self.cause_keys:
             return {}
         x = np.asarray(x, dtype=float).ravel()

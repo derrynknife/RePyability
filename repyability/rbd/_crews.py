@@ -632,7 +632,7 @@ def _crew_failure_rate(rbd, node) -> Optional[float]:
 
 
 def _crew_causes(
-    rbd, nodes, rates: Optional[dict] = None
+    rbd, nodes, rates: Optional[dict] = None, refuse: Any = None
 ) -> Tuple[Dict[Any, Optional[float]], List[tuple]]:
     """The causes of failure of the crews' chain's ``nodes`` with
     common-cause groups (#251), as the simulation strikes them (see
@@ -650,7 +650,8 @@ def _crew_causes(
     alone are a shared cause too, of its own. ``rates`` are the members'
     failure and repair rates (None: not constant), by default from the crews'
     chain (``_crew_chain_rates``); the first failure's chain gives its
-    own."""
+    own; and ``refuse`` raises, given why, by default for the crews'."""
+    refuse = refuse or partial(_no_crew_chain, rbd)
     if rates is None:
         rates = _crew_chain_rates(rbd)
     own = {node: rates[node][0] for node in nodes if node in rates}
@@ -659,11 +660,12 @@ def _crew_causes(
     shared: List[tuple] = []
     for g, group in enumerate(rbd.ccf_groups):
         members = list(group.members)
+        if not {*members} & {*place}:
+            continue
         where = f"common-cause group {members}"
         for member in members:
             if rates[member][1] == math.inf:
-                _no_crew_chain(
-                    rbd,
+                refuse(
                     f"it takes no member of a common-cause group repaired "
                     f"instantly, as member {member!r} of {where} is",
                 )
@@ -674,8 +676,7 @@ def _crew_causes(
         if isinstance(group.model, Shocks):
             lives = tuple(rates[member][0] or 0.0 for member in members)
         elif wear:
-            _no_crew_chain(
-                rbd,
+            refuse(
                 "it takes a common-cause group of members that wear only "
                 "where shocks fail them (Shocks), as the other models split "
                 "a constant failure rate, and the life of member "
@@ -719,7 +720,7 @@ def _require_crew_chain(rbd) -> None:
     _requirements._require_no_shelves(rbd)
     nodes = _crew_chain_nodes(rbd)
     if _wears(rbd):
-        _worn().require(rbd)
+        _worn().require(rbd, nodes, partial(_no_crew_chain, rbd))
     else:
         _crew_chain_rates(rbd)
         if rbd.ccf_groups:
@@ -749,7 +750,8 @@ def _crew_chain(
     exponential, see ``_worn_chain``."""
     _require_crew_chain(rbd)
     if _wears(rbd):
-        return _worn().of(rbd, working, broken)
+        nodes = [n for n in _crew_chain_nodes(rbd) if n not in working]
+        return _worn().of(rbd, nodes, _can_wait(rbd), broken)
     rates = _crew_chain_rates(rbd)
     assert rbd.repair_crews is not None  # limited crews only
     forced = {*working, *broken}

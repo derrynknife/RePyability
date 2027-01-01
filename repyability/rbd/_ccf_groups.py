@@ -85,11 +85,8 @@ def _ccf_rates(
     rate (None for hidden failures, found by tests), for its chain
     (see ``_ccf_chain``); for a ``Shocks`` group, whose shocks add to
     its members' own lives, each member's own (tuples, in the group's
-    order, see ``_ccf_chain.causes``), as for components tied together by
-    dependencies (see ``_tied_chain.rates``). Raise if the chain does not
+    order, see ``_ccf_chain.causes``). Raise if the chain does not
     cover them."""
-    if _tied_chain.is_tied(group):
-        return _tied_chain.rates(rbd, group)
     where = f"Common-cause group {list(group.members)}"
     shocked = isinstance(group.model, Shocks)
     if rbd._crews_couple():
@@ -396,7 +393,10 @@ def _require_ccf_long_run(rbd) -> None:
     if rbd._joint_groups:
         _requirements._require_no_shelves(rbd)
     for group in rbd._joint_groups:
-        _ccf_rates(rbd, group)
+        if _tied_chain.built_here(rbd, group):
+            _tied_chain.require(rbd, group)
+        else:
+            _ccf_rates(rbd, group)
 
 
 def _calendar_period(rbd) -> float:
@@ -472,7 +472,7 @@ def _all_alike(rbd, group) -> bool:
     """Whether the members of a common-cause group are all alike, so that how
     many of them are down is all there is to know (``_group_states`` then
     gives ``_ccf_states.NumbersDown``)."""
-    if _tied_chain.is_tied(group):
+    if _tied_chain.built_here(rbd, group):
         return False
     life, repair = _ccf_rates(rbd, group)
     of_each: Any = repair
@@ -489,7 +489,7 @@ def _group_states(rbd, group, times: np.ndarray, counts=None):
     which join the group (#158, a ``BetaFactor`` model's beta holding
     at any size), tested with it: the states of the members' nodes, each
     down while all its copies are."""
-    if _tied_chain.is_tied(group):
+    if _tied_chain.built_here(rbd, group):
         assert counts is None  # refused (see _repairable_allocation)
         found = _tied_chain.states(rbd, group)
         return found._replace(
@@ -645,9 +645,10 @@ def _require_group_states(rbd, states: dict) -> None:
     chain, followed from after what happens then, does not count). And for
     the components that dependencies tie together, see
     ``_tied_chain.at_start``."""
-    for tied in rbd._tied_groups:
-        _tied_chain.at_start(rbd, tied, states)
-    for group in rbd.ccf_groups:
+    for group in rbd._joint_groups:
+        if _tied_chain.built_here(rbd, group):
+            _tied_chain.at_start(rbd, group, states)
+            continue
         where = f"Common-cause group {list(group.members)}"
         starts = {m: states.get(m) for m in group.members}
         stationary = [
@@ -708,7 +709,7 @@ def _groups_over_time(rbd, states: Optional[dict] = None) -> list:
     ``_ccf_chain.OverTime``)."""
     out = []
     for group in rbd._joint_groups:
-        if _tied_chain.is_tied(group):
+        if _tied_chain.built_here(rbd, group):
             out.append(_tied_chain.over_time(rbd, group, states or {}))
             continue
         life, repair = _ccf_rates(rbd, group)
@@ -770,7 +771,7 @@ def _cause_rates(rbd, group) -> Tuple[List[float], np.ndarray]:
 def _repair_rates(rbd, group) -> dict:
     """The rate at which each member of a common-cause group is repaired,
     where its failures are revealed."""
-    if _tied_chain.is_tied(group):
+    if _tied_chain.built_here(rbd, group):
         return {}  # (See _ccf_chain.OverTime.moves.)
     repair = _ccf_rates(rbd, group)[1]
     if repair is None:
@@ -787,8 +788,10 @@ def _groups_system(rbd, working, broken, method: str, states=None):
     in ``states`` (#106)."""
     causes = [
         (
-            ([], np.zeros(1))  # (See _ccf_chain.OverTime.failing.)
-            if _tied_chain.is_tied(group)
+            # (None that is asked for, see _ccf_chain.OverTime.moves: only
+            # whether any is shared.)
+            ([], np.full(1, 0.0 if _tied_chain.is_tied(group) else 1.0))
+            if _tied_chain.built_here(rbd, group)
             else _cause_rates(rbd, group)
         )
         for group in rbd._joint_groups
@@ -1126,10 +1129,12 @@ def _ccf_outage_terms(
         terms.append((node, float(weights @ (importance * node_failures))))
         planned += float(weights @ (importance * node_planned))
     for g, group in enumerate(rbd._joint_groups):
-        if _tied_chain.is_tied(group):
-            fails = _tied_chain.chain(rbd, group).failing()
-            by = weights @ evaluation.failures(g, fails)
-            terms += zip(group.members, by.tolist())
+        if _tied_chain.built_here(rbd, group):
+            solved = _tied_chain.chain(rbd, group)
+            made = evaluation.moved(
+                g, ~solved.up, _tied_chain.settled_moves(solved), times
+            )
+            terms += [(k, float(weights @ by[0])) for k, by in made.items()]
             continue
         caused = evaluation.caused(g, *_cause_rates(rbd, group))
         terms += [(key, float(weights @ v)) for key, v in caused.items()]

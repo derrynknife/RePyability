@@ -346,8 +346,13 @@ def followed_in_stages(rbd, node) -> bool:
 def slow_over_time(rbd, held: Collection = ()) -> bool:
     """Whether the values over time take long to work out: a component but
     those ``held`` is ``followed_in_stages``, or wears and shares repair crews
-    with others (``_worn_chain``)."""
+    with others, or is tied to them (``_worn_chain``)."""
     if rbd._crews_couple() and _crews._wears(rbd, held):
+        return True
+    if _ccf_groups._own_chains(rbd) and any(
+        _tied_chain.built_here(rbd, group) and _tied_chain.wears(rbd, group)
+        for group in rbd._joint_groups
+    ):
         return True
     return any(
         followed_in_stages(rbd, node)
@@ -384,10 +389,15 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         return r.REFUSED, shelf
     tied = _tied_chain.group_of(rbd, node)
     if tied is not None:
-        message = r.refusal(partial(_tied_chain.rates, rbd, tied))
+        message = r.refusal(partial(_tied_chain.require, rbd, tied))
         if message:
             return r.REFUSED, message
-        return r.NUMERICAL, f"{_tied_chain.HOW}, followed over time"
+        how = (
+            _tied_chain.WORN
+            if _tied_chain.wears(rbd, tied)
+            else _tied_chain.HOW
+        )
+        return r.NUMERICAL, f"{how}, followed over time"
     if node in rbd._standby:
         message = r.refusal(
             partial(_long_run._require_standby_over_time, rbd, node)
@@ -644,7 +654,9 @@ def _over_time(
         if rbd.ccf_groups:
             reason = reason + _GROUPS_OVER_TIME
         if rbd._tied_groups:
-            reason = reason + _tied_chain.JOINTLY
+            reason = (
+                reason + _tied_chain.jointly(rbd) + ", followed over time."
+            )
     nodes = {node: _node_over_time(rbd, node, kind) for node in rbd.components}
     refusals = {
         n: how for n, (route, how) in nodes.items() if route == r.REFUSED
@@ -2002,6 +2014,11 @@ def _standby_curve(rbd, node, start: Optional[NodeState] = None):
     from its own start, or the state ``start`` names), or, for a
     ``start`` that is stationary, from its long-run distribution."""
     arrangement = rbd._standby[node]
+    component = rbd.components[node]
+    if isinstance(component, _tied_chain.Member):
+        followed = component.followed()
+        if followed is not None:
+            return _chain_transient.ChainCurve(followed)
     group = _long_run._group_chain(rbd, node)
     if start is not None and start.stationary:
         initial = group.probabilities
