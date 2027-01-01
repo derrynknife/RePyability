@@ -535,7 +535,8 @@ left out here.
 - **Common-cause groups** whose members are not exponential (repairable),
   have scheduled maintenance, or are asked for values from a current
   state; and the exact MTTF of a group that splits a probability of
-  failing.
+  failing. Groups of more members than published parameters cover (16, for
+  an `MGL` or `AlphaFactor` model), or more than ten that shocks fail.
 - **Scheduled maintenance, inspections and maintenance groups in the
   first failure's chain**, which follows the lives and repairs of units
   that are run to failure.
