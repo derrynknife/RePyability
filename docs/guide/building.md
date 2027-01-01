@@ -481,9 +481,10 @@ The summary also gives how deeply the modules nest (`module_depth`), how
 many modules there are (`n_modules`), and the size of the core
 (`core_size`, `core_path_sets`; both 0 for a series-parallel diagram).
 `count_minimal_path_sets()` and `count_minimal_cut_sets()` give just the
-counts. Each count is exact unless a component is drawn in more than one
-place (`counts_exact` says), when it is an upper bound. A diagram too
-meshed to work out exactly gives `None` and says why in `too_meshed`.
+counts. A count is exact, also where a component is drawn in more than one
+place ([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean#path-sets-and-cut-sets)).
+A diagram too meshed to work out exactly gives `None` and says why in
+`too_meshed`.
 
 ## Is the system time-dependent, and is it exact?
 

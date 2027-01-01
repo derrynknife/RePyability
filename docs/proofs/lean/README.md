@@ -3,14 +3,15 @@
 [Lean](https://lean-lang.org) checks every step of the proofs in this folder. What is left to a reader is whether a
 theorem says what it should: its statement and the definitions in it.
 
-There are eight things here:
+There are eleven things here:
 
 1. **A proof of the method.** The reliability that RePyability works out for a diagram is always what adding up every
    combination of working and failed parts gives.
 2. **A calculator and a check.** A proof covers the method, not our Python. So there is also a small program, proven right,
    and a script that runs it beside RePyability on many random diagrams.
 
-   Both are for independent parts at one moment: series, parallel, votes, any mesh of these, and parts drawn in more than one place.
+   Both are for parts at one moment: series, parallel, votes, any mesh of these, and parts drawn in more than one place. The parts
+   are independent, but for the common causes of point 11.
 3. **A proof about spares over time.** Several units run and alike spares wait, cold or warm. Its reliability can be worked out one
    running place at a time. See [Spares that wait](#spares-that-wait).
 4. **A proof about repairs that undo part of the wear.** Such a unit can be followed with one number, and for a Weibull life its
@@ -24,6 +25,13 @@ There are eight things here:
    [Groups by when each unit has failed](#groups-by-when-each-unit-has-failed).
 8. **A proof about lives written as sums of exponentials.** Any lives can be followed by such sums as closely as is wanted, and the
    group's answer with them. See [Lives as sums of exponentials](#lives-as-sums-of-exponentials).
+9. **A proof about how long a diagram lasts.** Its reliability over time, its mean life and its failure rate follow from the
+   reliability at one moment, also where a part is a group with spares or a diagram itself. See
+   [How long a diagram lasts](#how-long-a-diagram-lasts).
+10. **A proof about the lists of path sets and cut sets.** None is missing, none holds a part that it could do without, and the counts
+    made without listing them are exact. See [Path sets and cut sets](#path-sets-and-cut-sets).
+11. **A proof about common causes.** Parts that one cause can fail together are worked out right, by both of the ways that the package
+    has. See [Common causes](#common-causes).
 
 ## What a diagram means
 
@@ -57,6 +65,8 @@ are no cycles.
 | **The calculator** | | | |
 | It gives the right reliability and unreliability. | Every diagram, valid or not, with a topological order; any weights `p` and `q` in any commutative semiring, so also whole numbers | `calculate_eq` | `Calculate.lean` |
 | The order that the program accepts is topological. | Every diagram | `topological_of_isOrdered` | `Calculate.lean` |
+| With common causes it gives the right reliability and unreliability. | The same; any groups; weights with `p + q` the same for every part | `calculateWith_eq` | `CausesCalculator.lean` |
+| Its own lists of path sets and cut sets are the minimal ones and all of them, each once. | Every diagram with a topological order | `listSets_eq`, `listSets_nodup` | `ListSets.lean` |
 
 There is no `sorry`, no axiom of our own and no `native_decide`. `Axioms.lean` makes the build fail if one of these theorems rests on
 anything but Lean's three standard axioms.
@@ -97,6 +107,92 @@ Some of the Lean differs in form. The Python runs its searches on a stack, and t
 path sets or steps come to "always works" as such; in the Lean it is a plan without steps, whose value is 1. A part drawn twice is
 kept out of the groups in the Python from the start, and in the Lean only while two of its places are left, so the Lean allows more.
 The Python makes a voting group only for a vertex that needs two or more; the Lean allows one.
+
+## How long a diagram lasts
+
+Each part has a life: a time, or never. Nothing is repaired. The diagram lasts until the first moment at which the parts still alive do
+not make it work. `RepyabilityProofs/LifeOverTime.lean` says this. All that is above is about one moment, and this carries it over time:
+
+| In one sentence | For which parts | Theorem |
+| --- | --- | --- |
+| The life that a simulation puts together from the parts' drawn lives, by shortest and longest, is how long the diagram lasts. | Any lives, some of them never ending; every valid diagram, by any decomposition | `life_eq` |
+| What is worked out at a time `t` is the chance that the diagram lasts past `t`, and the chance that it has failed by then. | Independent, of any lives | `values_over_time` |
+| The mean life is the area under the reliability. | The same | `mean_life` |
+| The failure density is a sum over the parts: each one's own density, times how much hangs on it. | Any with a density at that time | `density_eq` |
+| The failure rate is that sum over the reliability. | The same | `failure_rate_eq` |
+| A part may be a group of units, a group with spares, or a diagram. The reliability is the diagram's, at each one's own chance of lasting. | Independent of each other | `groups_in_a_diagram`, `spares_in_a_diagram`, `diagram_in_a_diagram` |
+
+The first is in `LifeOverTime.lean` and the others are in `LifeChance.lean`. How much hangs on a part is what the diagram's reliability
+is with the part working, less what it is with it failed: its Birnbaum importance.
+
+| Python | Lean |
+| --- | --- |
+| `Decomposition.lifetime` and `bdd.lifetime` | `Decomposition.life` |
+| `NonRepairableRBD.sf` and `ff` at a time | `values_over_time` |
+| `NonRepairableRBD.mean` | `mean_life`; the integral is worked out numerically, and that is not proven |
+| `_measures.rate_parts` and `system_density` | `density_eq` |
+
+## Path sets and cut sets
+
+A path set makes the diagram work all by itself, and a cut set stops it all by itself. They are minimal when no smaller one within them
+does. `RepyabilityProofs/CutSets.lean` says this, and how the package lists them.
+
+| In one sentence | For which diagrams | Theorem |
+| --- | --- | --- |
+| The sets listed are the minimal path sets and the minimal cut sets: all of them, and nothing else. | Every valid diagram, by any decomposition | `sets_eq` |
+| So the diagram works when all of some path set does, and fails when all of some cut set has. | The same | `works_iff_path_set`, `fails_iff_cut_set` |
+| With the parts that always work folded out, the lists are those of the diagram in which these work whatever happens. | The same; any such parts | `fold_sets_eq` |
+| The counts made without listing the sets are exact, also where a part is drawn in several places. | The same | `count_eq`, `fold_count_eq` |
+
+All are in `CutSetsProof.lean`. The last corrected the package: it had said that its counts were no more than an upper bound for a
+diagram with a part drawn in several places.
+
+| Python | Lean |
+| --- | --- |
+| `modular._joint` | `joint` |
+| `Decomposition._families` | `Term.sets` |
+| `bdd.path_sets` and `shannon._minimal_cut_sets` | `Plan.sets` |
+| `Decomposition.path_sets` and `cut_sets` | `Decomposition.sets` |
+| `Decomposition.count_sets` | `Term.count` and `Decomposition.count` |
+
+`cut_sets(max_order)` leaves sets out on the way that would come to too many parts. That is not in the Lean, but the check compares it.
+
+## Common causes
+
+A common-cause group is a few parts that one cause can fail together. `RepyabilityProofs/CommonCause.lean` says what that means: one of
+several outcomes happens to the group, each with its chance, and fails the parts in its set; and each part may fail on its own as well.
+
+> The right answer is the sum, over every combination of what the groups' causes do, of its chance times the diagram's reliability with
+> the parts that it fails held failed.
+
+With many groups there are too many combinations, so the package does not do that. It takes each group only within the smallest group of
+the diagram that holds its members. Or it writes the causes out as parts of their own, in series with each part that they strike. The
+second needs causes that are independent, and those of the usual models exclude each other: one at most happens. So it takes them as
+independent ones that do the same between them.
+
+| In one sentence | For which groups | Theorem |
+| --- | --- | --- |
+| Each group taken within the smallest group of the diagram that holds its members gives the right answer. | Any number of them, with any outcomes and chances; every valid diagram, by any decomposition | `common_causes_eq` |
+| The outcomes worked out for independent causes are what these do between them. | Any causes | `unions_mean` (and `unions_none`: no cause at all has struck) |
+| Causes that exclude each other fail the same parts, as often, as the independent ones that they are taken as. | One cause for each set of two members or more, whose chances add up to less than 1 | `apiece_mean` |
+| Writing the causes out gives the right answer, for all the groups or for some of them, with the rest taken as in the first line. | Any whose causes do what independent ones do | `written_out_eq` |
+| So it does with the parts that always work folded out. | The same; for causes written out, none that strikes such a part | `fold_common_causes_eq`, `fold_written_out_eq` |
+
+They are in `CommonCauseProof.lean`, `UnionsProof.lean` and `WrittenProof.lean`. In the third line a cause may come out with a negative
+rate. No independent causes do the same then, and the package takes the group as in the first line.
+
+| Python | Lean |
+| --- | --- |
+| `CCFGroup`, and `_ccf_modules._outcomes_of` | `SharedCause` |
+| `Conditioned._smallest` | `Owns`, `SystemOwns` |
+| `Evaluation._combinations` and `_mix` | `conditioned` |
+| `Evaluation._pass` and `system` | `Term.valuesWith`, `Decomposition.valuesWith` |
+| `ccf._union_outcomes` | `unions` |
+| `ccf._alternating` and `_as_independent` | `alternating` and `apiece` |
+| `NonRepairableRBD._ccf_expanded` | `Diagram.written` |
+
+What share of a part's failures each cause has (`BetaFactor`, `MGL`, `AlphaFactor`) is a definition, not a theorem. The check works it
+out from the guide's words. A fault tree's groups are worked out by the same Python, but its gates are not in these theorems.
 
 ## Spares that wait
 
@@ -329,48 +425,109 @@ lake build             # every proof, and the calculator: about two minutes
 And at the top of the repository, by hand before each release:
 
 ```
-python scripts/check_against_lean.py            # a minute or two on four cores
-python scripts/check_against_lean.py --quick    # a tenth of the diagrams
+python scripts/check_against_lean.py            # about ten minutes on four cores
+python scripts/check_against_lean.py --quick    # a tenth of the diagrams, in a minute
 ```
 
 Lean is needed for this check alone, not for the package or its tests. The script ends with an error if Lean is missing, if any two
-answers differ by more than 1e-12 of the right one, or if a diagram was not compared.
+answers differ by more than 1e-12 of the right one, if two lists or counts differ at all, or if a diagram was not compared.
 
 ## What the check does
 
-It draws 7,200 random diagrams from fixed seeds: small ones of any shape, long meshes, layers with bridges and votes, and nested
-groups. Nearly half have a part drawn in several places, and some have an edge from the input straight to the output. Every chance
-is a multiple of `2^-52`, which a float holds exactly together with its complement. So both programs are given the same numbers,
-some within a billionth of 0 or 1. Python goes through `NonRepairableRBD`, its `sf` and its `ff`, with the steps
-made from the graph, from the path sets where there are few enough, and each of these again compiled where numba is installed.
-Each time some parts are also taken to always work and folded out of the structure, and that answer is compared too.
+It draws 9,600 random diagrams from fixed seeds: small ones of any shape, long meshes, layers with bridges and votes, and nested
+groups, large and small. Nearly half have a part drawn in several places, and some have an edge from the input straight to the output.
+Python goes through `NonRepairableRBD`, with the steps made from the graph, from the path sets where there are few enough, and
+each of these again compiled where numba is installed. It compares three things:
 
-The run of 27 December 2026:
+- **The reliability and the unreliability** (`sf` and `ff`). Every chance is a multiple of `2^-52`, which a float holds exactly
+  together with its complement. So both programs are given the same numbers, some within a billionth of 0 or 1. Each time some parts are
+  also taken to always work and folded out of the structure, and that answer is compared too.
+- **The minimal path sets and cut sets**: the lists, the counts that are made without listing, the cut sets of up to a few parts, and
+  the lists and the counts with some parts folded out. A diagram with too many sets for the calculator to list is left out, and counted.
+- **Common causes**, on a third of the diagrams, as they take the package longer: up to four groups of two to four parts, with every
+  model (`BetaFactor`, `MGL` and `AlphaFactor`, with causes that exclude each other, independent ones and shares of the rate, and
+  `Shocks`). Each is worked out in the way that the package chooses, with every group taken within the diagram, and with every one
+  written out. What each cause does and how often is worked out by the script itself, to more digits than a float has.
+
+The run of 1 January 2027, shortened:
 
 ```
-7,200 of 7,200 diagrams compared, each by:
-   7,200  graph
-   4,076  path sets
-   7,200  graph, compiled
-   4,076  path sets, compiled
+The reliability and the unreliability
+9,600 of 9,600 diagrams compared, each by:
+   9,600  graph
+   5,957  path sets
+   9,600  graph, compiled
+   5,957  path sets, compiled
 with, among them:
-   3,555  a series group
-   1,931  a parallel group
-   1,165  a voting group
-   6,856  a core
-   2,107  a core of 100 steps or more
-   3,380  a part drawn in several places
+   5,321  a series group
+   2,981  a parallel group
+   1,784  a voting group
+   9,006  a core
+   2,115  a core of 100 steps or more
+   4,579  a part drawn in several places
      392  an edge from input to output
-   4,761  more than 9 parts
+   6,658  more than 9 parts
    2,209  more than 50 parts
 The largest: 310 vertices, 306 different parts.
 The worst difference within 1e-12: 2.1e-15 (in nested 409).
-Every answer agrees. 7,200 of 7,200 diagrams compared.
+
+The minimal path sets and cut sets
+6,476 of 9,600 diagrams compared, each by:
+   6,476  graph
+   5,669  path sets
+   6,476  graph, compiled
+   5,669  path sets, compiled
+3,124 left out, with too many sets to list.
+with, among them:
+   2,436  a series group
+   1,219  a parallel group
+     499  a voting group
+   5,923  a core
+   3,116  a part drawn in several places
+     219  an edge from input to output
+   3,534  more than 9 parts
+     529  more than 100 path sets or cut sets
+   2,097  a cut set of 5 parts or more
+      16  a core of 100 steps or more
+       1  more than 50 parts
+The largest: 53 vertices, 51 different parts.
+
+Common causes
+2,121 of 3,200 diagrams compared, each by:
+   2,121  graph
+   1,736  path sets
+   2,121  graph, compiled
+   1,736  path sets, compiled
+1,027 left out, with too few parts, or too many vertices.
+41 left out, as the causes' chances add up to more than 1.
+11 left out, as too meshed with its shocks written out.
+with, among them:
+     162  causes written out by its own choice
+     345  a group within a group of the diagram
+   1,720  a group that only the core joins
+     859  several groups with one owner
+     553  shocks from outside
+   1,761  causes written out
+     612  exclusive causes written out as independent ones
+The largest: 40 vertices, 40 different parts.
+The worst difference within 1e-12: 3e-14 (in small 2025).
+
+Every answer agrees.
 ```
 
 RePyability refuses a diagram that is too meshed to work out exactly, and then there is no answer to compare. It refuses none of
-these, and the script fails if it does. (The first run found it refusing 18 of them, of 152 to 305 vertices, which it has worked out
-since it tries one more order for a core's vertices.)
+these without common causes, and the script fails if it does. (The first run found it refusing 18 of them, of 152 to 305 vertices, which
+it has worked out since it tries one more order for a core's vertices.) It does refuse a few small ones with `Shocks`, whose causes are
+always written out: eleven for four members.
+
+**It found a fault.** Two causes that exclude each other never fail three parts together, and two independent ones now and then do. Where a
+model leaves the three out, then, no independent causes do the same. The package saw that for parts that fail now and then, but not for
+parts that next to never do (a chance below about 1e-8), as it took a slightly negative rate for 0. That gave three trains 1.2 times their
+chance of failing, of about 1e-17. In the first run it was no more than the largest difference, 7.4e-13, and we asked where that came from.
+It has been put right, and the check now draws many more parts that next to never fail. On the code as it was, it finds 2 diagrams wrong.
+
+Causes that exclude each other can be given chances that add up to more than 1, where each part fails often. Then there is no right answer.
+Such groups are left out here. The package warns of a part that fails so often, and says to split the rate instead.
 
 The proof takes one thing as given of the order in which the Python uses its rules: that no rule is left to use once a single vertex
 is. The script makes sure that none is left whatever the number of vertices. (In 4 of the diagrams of the first run a voting group
@@ -397,10 +554,22 @@ raised, or a rule left to use. A reviewer then broke it in seven other ways, and
 Only the steps from the graph show the two faults in making them and the last of the three in folding out; only those from the path sets
 show the two faults in making those. So the check needs both.
 
+For the lists, the counts and the common causes we broke it in 24 more ways, and compared some 50 to 320 of the diagrams each time. It
+noticed all 24.
+
+| Part of the engine | What was broken |
+| --- | --- |
+| The lists and the counts | a vote's cut sets, or their count, take one member too few; the sets of a group that any one member stops joined, not added; a core's count adds and does not multiply; a set that is not minimal is kept, among the path sets or the cut sets; the cut sets up to a size stop one short, in three places |
+| Each group within the diagram | a group given to a part of the diagram that does not hold all of it; the chance of an earlier group's outcome forgotten; a part of the diagram with a group of its own not worked out again, in the core or below; the chance that no cause strikes |
+| What causes do between them | a set that two causes can fail counted for one of them; the chance that a cause does not strike left out |
+| Causes that exclude each other, as independent ones | the signs swapped; only the set itself counted, not those within it; taken for independent as they are; a negative rate taken for none |
+| Causes written out | a member goes on failing of every cause; a cause's two chances swapped |
+| The models | a set's share divided among one set too many; the shocks that fail every member forgotten |
+
 **What it cannot notice.** A fault in both programs alike, which is why the calculator goes about it in another way. A fault that needs
 a shape, a size or a chance that none of these diagrams has: a chance of exactly 0 or 1 (but in the parts folded out), a vertex that
-needs many of a great number of predecessors, or a core so large that the search gives up. And a fault outside what it calls: it takes
-one moment, one number at a time, and diagrams that are valid.
+needs many of a great number of predecessors, a common-cause group of more than four, or a core so large that the search gives up. And a
+fault outside what it calls: it takes one moment, one number at a time, and diagrams that are valid.
 
 ## What is not in Lean
 
@@ -415,13 +584,15 @@ one moment, one number at a time, and diagrams that are valid.
 - **The calculator's reading and writing.** `Calculator.lean` reads the text, builds the diagram and prints the answer. That part is
   short and not proven.
 - **Lean itself**: its kernel, which checks the proofs, and its compiler and its library of whole numbers, on which the calculator runs.
-- **Everything else RePyability does with a diagram**: path and cut sets as answers of their own, importances, lifetimes, common-cause
-  failures, capacities, and anything over time but [spares that wait](#spares-that-wait),
+- **Everything else RePyability does with a diagram**: importances as answers of their own, capacities, allocations, and anything over
+  time but [how long a diagram lasts](#how-long-a-diagram-lasts), [spares that wait](#spares-that-wait),
   [groups by when each unit has failed](#groups-by-when-each-unit-has-failed) or
   [with lives that are sums of exponentials](#lives-as-sums-of-exponentials),
   [repairs that undo part of the wear](#repairs-that-undo-part-of-the-wear), [a load that changes](#a-load-that-changes) and
-  [one unit's partial maintenance](#maintenance-that-restores-only-partly). Any other dependence between parts is outside these
-  theorems.
+  [one unit's partial maintenance](#maintenance-that-restores-only-partly). Any dependence between parts but
+  [common causes](#common-causes) is outside these theorems, and so are the rates and the slopes of diagrams with common causes.
+- **What share of its failures a part has from each cause**, by each common-cause model. That is a definition, which the check works out
+  by itself from the guide.
 - **How close the answer is for spares that differ**, but for the two that it lies between, and for how near it is with sums of
   exponentials that are near their lives, **and the integral for one place where a
   switch or a start may fail.** For the second the Lean shows what the place's chances have to be, but not the formula that the Python
@@ -439,6 +610,14 @@ one moment, one number at a time, and diagrams that are valid.
 - `RepyabilityProofs/Solve.lean`: the search that solves each state once, which both ways of making the steps share.
 - `RepyabilityProofs/FromPaths.lean`, `FromGraph.lean`: the two ways.
 - `RepyabilityProofs/Method.lean`: the whole method. `MethodProof.lean` and `FoldProof.lean`: that it is right.
+- `RepyabilityProofs/Law.lean`: what a chance has to do for the formulas of the groups and the replay to hold, which
+  common causes need as well.
+- `RepyabilityProofs/LifeOverTime.lean`: how long a diagram lasts. `LifeChance.lean`: its chances, its mean life, its density and its
+  failure rate, and groups within a diagram. `Coherent.lean`: that a diagram never works worse with one more part working.
+- `RepyabilityProofs/CutSets.lean`: minimal path sets and cut sets, their lists and their counts. `CutSetsProof.lean`: that they are
+  right. `ListSets.lean`: the calculator's own lists, and their proof.
+- `RepyabilityProofs/CommonCause.lean`: what common causes mean, and the two ways to work them out. `CommonCauseProof.lean`,
+  `UnionsProof.lean` and `WrittenProof.lean`: that both are right. `CausesCalculator.lean`: the calculator's own way, and its proof.
 - `RepyabilityProofs/WarmSpares.lean`: what spares that wait mean. `WarmSparesProof.lean`: that the places can be taken one at a time.
 - `RepyabilityProofs/RoundedEnds.lean`: spares that differ, their ends rounded. `RoundedEndsProof.lean`: that the answer is between
   the two ways to round.

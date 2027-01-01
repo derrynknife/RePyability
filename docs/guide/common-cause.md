@@ -410,7 +410,8 @@ independent causes that fail the
 same sets of members as often, which exist unless the model leaves out a
 set that two pair shocks would fail together (a `gamma` of 0, say), when
 the groups are conditioned on together, as before. The values are the
-same either way:
+same either way
+([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean#common-causes)):
 
 ```python
 def trains(kinds, model):

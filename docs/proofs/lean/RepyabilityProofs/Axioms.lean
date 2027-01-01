@@ -1,4 +1,9 @@
 import RepyabilityProofs.Examples
+import RepyabilityProofs.LifeChance
+import RepyabilityProofs.CutSetsProof
+import RepyabilityProofs.WrittenProof
+import RepyabilityProofs.CausesCalculator
+import RepyabilityProofs.ListSets
 import RepyabilityProofs.PartialMaintenance
 import RepyabilityProofs.WarmSparesProof
 import RepyabilityProofs.RoundedEndsProof
@@ -225,3 +230,95 @@ of them would show here, and the build would stop.
 /-- info: 'Repyability.Formula.converges' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.Formula.converges
+
+/-- info: 'Repyability.life_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.life_eq
+
+/-- info: 'Repyability.values_over_time' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.values_over_time
+
+/-- info: 'Repyability.mean_life' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.mean_life
+
+/-- info: 'Repyability.density_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.density_eq
+
+/-- info: 'Repyability.failure_rate_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.failure_rate_eq
+
+/-- info: 'Repyability.groups_in_a_diagram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.groups_in_a_diagram
+
+/-- info: 'Repyability.diagram_in_a_diagram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.diagram_in_a_diagram
+
+/-- info: 'Repyability.spares_in_a_diagram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.spares_in_a_diagram
+
+/-- info: 'Repyability.sets_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.sets_eq
+
+/-- info: 'Repyability.works_iff_path_set' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.works_iff_path_set
+
+/-- info: 'Repyability.fails_iff_cut_set' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.fails_iff_cut_set
+
+/-- info: 'Repyability.fold_sets_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.fold_sets_eq
+
+/-- info: 'Repyability.count_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.count_eq
+
+/-- info: 'Repyability.fold_count_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.fold_count_eq
+
+/-- info: 'Repyability.common_causes_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.common_causes_eq
+
+/-- info: 'Repyability.fold_common_causes_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.fold_common_causes_eq
+
+/-- info: 'Repyability.unions_mean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.unions_mean
+
+/-- info: 'Repyability.apiece_mean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.apiece_mean
+
+/-- info: 'Repyability.written_out_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.written_out_eq
+
+/-- info: 'Repyability.fold_written_out_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.fold_written_out_eq
+
+/-- info: 'Repyability.calculateWith_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.calculateWith_eq
+
+/-- info: 'Repyability.listSets_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.listSets_eq
+
+/-- info: 'Repyability.listSets_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.listSets_nodup

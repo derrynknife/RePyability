@@ -10,6 +10,29 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Added
+- **More of what a diagram gives is proven**, in
+  [Lean](https://github.com/derrynknife/RePyability/blob/main/docs/proofs/lean/README.md):
+  how long a diagram lasts (its reliability over time, its mean life, its
+  failure rate, and groups or diagrams within it), that the lists of minimal
+  path sets and cut sets have every set and no other, and that common-cause
+  groups are worked out right, in both of the ways that the package has.
+  `scripts/check_against_lean.py` now also compares the package's lists, counts
+  and common causes with a calculator that is proven right, on thousands of
+  random diagrams. It found the first fault below.
+
+### Fixed
+- Common-cause groups of an `MGL` or `AlphaFactor` model that leaves out a
+  shock (a `gamma` of 0, say), many of them across the same trains, where
+  the members next to never fail (a probability below about 1e-8): two
+  causes that exclude each other were taken to happen together now and
+  then, which gave three trains 1.2 times their probability of failing
+  (1.15e-17, and not 9.6e-18). They are worked out exactly.
+- `structure_summary()` said that its counts of path sets and cut sets were
+  only upper bounds (`counts_exact` was `False`) where a component is drawn in
+  more than one place. They are exact there too, which is now proven, and
+  `counts_exact` is `True` whenever the counts are given.
+
 ## [0.23] - 2026-12-31
 
 A fault in 0.22 to know of, and exact answers for more systems. **If you used

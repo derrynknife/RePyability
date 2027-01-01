@@ -44,11 +44,14 @@ theorem needing_parts {members : List (Term P)} {k : ℕ} {t : Term P}
 
 omit [DecidableEq P] in
 /-- What is left of a group is the group of what is left. -/
-theorem needing_right {members : List (Term P)} {k : ℕ} (hk : k ≤ members.length ∨ k ≤ 1)
+theorem needing_right {members : List (Term P)} {k : ℕ} (hk : k ≤ members.length)
     {t : Term P} (h : needing members k = some t) :
     (t.Works works ↔ k ≤ howMany (members.map (Term.Works works))) ∧
       ((∀ a ∈ members, a.Sound) → t.Sound) := by
   have h0 := (needing_parts h).1
+  have hm : members ≠ [] := by
+    rintro rfl
+    exact h0 (by simpa using hk)
   rcases needing_cases (members := members) h0 with
     ⟨t', rfl, e⟩ | ⟨h1, e⟩ | ⟨h1, e⟩ | ⟨h1, -, e⟩ <;> rw [e] at h <;>
     obtain rfl := Option.some.inj h
@@ -59,12 +62,12 @@ theorem needing_right {members : List (Term P)} {k : ℕ} (hk : k ≤ members.le
     refine ⟨?_, fun h => h _ (by simp)⟩
     by_cases ht : t'.Works works <;> simp [howMany_cons, ht]
   · subst h1
-    refine ⟨?_, fun h => Term.sound_group.2 ⟨by simp, opened_sound h⟩⟩
+    refine ⟨?_, fun h => Term.sound_group.2 ⟨⟨opened_ne_nil h hm, by simp⟩, opened_sound h⟩⟩
     rw [parallel_works rfl, opened_parallel, one_le_howMany]
   · subst h1
-    refine ⟨?_, fun h => Term.sound_group.2 ⟨by simp, opened_sound h⟩⟩
+    refine ⟨?_, fun h => Term.sound_group.2 ⟨⟨opened_ne_nil h hm, by simp⟩, opened_sound h⟩⟩
     rw [series_works rfl, opened_series, length_le_howMany]
-  · refine ⟨by rw [Term.works_group, Kind.need], fun h => Term.sound_group.2 ⟨?_, h⟩⟩
+  · refine ⟨by rw [Term.works_group, Kind.need], fun h => Term.sound_group.2 ⟨⟨hm, ?_⟩, h⟩⟩
     rintro k' e
     obtain rfl := Kind.koon.inj e
     omega
@@ -106,15 +109,14 @@ theorem fold_howMany {members : List (Term P)}
       omega
 
 theorem needOfRest_le (kind : Kind) {n rest : ℕ} (hr : rest ≤ n)
-    (h : ∀ k, kind = .koon k → 1 ≤ k ∧ k ≤ n) :
-    kind.needOfRest n rest ≤ rest ∨ kind.needOfRest n rest ≤ 1 := by
+    (h0 : n ≠ 0) (h : ∀ k, kind = .koon k → 1 ≤ k ∧ k ≤ n) : kind.needOfRest n rest ≤ rest := by
   rcases kind with _ | _ | k
-  · exact .inl le_rfl
-  · refine .inr ?_
-    simp only [Kind.needOfRest]
+  · exact le_rfl
+  · simp only [Kind.needOfRest]
     split_ifs <;> omega
   · have := h k rfl
-    exact .inl (by simp only [Kind.needOfRest]; omega)
+    simp only [Kind.needOfRest]
+    omega
 
 theorem needOfRest_iff (kind : Kind) {n rest c : ℕ} (hr : rest ≤ n) :
     kind.needOfRest n rest ≤ c ↔ kind.need n ≤ c + (n - rest) := by
@@ -148,7 +150,7 @@ theorem fold_works {t : Term P} (ht : t.Sound) (hw : ∀ i ∈ t.parts, i ∈ pe
       · omega
       · rcases needing_cases (members := (members.map (Term.fold perfect)).reduceOption) h0 with
           ⟨t', -, e'⟩ | ⟨-, e'⟩ | ⟨-, e'⟩ | ⟨-, -, e'⟩ <;> rw [e'] at e <;> cases e
-    · next t' e => exact (needing_right (needOfRest_le kind hl ht.1) e).1
+    · next t' e => exact (needing_right (needOfRest_le kind hl (by simpa using ht.1.1) ht.1.2) e).1
 
 /-- What is left has only parts of the term, none of them perfect, and is as sound. -/
 theorem fold_parts {t t' : Term P} (h : t.fold perfect = some t') :
@@ -187,7 +189,7 @@ theorem fold_parts {t t' : Term P} (h : t.fold perfect = some t') :
       exact (ih u hu e).2.1 i hi
     · rw [Term.sound_group] at hs
       refine (needing_right (works := fun _ => True)
-        (needOfRest_le kind (fold_length members) hs.1) h).2 fun t ht => ?_
+        (needOfRest_le kind (fold_length members) (by simpa using hs.1.1) hs.1.2) h).2 fun t ht => ?_
       obtain ⟨u, hu, e⟩ := mem t ht
       exact (ih u hu e).2.2 (hs.2 u hu)
 
@@ -360,6 +362,48 @@ theorem foldSteps_answers {steps : List (Term P × ℕ × ℕ)} {slot : ℕ} {us
         · rw [decidesAt_step hj ha' hb', decidesAt_step h ha hb,
             su works fun j hj => hw j (sub hj), su' works fun j hj => hw j (sub' hj), tw works hw]
 
+/-- The terms of the steps kept are what is left of terms of the steps. -/
+theorem foldSteps_terms {steps : List (Term P × ℕ × ℕ)} :
+    ∀ t' ∈ (foldSteps perfect steps).1.map (·.1),
+      ∃ t ∈ (steps.map (·.1)).toFinset, t.fold perfect = some t' := by
+  induction steps using List.reverseRecOn with
+  | nil => simp [foldSteps]
+  | append_singleton steps step ih =>
+    have ih : ∀ t' ∈ (foldSteps perfect steps).1.map (·.1),
+        ∃ t ∈ ((steps ++ [step]).map (·.1)).toFinset, t.fold perfect = some t' := by
+      intro t' ht'
+      obtain ⟨t, ht, e⟩ := ih t' ht'
+      exact ⟨t, by simp only [List.mem_toFinset, List.map_append, List.mem_append] at ht ⊢; exact .inl ht, e⟩
+    rw [foldSteps_append, foldOne]
+    split
+    · exact ih
+    · next t e =>
+      split_ifs
+      · exact ih
+      · intro t' ht'
+        rw [List.map_append, List.mem_append] at ht'
+        rcases ht' with ht' | ht'
+        · exact ih t' ht'
+        · obtain rfl : t' = t := by simpa using ht'
+          exact ⟨step.1, by simp, e⟩
+
+/-- What is left of terms that share no part are terms that share none. -/
+theorem Distinct.fold {terms terms' : Finset (Term P)} (h : Distinct terms)
+    (mem : ∀ t' ∈ terms', ∃ t ∈ terms, t.fold perfect = some t') : Distinct terms' := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro t' ht'
+    obtain ⟨t, ht, e⟩ := mem t' ht'
+    exact (fold_parts e).2.2 (h.sound t ht)
+  · intro t' ht'
+    obtain ⟨t, ht, e⟩ := mem t' ht'
+    exact (fold_parts e).1.nodup (h.once t ht)
+  · intro t1 ht1 t2 ht2
+    obtain ⟨u1, hu1, e1⟩ := mem t1 ht1
+    obtain ⟨u2, hu2, e2⟩ := mem t2 ht2
+    rcases h.apart u1 hu1 u2 hu2 with rfl | h
+    · exact .inl (Option.some.inj (e1.symm.trans e2))
+    · exact .inr fun i hi hi' => h i ((fold_parts e1).1.subset hi) ((fold_parts e2).1.subset hi')
+
 end Steps
 
 /-! ### The decomposition -/
@@ -392,19 +436,7 @@ theorem fold_right {U : Finset P} {d : Decomposition P} (h : d.Ready U) :
       obtain ⟨S, hS, rfl⟩ := Finset.mem_image.1 (Finset.mem_filter.1 hS').1
       obtain ⟨t, ht, ht'⟩ := Finset.mem_biUnion.1 ht'
       exact ⟨t, Finset.mem_biUnion.2 ⟨S, hS, ht⟩, by simpa [Option.mem_toFinset] using ht'⟩
-    refine ⟨⟨⟨?_, ?_, ?_⟩, ?_⟩, ?_⟩
-    · intro t' ht'
-      obtain ⟨t, ht, e⟩ := mem t' ht'
-      exact (fold_parts e).2.2 (h1.sound t ht)
-    · intro t' ht'
-      obtain ⟨t, ht, e⟩ := mem t' ht'
-      exact (fold_parts e).1.nodup (h1.once t ht)
-    · intro t1 ht1 t2 ht2
-      obtain ⟨u1, hu1, e1⟩ := mem t1 ht1
-      obtain ⟨u2, hu2, e2⟩ := mem t2 ht2
-      rcases h1.apart u1 hu1 u2 hu2 with rfl | h
-      · exact .inl (Option.some.inj (e1.symm.trans e2))
-      · exact .inr fun i hi hi' => h i ((fold_parts e1).1.subset hi) ((fold_parts e2).1.subset hi')
+    refine ⟨⟨h1.fold mem, ?_⟩, ?_⟩
     · intro t' ht' i hi
       obtain ⟨t, ht, e⟩ := mem t' ht'
       exact h2 t ht i ((fold_parts e).1.subset hi)
@@ -424,9 +456,9 @@ theorem fold_right {U : Finset P} {d : Decomposition P} (h : d.Ready U) :
       · exact fun h t ht => (each t ht).1 fun t' ht' => h t' t ht ht'
       · exact fun h t' t ht ht' => (each t ht).2 (h t ht) t' ht'
   | graph plan =>
-    obtain ⟨used, hU, h⟩ := h
+    obtain ⟨h1, used, hU, h⟩ := h
     obtain ⟨⟨used', hu, ho⟩, hs⟩ := foldSteps_answers (perfect := perfect) h
-    exact ⟨⟨used', hu.trans hU, ho⟩, fun works hw => hs works fun i hi => hw i (hU hi)⟩
+    exact ⟨⟨h1.fold fun t' ht' => foldSteps_terms t' (List.mem_toFinset.1 ht'), used', hu.trans hU, ho⟩, fun works hw => hs works fun i hi => hw i (hU hi)⟩
 
 /-- Combinations in which a part that always works fails have no chance. -/
 theorem total_of_perfect {U : Finset P} {p q : P → K} {E F : (P → Prop) → Prop}

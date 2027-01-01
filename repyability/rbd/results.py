@@ -206,10 +206,9 @@ class StructureSummary(_ResultMapping):
         The minimal cut sets of the whole diagram. ``None`` when the
         diagram is too meshed to work out exactly.
     counts_exact : bool
-        True when ``n_path_sets`` and ``n_cut_sets`` are exact. A
-        component drawn in more than one place (a repeated node) can make
-        two counted sets the same set, or one hold another, so then they
-        are upper bounds. False also when they are ``None``.
+        True when ``n_path_sets`` and ``n_cut_sets`` are given: the counts
+        are then exact, wherever a component is drawn and however often.
+        False when they are ``None``.
     too_meshed : str or None
         Why the diagram could not be worked out exactly, if it could not;
         ``None`` otherwise.

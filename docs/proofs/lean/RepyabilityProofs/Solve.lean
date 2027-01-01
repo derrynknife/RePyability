@@ -259,6 +259,42 @@ theorem planOf_right (F : Faithful look Inv sem below size) (share : Bool) {dept
     { steps := [], slot := fun _ => none } hi hd ⟨by simp [Backward], by simp⟩
   exact ⟨h, u, ho, hu⟩
 
+/-- The terms of the steps are those that states are branched on. -/
+theorem planOf_terms {S X : Type*} {look : S → Look S X} {Inv : S → Prop} {C : X → Prop}
+    (h : ∀ s x a b, Inv s → look s = .branch x a b → C x ∧ Inv a ∧ Inv b) (share : Bool)
+    (depth : ℕ) {s : S} (hi : Inv s) : ∀ step ∈ (planOf look share depth s).steps, C step.1 := by
+  classical
+  suffices ∀ (depth : ℕ) (s : S) (solved : Solved S X), Inv s → (∀ step ∈ solved.steps, C step.1) →
+      ∀ step ∈ (solve look share depth s solved).1.steps, C step.1 from
+    this depth s _ hi (by simp)
+  intro depth
+  induction depth with
+  | zero =>
+    intro s solved _ hs
+    rcases hl : look s with _ | _ | ⟨x, one, two⟩
+    · rwa [solve_fails hl]
+    · rwa [solve_works hl]
+    · rw [solve.eq_def]
+      simp only [hl]
+      rcases solved.slot s with _ | _ <;> exact hs
+  | succ depth ih =>
+    intro s solved hi hs
+    rcases hl : look s with _ | _ | ⟨x, one, two⟩
+    · rwa [solve_fails hl]
+    · rwa [solve_works hl]
+    · rcases e : solved.slot s with _ | slot
+      · obtain ⟨hx, h1, h2⟩ := h s x one two hi hl
+        have h3 := ih two _ h2 (ih one solved h1 hs)
+        rw [solve_new hl e]
+        dsimp only
+        rw [makeStep]
+        split_ifs
+        · exact h3
+        · exact h3
+        · simp only [List.forall_mem_append, List.forall_mem_singleton]
+          exact ⟨h3, hx⟩
+      · rwa [solve_known hl e]
+
 end Search
 
 end Repyability
