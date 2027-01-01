@@ -130,9 +130,7 @@ def _outcomes_of(group, Q, R) -> List[Outcome]:
         group.members, Q, R
     )
     outcomes: List[Outcome] = []
-    total_shock = np.zeros_like(Q)
     for subset, prob in shocks:
-        total_shock = total_shock + prob
         outcomes.append(
             Outcome(
                 prob,
@@ -151,17 +149,10 @@ def _outcomes_of(group, Q, R) -> List[Outcome]:
                 subset,
             )
         )
-    # No common-cause shock: every member fails only independently. With
-    # independent causes (by rate, or as basic events), no cause has
-    # struck: its own probability keeps its precision where one less the
-    # shocks' would not.
+    # No common-cause shock: every member fails only independently.
     outcomes.append(
         Outcome(
-            (
-                group.model._no_shock(group.members, Q, R)
-                if group.model.shocks == "independent"
-                else 1.0 - total_shock
-            ),
+            group.model._no_shock(group.members, Q, R),
             {member: r_independent for member in group.members},
             {member: q_independent for member in group.members},
             frozenset(),

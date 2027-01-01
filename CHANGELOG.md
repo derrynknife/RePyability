@@ -21,13 +21,43 @@ release between minors that only adds (0.19.1).
   and common causes with a calculator that is proven right, on thousands of
   random diagrams. It found the first fault below.
 
+### Changed
+- **The shared causes of an `MGL` or `AlphaFactor` group strike independently
+  by default.** Each specific set's `Q_k` is now a basic event of its own, as
+  fault tree programs and the Open-PSA format take it
+  (`shocks="independent"`, which was an option). Until now one shared cause at
+  most struck a group (`shocks="exclusive"`, still there to ask for). That is
+  what the published formulas (NUREG/CR-5485) say of up to three members. Of
+  four or more they let two causes strike that share no member, such as one
+  that fails `a` and `b` and another that fails `c` and `d`. Leaving those out
+  gave too low a probability of failing where only a whole group's failure
+  fails the system. For four units of which any one is enough, each failing
+  with 0.01, against the published formula: `MGL(0.1, 0.3, 0.3)` was 0.2% low
+  and is 0.2% high, `MGL(0.1, 0.1, 0.1)` was 2.3% low and is 1.1% high, and
+  `MGL(0.1, 0, 0)`, whose causes fail pairs alone, was 66% low and is 2.4%
+  high.
+  - The values of groups of three or more change a little: 0.010192 for
+    0.010219 in the guide's 2-out-of-3 group. A `BetaFactor`, a group of two,
+    a split of the failure rate and a `RepairableRBD`'s groups give what they
+    gave.
+  - A saved diagram or tree keeps its meaning: a file of 0.23 or before whose
+    group does not say how its causes combine is read as exclusive. New files
+    always say.
+  - An `MGL` or `AlphaFactor` group of three or more can be written to
+    Open-PSA as it is.
+- **Exclusive shared causes whose probabilities add up to more than 1 are
+  refused** (`shocks="exclusive"`, members that fail often, and a large shared
+  part). There is no such group, and its values could pass 1 or fall below 0.
+  The error says to take independent causes, or to split the failure rate.
+
 ### Fixed
-- Common-cause groups of an `MGL` or `AlphaFactor` model that leaves out a
-  shock (a `gamma` of 0, say), many of them across the same trains, where
-  the members next to never fail (a probability below about 1e-8): two
-  causes that exclude each other were taken to happen together now and
-  then, which gave three trains 1.2 times their probability of failing
-  (1.15e-17, and not 9.6e-18). They are worked out exactly.
+- Common-cause groups of an `MGL` or `AlphaFactor` model whose causes exclude
+  each other (`shocks="exclusive"`, the default until now) and that leaves
+  out a shock (a `gamma` of 0, say), many of them across the same trains,
+  where the members next to never fail (a probability below about 1e-8): two
+  causes were taken to happen together now and then, which gave three trains
+  1.2 times their probability of failing (1.15e-17, and not 9.6e-18). They
+  are worked out exactly.
 - `structure_summary()` said that its counts of path sets and cut sets were
   only upper bounds (`counts_exact` was `False`) where a component is drawn in
   more than one place. They are exact there too, which is now proven, and

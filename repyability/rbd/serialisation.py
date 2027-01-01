@@ -806,8 +806,8 @@ def _ccf_to_list(ccf_groups):
             # Saved only when not the default, so older files read as
             # they always have.
             model["basis"] = group.model.basis
-        elif group.model.shocks == "independent":
-            model["shocks"] = "independent"
+        elif isinstance(group.model, (MGL, AlphaFactor)):
+            model["shocks"] = group.model.shocks
         out.append({"members": list(group.members), "model": model})
     return out
 
@@ -900,6 +900,12 @@ def _ccf_from_list(ccf_list):
         model_dict = entry["model"]
         kind = model_dict["kind"]
         basis = model_dict.get("basis", "probability")
+        # A file saved by 0.23 or before names how the shared causes of a
+        # probability split combine only where they are independent:
+        # exclusive was the default then, and stays what the file means.
+        shocks = model_dict.get(
+            "shocks", "exclusive" if basis == "probability" else None
+        )
         if kind == "shocks":
             model: object = Shocks(
                 model_dict["rate"],
@@ -912,14 +918,14 @@ def _ccf_from_list(ccf_list):
             model = MGL(
                 *model_dict["letters"],
                 basis=basis,
-                shocks=model_dict.get("shocks"),
+                shocks=shocks,
             )
         elif kind == "alpha_factor":
             model = AlphaFactor(
                 model_dict["alphas"],
                 testing=model_dict["testing"],
                 basis=basis,
-                shocks=model_dict.get("shocks"),
+                shocks=shocks,
             )
         else:
             raise ValueError(f"Unknown CCF model kind {kind!r}.")

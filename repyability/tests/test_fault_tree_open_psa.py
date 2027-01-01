@@ -664,7 +664,7 @@ def uncertain_trees():
     mean = float(rate.mean())
     beta = surv.Beta.from_params([2.0, 18.0])
     pair = CCFGroup(["a", "b"], BetaFactor(0.1))
-    three = CCFGroup(["a", "b", "c"], MGL(0.1, 0.3, shocks="independent"))
+    three = CCFGroup(["a", "b", "c"], MGL(0.1, 0.3))
     repaired = {"reliability": E([mean]), "repairability": E([0.1])}
     tested = {**repaired, "inspection": {"interval": 90.0, "duration": 2.0}}
     gates = {"top": ("or", ["ab", "c"]), "ab": ("and", ["a", "b"])}
@@ -1289,31 +1289,15 @@ CCF_TIMES = np.array([1.0, 10.0, 50.0])
     "model, written, again",
     [
         (BetaFactor(0.1), "beta-factor", BetaFactor(0.1)),
+        (MGL(0.1, 0.3), "MGL", MGL(0.1, 0.3)),
         (
-            MGL(0.1, 0.3, shocks="independent"),
-            "MGL",
-            MGL(0.1, 0.3, shocks="independent"),
-        ),
-        (
-            AlphaFactor(
-                [0.95, 0.04, 0.01],
-                testing="non-staggered",
-                shocks="independent",
-            ),
+            AlphaFactor([0.95, 0.04, 0.01], testing="non-staggered"),
             "alpha-factor",
-            AlphaFactor(
-                [0.95, 0.04, 0.01],
-                testing="non-staggered",
-                shocks="independent",
-            ),
+            AlphaFactor([0.95, 0.04, 0.01], testing="non-staggered"),
         ),
         # Staggered alpha factors as the non-staggered ones of the same
         # Q_k: alpha_k / k, scaled.
-        (
-            AlphaFactor([0.95, 0.04, 0.01], shocks="independent"),
-            "alpha-factor",
-            None,
-        ),
+        (AlphaFactor([0.95, 0.04, 0.01]), "alpha-factor", None),
     ],
 )
 def test_a_common_cause_group_reads_back_as_it_was_written(
@@ -1461,7 +1445,11 @@ def test_a_common_cause_group_is_the_mef_formula(model, factors, q_k):
             FaultTree(
                 VOTE,
                 ALIKE,
-                ccf_groups=[CCFGroup(["a", "b", "c"], MGL(0.1, 0.3))],
+                ccf_groups=[
+                    CCFGroup(
+                        ["a", "b", "c"], MGL(0.1, 0.3, shocks="exclusive")
+                    )
+                ],
             ),
             "shocks='independent'",
         ),
@@ -1470,7 +1458,10 @@ def test_a_common_cause_group_is_the_mef_formula(model, factors, q_k):
                 VOTE,
                 ALIKE,
                 ccf_groups=[
-                    CCFGroup(["a", "b", "c"], AlphaFactor([0.9, 0.08, 0.02]))
+                    CCFGroup(
+                        ["a", "b", "c"],
+                        AlphaFactor([0.9, 0.08, 0.02], shocks="exclusive"),
+                    )
                 ],
             ),
             "shocks='independent'",

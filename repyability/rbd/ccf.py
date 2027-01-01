@@ -25,8 +25,9 @@ Three models are provided, all consumed by ``NonRepairableRBD``'s
 
 All expose ``decompose``, which splits a group's failure probability into
 an independent part plus a set of mutually-exclusive *shock* outcomes (each a
-subset of members failing together); ``NonRepairableRBD`` evaluates the exact
-system reliability by conditioning on those outcomes. See issue #44.
+subset of members failing together, by one shared cause or by several that
+strike independently); ``NonRepairableRBD`` evaluates the exact system
+reliability by conditioning on those outcomes. See issue #44.
 
 By default these are the PRA basic-event models, which split each member's
 failure *probability* ``Q``; like their textbook form they assume ``Q`` is
@@ -79,11 +80,10 @@ def _check_basis(basis: str) -> str:
 
 def _check_shocks(basis: str, shocks: Optional[str]) -> str:
     """How a model's shared causes combine, from its ``shocks`` option:
-    None for the ``basis``'s default (independent by rate, exclusive
-    splitting the probability); by rate, only independent."""
+    independent by default; by rate, only independent."""
     if shocks is None:
-        return "independent" if basis == "rate" else "exclusive"
-    one_of("shocks", shocks, ("exclusive", "independent"))
+        return "independent"
+    one_of("shocks", shocks, ("independent", "exclusive"))
     if basis == "rate" and shocks != "independent":
         raise ValueError(
             "By rate, every cause strikes independently: shocks="
@@ -268,10 +268,10 @@ class _Model:
 
     @property
     def shocks(self) -> str:
-        """How the shared causes combine: ``"independent"`` events (by
-        rate, always), or ``"exclusive"`` ones (the probability split's
-        default; see ``MGL``)."""
-        return "independent" if self.basis == "rate" else "exclusive"
+        """How the shared causes combine: as ``"independent"`` events, or,
+        for an ``MGL`` or ``AlphaFactor`` model that is told so, as
+        ``"exclusive"`` ones (see ``MGL``)."""
+        return "independent"
 
     def _cause_sets(self, members) -> List[frozenset]:
         """The members each shared cause fails, in order: each can stand as
@@ -279,8 +279,8 @@ class _Model:
         return [struck for struck, _ in self._causes(members)[1]]
 
     def _exclusive(self, members) -> bool:
-        """Whether the shared causes exclude each other: one at most fires
-        (the probability split's default with more than one cause)."""
+        """Whether the shared causes exclude each other, and there are more
+        than one: one at most fires."""
         return (
             self.shocks != "independent" and len(self._causes(members)[1]) > 1
         )
@@ -350,10 +350,12 @@ class _Model:
         ]
 
     def _no_shock(self, members, Q, R) -> np.ndarray:
-        """With independent causes: the probability that no shared cause
-        has struck, at the members' probabilities of failing ``Q`` and
-        surviving ``R``, as a product (never one less the shocks')."""
+        """The probability that no shared cause has struck, at the members'
+        probabilities of failing ``Q`` and surviving ``R``: with
+        independent causes as a product (never one less the shocks')."""
         _, causes = self._causes(members)
+        if self.shocks == "exclusive":
+            return self._none_of_exclusive(members, Q)
         if self.basis != "rate":
             out = np.ones_like(Q)
             for _, c in causes:
@@ -363,6 +365,26 @@ class _Model:
         if total <= 0.0:
             return np.ones_like(Q)
         return np.exp(-total * _hazard(Q, R))
+
+    def _none_of_exclusive(self, members, Q) -> np.ndarray:
+        """With exclusive causes: the probability that none has struck, one
+        less the sum of theirs. Refused where they add up to more than 1:
+        no events that exclude each other can."""
+        total = Q * sum(c for _, c in self._causes(members)[1])
+        # A sum of 1 may come out a rounding above it.
+        if np.any(total > 1.0 + 1e-12):
+            worst = int(np.argmax(total))
+            raise ValueError(
+                f"Common-cause group {list(members)} ({self!r}): at a "
+                f"member's probability of failing Q = {Q[worst]:.3g}, its "
+                f"shared causes' probabilities add up to {total[worst]:.3g}. "
+                "Causes of which one at most strikes (shocks='exclusive') "
+                "cannot add up to more than 1, so no such group exists. Take "
+                "the causes as independent (shocks='independent', the "
+                "default), or, over a lifetime, split the failure rate "
+                f"({self._by_rate()!r})."
+            )
+        return np.maximum(1.0 - total, 0.0)
 
 
 class BetaFactor(_Model):
@@ -532,7 +554,7 @@ class _SpecificSets(_Model):
     the basic-event probability ``Q_k``, a fraction of each member's ``Q``
     given by the model's parameters (``_fractions``); the ``Q_k`` of the
     sets holding a member sum to its ``Q``. Splitting the probability, the
-    shocks are exclusive or independent (``shocks``); by rate, each cause
+    causes are independent or exclusive (``shocks``); by rate, each cause
     is a shock with that fraction of the members' hazard."""
 
     def __init__(self, basis: str, shocks: Optional[str]):
@@ -541,9 +563,9 @@ class _SpecificSets(_Model):
 
     @property
     def shocks(self) -> str:
-        """How the shared causes combine: ``"exclusive"`` (one at most,
-        the probability split's default) or ``"independent"`` (as
-        independent basic events; by rate, always)."""
+        """How the shared causes combine: ``"independent"`` (as independent
+        basic events, the default; by rate, always) or ``"exclusive"``
+        (one strikes at most)."""
         return self._shocks
 
     @property
@@ -574,18 +596,19 @@ class _SpecificSets(_Model):
     def decompose(self, members: Collection[Hashable], Q) -> Decomposition:
         """Split the failure probability into independent and shared parts.
 
-        With ``m = len(members)``, each member fails alone with ``Q_1``
-        and each specific set of ``k >= 2`` members fails together with
-        the basic-event probability ``Q_k`` given in the class
-        description. The RBD calls this at each evaluation time with
-        ``Q``, the probability that the group's first member has failed
-        by then.
+        With ``m = len(members)``, each member fails alone with ``Q_1``,
+        and each specific set of ``k >= 2`` members has a shared cause,
+        which strikes with the basic-event probability ``Q_k`` given in
+        the class description. The RBD calls this at each evaluation time
+        with ``Q``, the probability that the group's first member has
+        failed by then.
 
-        By rate, or with ``shocks="independent"``, the shocks are the sets
-        of members the causes that have struck fail between them: several
-        causes may strike, and a member fails if any of its causes has, so
-        these are the distinct unions, mutually exclusive as the RBD needs,
-        each with its probability.
+        The shocks are the sets of members that the causes that have
+        struck fail between them: several causes may strike, and a member
+        fails if any of its causes has, so these are the distinct unions,
+        mutually exclusive as the RBD needs, each with its probability.
+        With ``shocks="exclusive"`` one cause strikes at most, and each
+        set's probability is its own cause's ``Q_k``.
 
         Parameters
         ----------
@@ -602,9 +625,16 @@ class _SpecificSets(_Model):
             ``Q_1``, each member's independent failure probability, at
             least 1-d (by rate, ``1 - (1 - Q) ** (Q_1 / Q)``).
         shocks : list of (frozenset, numpy.ndarray)
-            ``(subset, Q_k)`` for every subset of ``k = 2, ..., m`` members,
-            smaller subsets first; by rate, ``(subset, probability)`` for
-            every set the struck causes can fail together.
+            ``(subset, probability)`` for every set the struck causes can
+            fail between them, smaller subsets first; with
+            ``shocks="exclusive"``, ``(subset, Q_k)`` for every subset of
+            ``k = 2, ..., m`` members.
+
+        Raises
+        ------
+        ValueError
+            With ``shocks="exclusive"``, where the ``Q_k`` of all the sets
+            add up to more than 1.
         """
         Q = np.atleast_1d(np.asarray(Q, dtype=float))
         q_independent, _, shocks = self._split(members, Q, 1.0 - Q)
@@ -622,6 +652,7 @@ class _SpecificSets(_Model):
         if self.shocks == "independent":
             independent, causes = self._causes(members)
             return _event_outcomes(members, independent, causes, Q)
+        self._none_of_exclusive(members, Q)  # refuses what cannot be
         m = len(members)
         fractions = self._fractions(m)
         q_independent = fractions[0] * Q
@@ -650,8 +681,8 @@ class _SpecificSets(_Model):
         only those that differ from the defaults."""
         if self.basis == "rate":
             return ["basis='rate'"]
-        if self.shocks == "independent":
-            return ["shocks='independent'"]
+        if self.shocks == "exclusive":
+            return ["shocks='exclusive'"]
         return []
 
 
@@ -687,18 +718,25 @@ class MGL(_SpecificSets):
     strikes fail together. Every member keeps its own life distribution,
     and the model holds over the whole life.
 
-    **How the shocks combine, splitting the probability.** By default
-    (``shocks="exclusive"``) the outcomes are mutually exclusive: the
-    group is struck by one shared cause at most, set ``S`` with
-    probability ``Q_k``, so each member fails with probability ``Q`` to
-    first order. PRA codes (SAPHIRE, CAFTA, RiskSpectrum) instead take each
-    ``Q_k`` as a basic event of its own, independent of the others, so
-    that several may strike: ``shocks="independent"``. The two differ at
-    second order in ``Q`` (a 2-out-of-3 group of ``MGL(0.2, 0.3)`` at
-    ``Q = 0.0311`` fails with probability 0.010219 one way and 0.010192
-    the other), so match the tool you check against. A
-    ``BetaFactor``, or an ``MGL`` model with one shared cause, has one
-    shock, and both agree. By rate, the causes strike independently.
+    **How the shared causes combine, splitting the probability.** By
+    default (``shocks="independent"``) each specific set's ``Q_k`` is the
+    probability of a basic event of its own, independent of the others, as
+    fault tree programs take it: several causes may strike, as one that
+    fails ``a`` and ``b`` and another that fails ``c`` and ``d``. With
+    ``shocks="exclusive"`` one shared cause strikes the group at most. The
+    published formulas (NUREG/CR-5485) leave out two causes that share a
+    member and keep two that do not, so for three members they are the
+    exclusive split's, and for four or more neither's. All agree to first
+    order in ``Q``: a 2-out-of-3 group of ``MGL(0.2, 0.3)`` at
+    ``Q = 0.0311`` fails with probability 0.010192 by independent causes
+    and 0.010219 by exclusive ones. Where no one cause fails the system,
+    its probability is of second order or less, and the exclusive split
+    can leave most of it out: four pumps of which any one is enough, and
+    whose causes fail pairs, fail by two causes together. Exclusive causes
+    whose probabilities add up to more than 1, as a large ``Q`` can make
+    them, are refused: no such events exist. With one shared cause (a
+    ``BetaFactor``, a group of two) there is no difference. By rate, the
+    causes strike independently.
 
     Use it through a [`CCFGroup`][repyability.CCFGroup]; models with equal
     letters, ``basis`` and ``shocks`` compare equal.
@@ -711,10 +749,10 @@ class MGL(_SpecificSets):
     basis : {"probability", "rate"}, optional
         What the letters split, by default ``"probability"`` (keyword
         only).
-    shocks : {"exclusive", "independent"}, optional
+    shocks : {"independent", "exclusive"}, optional
         How the shared causes combine when the letters split the
-        probability (keyword only): by default ``"exclusive"``, one at
-        most; ``"independent"``, as independent basic events. By rate
+        probability (keyword only): by default ``"independent"``, as
+        independent basic events; ``"exclusive"``, one at most. By rate
         they are always independent.
 
     Raises
@@ -722,8 +760,8 @@ class MGL(_SpecificSets):
     ValueError
         If no letters are given, any is outside ``[0, 1]``, ``basis`` is
         neither ``"probability"`` nor ``"rate"``, or ``shocks`` is
-        neither ``"exclusive"`` nor ``"independent"`` (``"exclusive"`` by
-        rate).
+        neither ``"independent"`` nor ``"exclusive"`` (or is
+        ``"exclusive"`` by rate).
 
     Examples
     --------
@@ -857,11 +895,11 @@ class AlphaFactor(_SpecificSets):
     basis : {"probability", "rate"}, optional
         What the alpha factors split, by default ``"probability"``
         (keyword only; see [`MGL`][repyability.MGL]).
-    shocks : {"exclusive", "independent"}, optional
+    shocks : {"independent", "exclusive"}, optional
         How the shared causes combine when the alpha factors split the
-        probability (keyword only): by default ``"exclusive"``, one at
-        most; ``"independent"``, as independent basic events. By rate
-        they are always independent.
+        probability (keyword only; see [`MGL`][repyability.MGL]): by
+        default ``"independent"``, as independent basic events;
+        ``"exclusive"``, one at most. By rate they are always independent.
 
     Raises
     ------
@@ -870,7 +908,8 @@ class AlphaFactor(_SpecificSets):
         ``[0, 1]``, they do not sum to 1, ``testing`` is neither
         ``"staggered"`` nor ``"non-staggered"``, ``basis`` is neither
         ``"probability"`` nor ``"rate"``, or ``shocks`` is neither
-        ``"exclusive"`` nor ``"independent"`` (``"exclusive"`` by rate).
+        ``"independent"`` nor ``"exclusive"`` (or is ``"exclusive"`` by
+        rate).
 
     Examples
     --------

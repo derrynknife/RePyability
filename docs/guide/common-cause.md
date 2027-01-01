@@ -116,50 +116,82 @@ shared causes are of that kind.
 
 ### What each model assigns
 
-`decompose(members, Q)` shows how a model splits each member's failure
-probability `Q` into an independent part and mutually exclusive *shocks*
-(each a set of members failing together, with its probability):
+Each model gives every *specific* set of `k` of the `m` members a shared
+cause, which strikes with probability `Q_k`, a fraction of each member's
+failure probability `Q`, and leaves each member to fail on its own with the
+rest. The causes strike independently of each other, so more than one may.
+`decompose(members, Q)` shows what they do between them: each member's own
+part, and mutually exclusive *shocks*, each a set of members that the
+causes that have struck fail together, with its probability:
 
 ```python
 import numpy as np
 
 q_independent, shocks = MGL(0.1, 0.3).decompose(["a", "b", "c"], np.array([0.01]))
 q_independent        # array([0.009])
-[(sorted(members), float(p[0])) for members, p in shocks]
-# [(['a', 'b'], 0.00035), (['a', 'c'], 0.00035), (['b', 'c'], 0.00035),
-#  (['a', 'b', 'c'], 0.0003)]
+[(sorted(members), round(float(p[0]), 7)) for members, p in shocks]
+# [(['a', 'b'], 0.0003496), (['a', 'c'], 0.0003496), (['b', 'c'], 0.0003496),
+#  (['a', 'b', 'c'], 0.0003004)]
 ```
+
+Here `Q_2` is 0.00035 and `Q_3` is 0.0003: now and then two pairs' causes
+strike together and take all three.
 
 `required_group_size()` is the group size a model needs (`None` for
 `BetaFactor`, which fits any group of two or more).
 
-### Exclusive or independent shocks
+### Independent or exclusive causes
 
-By default the shocks are mutually exclusive, as `decompose` gives them:
-one shared cause strikes the group at most, and a member's own failure is
-a separate event, independent of it, so each member fails with probability
-`Q` to first order, as in PRA's basic events (`βQ + (1 − βQ)(1 − β)Q =
-Q − β(1 − β)Q²` for a `BetaFactor`: 0.0991 at `Q = 0.1`, `β = 0.1`). PRA codes (SAPHIRE, CAFTA, RiskSpectrum) take each
-shock's `Q_k` as a basic event of its own instead, independent of the
-others, so several can strike at once. The two differ at second order in
-`Q`, so to check a result against such a tool, give
-`MGL(..., shocks="independent")`:
+A member fails on its own, or by a shared cause, each a separate event, so it
+fails with probability `Q` to first order, as in PRA's basic events
+(`βQ + (1 − βQ)(1 − β)Q = Q − β(1 − β)Q²` for a `BetaFactor`: 0.0991 at
+`Q = 0.1`, `β = 0.1`). Whether two *shared* causes may strike is a choice.
+
+By default they may: each `Q_k` is a basic event of its own, independent of
+the others, as fault tree programs
+([SCRAM](https://github.com/rakhimov/scram/blob/develop/src/ccf_group.cc),
+[RiskSpectrum](https://www.iapsam.org/psam12/proceedings/paper/paper_473_1.pdf))
+and the Open-PSA format take it. With `shocks="exclusive"` one shared cause
+strikes the group at most, which was the default up to 0.23. The published
+formulas
+([NUREG/CR-5485](https://nrcoe.inl.gov/publicdocs/CCF/NUREGCR-5485_Guidelines%20on%20Modeling%20Common-Cause%20Failures%20in%20PRA.pdf))
+are between the two: two causes that share a member never strike together, and
+two that do not may. For three members any two share one, so the formulas are
+those of exclusive causes. For four they are not: one cause may fail `a` and
+`b` and another `c` and `d`.
+
+All of them agree to first order in `Q`, and mostly to the eye:
 
 ```python
 W = surv.Weibull.from_params([1000, 1.5])          # Q = 0.0311 at t = 100
-parallel = [("s", x) for x in "abc"] + [(x, "t") for x in "abc"]
 
-def vote(model):
-    return NonRepairableRBD(parallel, {x: W for x in "abc"}, k={"t": 2},
-                            ccf_groups=[CCFGroup(list("abc"), model)])
+def vote(names, unit, k, model):
+    """Units in parallel, k of them needed, in one group."""
+    return NonRepairableRBD([("s", x) for x in names] + [(x, "t") for x in names],
+                            {x: unit for x in names}, k={"t": k},
+                            ccf_groups=[CCFGroup(list(names), model)])
 
-vote(MGL(0.2, 0.3)).ff(100.0)                         # -> 0.010219   exclusive
-vote(MGL(0.2, 0.3, shocks="independent")).ff(100.0)   # -> 0.010192   as PRA codes
+vote("abc", W, 2, MGL(0.2, 0.3)).ff(100.0)                      # -> 0.010192
+vote("abc", W, 2, MGL(0.2, 0.3, shocks="exclusive")).ff(100.0)  # -> 0.010219
 ```
 
-A `BetaFactor`, or an `MGL` group with one shared cause, has a single shock,
-and both conventions agree. By rate (`basis="rate"`, below) the causes
-always strike independently.
+Where no one cause is likely to fail the system, two that strike together are
+much of what does. Then exclusive causes leave it out. For four units of which
+any one is enough, each failing with `Q = 0.01`:
+
+| Model | Published formula | Independent | Exclusive |
+|---|---|---|---|
+| `MGL(0.1, 0.3, 0.3)` | 9.28e-05 | 9.30e-05 | 9.26e-05 |
+| `MGL(0.1, 0.1, 0.1)` | 1.150e-05 | 1.162e-05 | 1.123e-05 |
+| `MGL(0.1, 0, 0)`, pairs alone | 5.02e-07 | 5.14e-07 | 1.69e-07 |
+
+The probabilities of exclusive causes cannot add up to more than 1. Where
+members fail often enough that they would, there is no such group, and its
+values are refused, saying so. It takes a large shared part, members that
+fail often and a large group: the sum is at most `βQm/2`.
+
+A `BetaFactor`, or an `MGL` group with one shared cause, is the same either
+way. By rate (`basis="rate"`, below) the causes always strike independently.
 
 ## Rules for groups
 
@@ -238,7 +270,7 @@ own, which strikes independently of the others with the share of the
 members' hazard that the probability split gives its probability (`Q_k / Q`
 above). Several causes may have struck by a time, and a member has failed if
 any of its causes has, so `decompose` lists the distinct sets the struck
-causes fail between them, mutually exclusive as before:
+causes fail between them, as before:
 
 ```python
 q_independent, shocks = MGL(0.1, 0.3, basis="rate").decompose(["a", "b", "c"], np.array([0.01]))
@@ -403,13 +435,11 @@ that share a module, as a group of each kind of component across redundant
 trains does, would multiply their outcomes: past 64 combinations, their
 shared causes are written out as events of their own, each repeated under
 every member it strikes, which the diagram's decision diagram works out
-with the rest (#219). A beta factor's cause, and an MGL or alpha-factor
-model's by rate or with `shocks="independent"`, are such events as they
-stand; the exclusive shocks of an MGL or alpha-factor model are taken as
-independent causes that fail the
-same sets of members as often, which exist unless the model leaves out a
-set that two pair shocks would fail together (a `gamma` of 0, say), when
-the groups are conditioned on together, as before. The values are the
+with the rest (#219). Independent causes are such events as they stand.
+Exclusive ones (`shocks="exclusive"`) are taken as independent causes that
+fail the same sets of members as often, which exist unless the model leaves
+out a set that two pair shocks would fail together (a `gamma` of 0, say),
+when the groups are conditioned on together, as before. The values are the
 same either way
 ([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean#common-causes)):
 
@@ -425,7 +455,7 @@ def trains(kinds, model):
     return NonRepairableRBD(edges, units, ccf_groups=groups)
 
 big = trains(30, MGL(0.1, 0.3))
-big.ff(1.0)                             # -> 0.0010048   30 groups across 3 trains
+big.ff(1.0)                             # -> 0.0010049   30 groups across 3 trains
 ```
 
 Each group's three members share a module with the other groups' (the

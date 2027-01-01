@@ -478,8 +478,8 @@ def _ccf_model(group) -> Tuple[str, List[Tuple[int, float]]]:
     format's non-staggered scheme: staggered ones are written as the
     non-staggered factors that give the same ``Q_k``, ``alpha_k / k``
     scaled). Refused: a split of the failure rate, an ``MGL`` or
-    ``AlphaFactor`` with shared causes that exclude each other (the
-    default), and any other model."""
+    ``AlphaFactor`` with shared causes that exclude each other, and any
+    other model."""
     from repyability.rbd.ccf import MGL, AlphaFactor, BetaFactor
 
     model, n = group.model, len(group.members)
@@ -497,11 +497,11 @@ def _ccf_model(group) -> Tuple[str, List[Tuple[int, float]]]:
         if n > 2 and model.shocks != "independent":
             raise NotImplementedError(
                 f"{where}: its {type(model).__name__} takes its shared "
-                "causes as exclusive (one strikes at most, the default), "
+                "causes as exclusive (one strikes at most), "
                 "where the format takes each set's Q_k as a basic event "
                 "of its own, independent of the others; they differ at "
-                "second order in Q. Give the model shocks='independent' "
-                "to export it."
+                "second order in Q. Give the model shocks='independent', "
+                "the default, to export it."
             )
         if isinstance(model, MGL):
             return "MGL", [(k, v) for k, v in enumerate(model.letters, 2)]
@@ -1579,9 +1579,7 @@ class _Reader:
         ``repyability.rbd.ccf``, and what an MGL's letters are drawn from:
         each specific set of ``k`` of the ``n``
         members fails, as an independent basic event, with the format's
-        ``Q_k``, which ``MGL`` and ``AlphaFactor`` with
-        ``shocks="independent"`` give (the default for two members, whose
-        one shared cause makes them the same)."""
+        ``Q_k``, which ``MGL`` and ``AlphaFactor`` give."""
         from repyability.rbd.ccf import (
             ALPHA_TOLERANCE,
             MGL,
@@ -1626,9 +1624,8 @@ class _Reader:
                 f"at each level {wanted}, got levels {sorted(levels)}."
             )
         values = [levels[k] for k in wanted]
-        shocks = "independent" if n > 2 else None
         if model == "MGL":
-            mgl = MGL(*values, shocks=shocks)
+            mgl = MGL(*values)
             names = dict(zip(wanted, parameters(mgl)))
             return mgl, {names[level]: u for level, u in drawn.items()}
         total = float(np.sum(values))
@@ -1642,7 +1639,7 @@ class _Reader:
             # for the factors scaled to sum to 1: the non-staggered model.
             scaled = [v / total for v in values]
             return (
-                AlphaFactor(scaled, testing="non-staggered", shocks=shocks),
+                AlphaFactor(scaled, testing="non-staggered"),
                 {},
             )
         # phi-factor: Q_k = phi_k Q for each specific set of k members, so
@@ -1660,7 +1657,7 @@ class _Reader:
                 "here (MGL, AlphaFactor) keep: give the group as an MGL or "
                 "alpha-factor model."
             )
-        return AlphaFactor(alphas, shocks=shocks), {}
+        return AlphaFactor(alphas), {}
 
     def _top(self, gates: dict, top) -> Hashable:
         """The top gate: ``top``, or the one gate no gate takes as an

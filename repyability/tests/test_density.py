@@ -445,12 +445,12 @@ def triples(k):
 SPLITS = [
     (BetaFactor(0.1), (0.9, 0.0, 0.1), "exclusive"),
     (BetaFactor(0.1, basis="rate"), (0.9, 0.0, 0.1), "rate"),
-    (MGL(0.2, 0.3), (0.8, 0.07, 0.06), "exclusive"),
-    (MGL(0.2, 0.3, shocks="independent"), (0.8, 0.07, 0.06), "independent"),
+    (MGL(0.2, 0.3), (0.8, 0.07, 0.06), "independent"),
+    (MGL(0.2, 0.3, shocks="exclusive"), (0.8, 0.07, 0.06), "exclusive"),
     (MGL(0.2, 0.3, basis="rate"), (0.8, 0.07, 0.06), "rate"),
     # (No independent causes do as these do: see _as_independent.)
-    (MGL(0.2, 0.0), (0.8, 0.1, 0.0), "exclusive"),
-    (AlphaFactor([0.9, 0.06, 0.04]), (0.9, 0.03, 0.04), "exclusive"),
+    (MGL(0.2, 0.0, shocks="exclusive"), (0.8, 0.1, 0.0), "exclusive"),
+    (AlphaFactor([0.9, 0.06, 0.04]), (0.9, 0.03, 0.04), "independent"),
     (AlphaFactor([0.9, 0.06, 0.04], basis="rate"), (0.9, 0.03, 0.04), "rate"),
 ]
 

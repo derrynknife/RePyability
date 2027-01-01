@@ -204,11 +204,11 @@ def revealed_chain(n, rate, repair, model):
     exponential repairs, by hand: its states (which are down) and their
     long-run probabilities, and its causes."""
     members = [f"u{i}" for i in range(n)]
-    own, shocks = model.decompose(members, 1.0)
-    causes = [((i,), float(own[0]) * rate) for i in range(n)]
+    own, shared = model._causes(members)
+    causes = [((i,), own * rate) for i in range(n)]
     causes += [
-        (tuple(members.index(m) for m in struck), float(q[0]) * rate)
-        for struck, q in shocks
+        (tuple(members.index(m) for m in struck), share * rate)
+        for struck, share in shared
     ]
     states = list(itertools.product((False, True), repeat=n))
 

@@ -484,7 +484,10 @@ Q_k = [ 1 / C(m−1, k−1) ] · (ρ₁ ρ₂ ⋯ ρ_k) · (1 − ρ_{k+1}) · Q
 
 **The evaluation is exact, not a correction factor.** Each model's
 `decompose` splits the group's failure into an independent part plus a set of
-**mutually exclusive shocks** (each a subset of members failing together).
+**mutually exclusive shocks** (each a subset of members that the shared causes
+that have struck fail together: the causes strike independently, unless the
+model is told that [one strikes at
+most](guide/common-cause.md#independent-or-exclusive-causes)).
 The system reliability is then computed by conditioning on the shock outcome
 of every group (in each branch the shocked members are down and the rest fail
 only independently, so it is an ordinary independent system-reliability

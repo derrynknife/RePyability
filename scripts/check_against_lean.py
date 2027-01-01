@@ -677,8 +677,8 @@ def drawn_model(rng, size, many):
         # One of the letters or factors at an end of its range.
         share[int(rng.integers(size))] = float(rng.integers(2))
     options = [
+        {"shocks": "exclusive"},
         {},
-        {"shocks": "independent"},
         {"basis": "rate"},
     ][rng.integers(3)]
     r = rng.random()
@@ -777,7 +777,7 @@ def between_them(fires):
 def causes_line(d, groups):
     """What to ask the calculator with common causes: nothing where those
     of a group that cannot happen together have chances that add up to more
-    than 1, as there is then no right answer."""
+    than 1, as there is then no right answer (see ``refuses``)."""
     one = 2**CAUSE_BITS
     number = {part: i for i, part in enumerate(d.parts())}
     works = {v: d.works[v] * one // ONE for v in d.parts()}
@@ -815,11 +815,11 @@ def compare_causes(jobs):
         if line:
             drawn.append((d, groups, line))
         else:
-            why = (
-                "as the causes' chances add up to more than 1"
-                if groups
-                else "with too few parts, or too many vertices"
-            )
+            if groups:
+                refuses(d, groups, found)
+                why = "as the causes' chances add up to more than 1"
+            else:
+                why = "with too few parts, or too many vertices"
             found["left out"][why] += 1
     lines, found["seconds"]["Lean"] = ask(line for *_, line in drawn)
     for (d, groups, _), said in zip(drawn, lines):
@@ -832,6 +832,20 @@ def compare_causes(jobs):
         else:
             compare_groups(d, groups, exact, whole, found)
     return found
+
+
+def refuses(d, groups, found):
+    """Whether the package refuses causes that cannot happen together and
+    whose chances add up to more than 1."""
+    given = [CCFGroup(list(members), model) for members, model in groups]
+    for what in ("sf", "ff"):
+        try:
+            value = getattr(d.build(ccf_groups=given), what)(1.0)
+        except ValueError as error:
+            if "add up to" in str(error):
+                continue
+            value = error
+        found_wrong(found, d, "any way", f"{what} is {value!r}, not refused")
 
 
 def compare_groups(d, groups, exact, whole, found):

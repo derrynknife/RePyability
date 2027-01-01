@@ -1069,7 +1069,7 @@ alpha-factor model (whose formula is the non-staggered scheme's: staggered
 alpha factors are written as the non-staggered ones of the same
 probabilities). The format takes each set's probability as an
 independent basic event, so an `MGL` or `AlphaFactor` of three or more
-members is written with `shocks="independent"` and refused otherwise; a
+members is refused with `shocks="exclusive"`; a
 group splitting the failure rate (`basis="rate"`) has no form in the
 format and is refused. [Repaired and tested events](#repaired-and-tested-events)
 are written as the format's `GLM` (an exponential life and repair) and
@@ -1116,8 +1116,8 @@ surpyval life, so the tree keeps its time dependence; any other expression
 (a `float`, a `parameter`, arithmetic) is its value, at `mission_time=` if
 it reads the mission time. House events are probabilities 0 and 1. A
 `beta-factor` group is a `BetaFactor` `CCFGroup`, an `MGL` group an `MGL`
-and an `alpha-factor` group a non-staggered `AlphaFactor`, each of three or
-more members with `shocks="independent"`, as the format means them. A
+and an `alpha-factor` group a non-staggered `AlphaFactor`, their causes
+independent, as the format means them. A
 `phi-factor` group, whose factors are each specific set's share of `Q`,
 is the staggered `AlphaFactor` of the same shares where a member's sets
 add up to `Q`, as every model here has them, and refused, saying so,
