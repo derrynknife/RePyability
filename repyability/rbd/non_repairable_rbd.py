@@ -44,7 +44,7 @@ from repyability.utils.checks import (
 from repyability.utils.own_models import owns_models
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
-from . import _barlow_proschan, _ccf_modules
+from . import _barlow_proschan, _ccf_counted, _ccf_modules
 from . import _montecarlo as montecarlo
 from . import _paired, _repairable_uncertainty, _sensitivity, _slopes
 from . import capacity as _capacity
@@ -132,6 +132,7 @@ from .results import (
     UncertaintyResult,
 )
 from .routes import EXACT, NUMERICAL, AnalysisRoute, Refused, model_route
+from .shocks import shock_name
 from .standby_node import StandbyModel
 from .uncertainty import (
     GIVEN,
@@ -1737,22 +1738,71 @@ class NonRepairableRBD(RBD):
         self._require_capacity_outside_groups()
         base = self._base_node_probabilities(x, working_nodes, broken_nodes)
         failing = self._base_node_failures(x, working_nodes, broken_nodes)
-        conditions: Iterable[tuple] = (
-            self._ccf_outcomes(base, failing, working_nodes, broken_nodes)
-            if self.ccf_groups
-            else [(1.0, base, failing)]
+        self._require_ccf_free(working_nodes, broken_nodes, self.ccf_groups)
+        counted = []
+        for index, group in enumerate(self.ccf_groups):
+            first = group.members[0]
+            self._check_ccf_validity(index, group, failing[first])
+            numbers = _ccf_counted.spared(group, failing[first], base[first])
+            works, fails = np.broadcast_arrays(*numbers.leaf[:2], x)[:2]
+            base.update(dict.fromkeys(group.members, works))
+            failing.update(dict.fromkeys(group.members, fails))
+            counted.append(
+                _capacity.Spared(
+                    group.members,
+                    numbers.chances,
+                    _ccf_counted.of_one_cause(group),
+                )
+            )
+        drawn: set = set()
+        for group, causes in self._shocks_counted(
+            {*working_nodes, *broken_nodes}
+        ):
+            drawn |= causes
+            assert isinstance(group.model, Shocks)
+            rates = np.array(group.model._rates(len(group.members)))
+            chances = _ccf_counted.struck_counts(-rates[:, None] * x)
+            counted.append(_capacity.Spared(group.members, chances[::-1]))
+        arrays, size = self._node_arrays(base)
+        down, _ = self._node_arrays(failing, failures=True)
+        levels, rows = self._capacity_arrays(
+            arrays, size, own, down, counted, drawn
         )
-        levels, rows = [], []
-        for weight, node_probabilities, node_failures in conditions:
-            arrays, size = self._node_arrays(node_probabilities)
-            fails, _ = self._node_arrays(node_failures, failures=True)
-            part = self._capacity_arrays(arrays, size, own, fails)
-            levels.append(part[0])
-            rows.append(np.asarray(weight) * part[1])
-        merged = _capacity.merged(np.concatenate(levels), np.vstack(rows))
-        return CapacityDistribution(
-            merged[0], merged[1][:, 0] if scalar else merged[1]
+        return CapacityDistribution(levels, rows[:, 0] if scalar else rows)
+
+    def _require_counted_capacity(self) -> None:
+        """Raise if the common-cause groups are too large together for
+        ``capacity_distribution``."""
+        shocks = self._shocks_counted(set())
+        drawn: set = set().union(*(causes for _, causes in shocks))
+        _capacity.require_few(
+            self._capacity_flow(drawn),
+            [
+                *(
+                    (group.members, _ccf_counted.of_one_cause(group))
+                    for group in self.ccf_groups
+                ),
+                *((group.members, False) for group, _ in shocks),
+            ],
         )
+
+    def _shocks_counted(self, held: set) -> List[Tuple[CCFGroup, set]]:
+        """The groups of shocks, each with the nodes that its causes are drawn
+        as (``shocks.written_shocks``), for the capacity to count how many
+        members they strike: but for a group with a cause among the nodes
+        ``held``, or with a capacity of its own, which are left as drawn."""
+        out = []
+        for index, group in enumerate(self.shock_groups):
+            name = shock_name(index, len(self.shock_groups))
+            given = self._given_args["reliabilities"]
+            causes = {
+                node
+                for node in set(self.G) - set(given)
+                if isinstance(node, tuple) and node[0] == name
+            }
+            if not causes & (held | set(self.capacity)):
+                out.append((group, causes))
+        return out
 
     def sf_uncertainty(
         self,
@@ -5367,8 +5417,10 @@ class NonRepairableRBD(RBD):
                 "quadrature." + note,
             )
         )
-        capacity = r.refusal(self._require_capacity) or r.refusal(
-            self._require_capacity_outside_groups
+        capacity = (
+            r.refusal(self._require_capacity)
+            or r.refusal(self._require_capacity_outside_groups)
+            or r.refusal(self._require_counted_capacity)
         )
         out["capacity_distribution"] = (
             r.refused(capacity)

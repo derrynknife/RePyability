@@ -25,9 +25,9 @@ import numpy as np
 from repyability.rbd import (
     _ccf_chain,
     _ccf_modules,
+    _ccf_states,
     _curves,
     _long_run,
-    _measures,
     _requirements,
     _starts,
     _tied_chain,
@@ -306,11 +306,7 @@ def _own_rate(rbd, node) -> Optional[float]:
             rate = _constant_rate(rbd.components[node].reliability)
             if rate is None:
                 return None
-            for struck, cause in _ccf_chain.causes(
-                group.model, group.members, rate
-            ):
-                if struck == (group.members.index(node),):
-                    return float(cause)
+            return float(group.model._shares(len(group.members))[1] * rate)
     return None
 
 
@@ -414,14 +410,48 @@ def _calendar_period(rbd) -> float:
     return _common_period(intervals) if intervals else 1.0
 
 
+def _kinds(group, *of_each) -> List[List[int]]:
+    """The group's members (by their positions) sorted into the kinds of them
+    that are alike, which its causes treat alike (see ``_ccf_states.Kinds``):
+    those that have the same of each of ``of_each``, one value for them all or
+    a sequence of each one's."""
+    kinds: dict = {}
+    for i in range(len(group.members)):
+        own = tuple(
+            of[i] if isinstance(of, (list, tuple)) else of for of in of_each
+        )
+        kinds.setdefault(own, []).append(i)
+    return list(kinds.values())
+
+
+def _tests_of_each(group, tests) -> List[tuple]:
+    """When each of the group's members is tested, and how fully."""
+    return [
+        tuple((t.time, t.full) for t in tests if t.member == i)
+        for i in range(len(group.members))
+    ]
+
+
+def _all_alike(rbd, group) -> bool:
+    """Whether the members of a common-cause group are all alike, so that how
+    many of them are down is all there is to know (``_group_states`` then
+    gives ``_ccf_states.NumbersDown``)."""
+    if _tied_chain.is_tied(group) or _ccf_timings(rbd, group) is not None:
+        return False  # (each member's state is followed)
+    life, repair = _ccf_rates(rbd, group)
+    of_each: Any = repair
+    if repair is None:
+        of_each = _tests_of_each(group, _group_tests(rbd, group)[0])
+    return len(_kinds(group, life, of_each)) == 1
+
+
 def _group_states(rbd, group, times: np.ndarray, counts=None):
     """A common-cause group's members' joint states, at each of
     ``times`` (of ``_long_run_grid``), in the long run (see
     ``_ccf_chain``). With ``counts``, each member's number of copies,
     which join the group (#158, a ``BetaFactor`` model's beta holding
-    at any size, see ``_ccf_chain._Counted``), tested with it: the
-    states of the members' nodes, each down while all its copies
-    are."""
+    at any size), tested with it: the states of the members' nodes, each
+    down while all its copies are."""
     if _tied_chain.is_tied(group):
         assert counts is None  # refused (see _repairable_allocation)
         found = _tied_chain.states(rbd, group)
@@ -429,20 +459,25 @@ def _group_states(rbd, group, times: np.ndarray, counts=None):
             probabilities=np.repeat(found.probabilities, len(times), axis=0)
         )
     life, repair = _ccf_rates(rbd, group)
-    counts = [1] * len(group.members) if counts is None else list(counts)
+    given = range(len(group.members))
     # A member with no copies counted (one made perfect, by the
     # allocation's bounds) is left out: the others' states are as with
     # it.
-    kept = [i for i, n in enumerate(counts) if n > 0]
+    kept = [i for i in given if counts is None or counts[i] > 0]
     if not kept:
         return _ccf_chain.GroupStates(
             (), np.zeros((1, 0), dtype=bool), np.ones((len(times), 1))
         )
     members = [group.members[i] for i in kept]
-    copies = [int(counts[i]) for i in kept]
+    copies = None if counts is None else [int(counts[i]) for i in kept]
     if repair is not None:
         states = _ccf_chain.revealed(
-            group.model, members, life, repair, copies
+            group.model,
+            members,
+            life,
+            repair,
+            copies,
+            _kinds(group, life, repair),
         )
         return states._replace(
             probabilities=np.repeat(states.probabilities, len(times), axis=0)
@@ -456,7 +491,7 @@ def _group_states(rbd, group, times: np.ndarray, counts=None):
     ]
     coverage = rbd._inspection[group.members[0]].coverage
     timings = _ccf_timings(rbd, group)
-    if timings is not None and (len(kept) < len(counts) or max(copies) > 1):
+    if timings is not None and any(n != 1 for n in counts or ()):
         raise NotImplementedError(
             f"Common-cause group {list(group.members)}: its members' "
             "tests or repairs take time, and copies of them, which the "
@@ -473,6 +508,7 @@ def _group_states(rbd, group, times: np.ndarray, counts=None):
         times,
         copies,
         timings,
+        _kinds(group, life, _tests_of_each(group, tests)),
     )
 
 
@@ -640,6 +676,7 @@ def _groups_over_time(rbd, states: Optional[dict] = None) -> list:
             continue
         life, repair = _ccf_rates(rbd, group)
         start = _group_start(rbd, group, states)
+        begun = start or _ccf_chain.Start()
         if repair is not None:
             where = f"Common-cause group {list(group.members)}'s"
             out.append(
@@ -650,6 +687,7 @@ def _groups_over_time(rbd, states: Optional[dict] = None) -> list:
                     repair,
                     partial(_curves._uniformized, where),
                     start,
+                    _kinds(group, life, repair, begun.up or 1.0),
                 )
             )
             continue
@@ -664,6 +702,12 @@ def _groups_over_time(rbd, states: Optional[dict] = None) -> list:
                 period,
                 _ccf_timings(rbd, group),
                 start,
+                kinds=_kinds(
+                    group,
+                    life,
+                    _tests_of_each(group, tests),
+                    begun.known or 0.0,
+                ),
             )
         )
     return out
@@ -677,17 +721,37 @@ def _require_groups_over_time(rbd, states: dict) -> None:
     _require_group_states(rbd, states)
 
 
+def _cause_rates(rbd, group) -> Tuple[List[float], np.ndarray]:
+    """The rates of a common-cause group's causes (see
+    ``_ccf_states.cause_rates``)."""
+    return _ccf_states.cause_rates(
+        group.model, len(group.members), _ccf_rates(rbd, group)[0]
+    )
+
+
+def _repair_rates(rbd, group) -> dict:
+    """The rate at which each member of a common-cause group is repaired,
+    where its failures are revealed."""
+    if _tied_chain.is_tied(group):
+        return {}  # (See _ccf_chain.OverTime.moves.)
+    repair = _ccf_rates(rbd, group)[1]
+    if repair is None:
+        return {}
+    return {
+        member: _ccf_states.rate_of(repair, i)
+        for i, member in enumerate(group.members)
+    }
+
+
 def _groups_system(rbd, working, broken, method: str, states=None):
     """The system with its common-cause groups at given times (see
     ``_ccf_chain.GroupsSystem``), the groups from their members' states
     in ``states`` (#106)."""
     causes = [
         (
-            []
+            ([], np.zeros(1))  # (See _ccf_chain.OverTime.failing.)
             if _tied_chain.is_tied(group)
-            else _ccf_chain.causes(
-                group.model, group.members, _ccf_rates(rbd, group)[0]
-            )
+            else _cause_rates(rbd, group)
         )
         for group in rbd._joint_groups
     ]
@@ -794,8 +858,9 @@ def _with_ccf_groups(
     up or down for certain and the other nodes as at the time. The
     long-run values are averages over these points as over the times.
     Also each point's time's position in ``times``. ``states_by_group``
-    gives the groups' states (see ``_group_states``), in their order,
-    when they are not the groups' own (an allocation's design).
+    gives the states to split by (see ``_group_states``) when they are not
+    every group's own (an allocation's design, or the capacity's, which
+    counts the groups whose members are alike).
 
     Every combination of every group's states is a point of its own,
     so the points multiply with the groups: ``what`` (the analysis that
@@ -804,20 +869,17 @@ def _with_ccf_groups(
     long-run values, the importance measures and the values over time
     condition on each group within its module instead (see
     ``_ccf_tabled``)."""
-    tables = [
-        (
-            _group_states(rbd, group, times)
-            if states_by_group is None
-            else states_by_group[number]
-        )
-        for number, group in enumerate(rbd._joint_groups)
-    ]
+    if states_by_group is None:
+        states_by_group = [
+            _group_states(rbd, group, times) for group in rbd._joint_groups
+        ]
+    tables = [states.told_apart() for states in states_by_group]
     _ccf_chain.check_split(
         len(times),
         [len(states.down) for states in tables],
         len(probabilities) * (1 if failures is None else 2),
         what,
-        rbd._joint_groups,
+        [states.members for states in tables],
     )
     index = np.arange(len(times))
     for states in tables:
@@ -846,27 +908,31 @@ def _with_ccf_groups(
 
 
 def _ccf_tabled(
-    rbd, p: dict, q: dict, tables: list, structure=None
+    rbd,
+    p: dict,
+    q: dict,
+    tables: list,
+    structure=None,
+    cut_sets: bool = False,
 ) -> "_ccf_modules.Tabled":
     """The system with its common-cause groups at given points (#218):
     each node outside the groups up with the probability ``p[node]``
     and down with ``q[node]`` (1-d arrays of one length), and each
-    group's members in each combination of their states with the
-    probabilities ``tables`` give (each group's
-    ``_ccf_chain.GroupStates`` at the points). Given a group's
-    combination its members are independent of everything else, so
+    group's members in the joint states that ``tables`` give (each
+    group's ``_ccf_states.States`` at the points). Given which of a
+    group's members are down they are independent of everything else, so
     each group is conditioned on only within the smallest module
     holding its members (see ``_ccf_modules.Tabled``): groups in
     separate modules cost a sum, not a product. Over ``structure``
     (the dual, for Fussell-Vesely over path sets) if given, else the
-    decomposition."""
+    decomposition; with ``cut_sets``, for its failed cut sets too."""
     structure = rbd._decomposition() if structure is None else structure
     if isinstance(structure, GraphStructure):
         raise NotImplementedError(structure.reason)
     p, q, size = rbd._node_pairs(p, q)
-    return _ccf_modules.Tabled(
-        rbd._ccf_plan(structure), rbd._joint_groups, p, q, size, tables
-    )
+    alike = [isinstance(x, _ccf_states.NumbersDown) for x in tables]
+    plan = rbd._ccf_plan(structure, alike, cut_sets)
+    return _ccf_modules.Tabled(plan, rbd._joint_groups, p, q, size, tables)
 
 
 def _ccf_long_run(rbd, working_nodes, broken_nodes) -> tuple:
@@ -931,11 +997,11 @@ def _ccf_fv_shares(
         if structure.always_works:
             failed: dict = {}
         else:
-            if fv_type == "p":
+            if fv_type == "p" or evaluation.tallies:
+                if fv_type == "p":
+                    structure = structure.dual()
                 p, q, tables = inputs
-                evaluation = _ccf_tabled(
-                    rbd, p, q, tables, structure=structure.dual()
-                )
+                evaluation = _ccf_tabled(rbd, p, q, tables, structure, True)
             failed = evaluation.failed_cut_sets()
         return {
             node: np.broadcast_to(
@@ -1027,17 +1093,7 @@ def _ccf_outage_terms(
             by = weights @ evaluation.failures(g, fails)
             terms += zip(group.members, by.tolist())
             continue
-        life, _ = _ccf_rates(rbd, group)
-        for struck, rate in _ccf_chain.causes(
-            group.model, group.members, life
-        ):
-            hit = {group.members[position]: False for position in struck}
-            rise = _measures.gained((R_t, Q_t), evaluation.system(hold=hit))
-            cause = (
-                group.members[struck[0]]
-                if len(struck) == 1
-                else tuple(group.members)
-            )
-            terms.append((cause, rate * float(weights @ rise)))
+        caused = evaluation.caused(g, *_cause_rates(rbd, group))
+        terms += [(key, float(weights @ v)) for key, v in caused.items()]
     exact, stopped = _long_run._exact_terms(rbd, working_nodes, broken_nodes)
     return terms + exact, planned + stopped

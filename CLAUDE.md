@@ -780,10 +780,17 @@ and tested against).
   and fails the members it names that are up, at once; with tests that can
   miss, one coin for all the failures it makes. A change to one goes into
   the other: `test_ccf_over_time.py` checks the simulation against the
-  chains over time. The allocations' chains count a member's copies
-  (`_Counted`) rather than tell them apart, which holds for a
-  `BetaFactor`'s one shared cause: `test_ccf_allocations.py` checks them
-  against the chain of every copy.
+  chains over time. A chain counts how many of each *kind* of its members are
+  down (`_ccf_states.Kinds`, `_ccf_groups._kinds`: those alike in all that it
+  goes by, their rates, tests and start), and not which, as the causes treat
+  them alike: so anything new that tells two members apart goes into what
+  `_kinds` is given, or they would be taken as one. A group of one kind is read
+  as the chance of each number of them down (`NumbersDown`), any other as that
+  of each combination (`GroupStates`). `test_counted_ccf_groups.py` holds them
+  to closed forms and to members told apart. An allocation's copies of a member
+  are counted by the same class (`copies`), which holds for a `BetaFactor`'s one
+  shared cause: `test_ccf_allocations.py` checks them against the chain of
+  every copy.
 - **A `Shocks` group's causes are the simulation's shared causes at
   rates of their own** (`_ccf_groups._shared_causes`, from
   `Shocks.causes`): every set of members a shock can fail, a single
@@ -1188,13 +1195,26 @@ and tested against).
   every combination of every group's outcomes (`ccf.shock_outcomes`), which
   `test_ccf_modules.py` checks them against, and `test_large_ccf_groups.py`
   holds large groups to closed forms.
-  A `RepairableRBD`'s groups are conditioned on module by module too
-  (#218, `_ccf_modules.Tabled`), on their chains' combinations of the
-  members up or down, an owner's laid out as a last axis of the arrays;
+  A `RepairableRBD`'s groups are worked out module by module too
+  (#218, `_ccf_modules.Tabled`): conditioned on, by their chains' combinations
+  of the members up or down, an owner's laid out as a last axis of the arrays,
+  or, past `COMBINATIONS`, counted by the same code (`_ccf_counted.Numbers`)
+  where their members are alike (`_ccf_groups._all_alike`, which a structure's
+  plan is given: it must say so of the very groups whose states come as
+  `NumbersDown`);
   `test_ccf_repairable_modules.py` checks every long-run value, measure
   and the groups' system over time against the times split by every
-  combination (`_ccf_groups._with_ccf_groups`, which the capacity distribution and the
+  combination (`_ccf_groups._with_ccf_groups`, which the redundancy
   allocations still take, behind `_ccf_chain.check_split`).
+- **A capacity distribution carries how many of each group are spared beside
+  each level** (`capacity._Counting`): a code of bit fields, one for each
+  counted group, in place of a diagram for each combination. A group whose
+  members stand or fall together (`Spared.together`) has one bit, and two parts
+  that both hold some of them are joined on it, so that pairs across lines cost
+  what they did. Each group's chances are taken once, where the last of its
+  members is in. `MOST_NUMBERS` refuses, before anything is worked out, what
+  would keep too many. `test_counted_ccf_groups.py` checks it against every
+  state written out.
 - **The integrals over a window are summed on coarse pieces**
   (`repyability/rbd/_quadrature.py`, #164): the curves' breaks, cut to a
   few steps of the finest grid still changing, and halved until their

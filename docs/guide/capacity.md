@@ -515,7 +515,8 @@ the half output too.
 ## How it is computed
 
 The distribution is exact, over every combination of the components'
-states, assuming they are independent (apart from any common-cause groups).
+states, assuming they are independent (apart from any common-cause groups,
+whose members are [counted](common-cause.md#large-groups)).
 The system's capacity is its maximum flow, which by the max-flow min-cut
 theorem is the least total capacity of a cut: a set of nodes whose failure
 would disconnect the output. It is worked out as the system reliability is

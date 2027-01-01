@@ -63,25 +63,33 @@ def checked(rate, p, lethal_rate) -> Tuple[float, float, float]:
     return rate, chance, lethal_rate
 
 
+def rates(
+    members: int, rate: float, p: float, lethal_rate: float
+) -> List[float]:
+    """How often a shock fails just ``j`` given ones of a group of so many
+    ``members`` (by ``j``, 0 for none of them): ``rate * p**j * (1 - p)**(m -
+    j)`` (plus ``lethal_rate`` for all ``m``)."""
+    out = [0.0] + [
+        rate * p**size * (1.0 - p) ** (members - size)
+        for size in range(1, members + 1)
+    ]
+    out[-1] += lethal_rate
+    return out
+
+
 def causes(
     members: tuple, rate: float, p: float, lethal_rate: float
 ) -> List[Tuple[tuple, float]]:
     """A shock process's independent causes: each set of ``members`` a
     shock can fail exactly (in their order, smaller sets first) with the
-    rate it strikes at, ``rate * p**j * (1 - p)**(m - j)`` for a set of
-    ``j`` of the ``m`` (plus ``lethal_rate`` for all of them); those of
-    rate 0 left out."""
-    m = len(members)
-    out: List[Tuple[tuple, float]] = []
-    for size in range(1, m + 1):
-        strikes = rate * p**size * (1.0 - p) ** (m - size)
-        if size == m:
-            strikes += lethal_rate
-        if strikes > 0.0:
-            out += [
-                (struck, strikes) for struck in combinations(members, size)
-            ]
-    return out
+    rate it strikes at (see ``rates``); those of rate 0 left out."""
+    strikes = rates(len(members), rate, p, lethal_rate)
+    return [
+        (struck, strikes[size])
+        for size in range(1, len(members) + 1)
+        if strikes[size] > 0.0
+        for struck in combinations(members, size)
+    ]
 
 
 def after(

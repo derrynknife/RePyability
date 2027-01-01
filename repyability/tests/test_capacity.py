@@ -48,9 +48,11 @@ BRIDGE = [
 ]
 
 
-def enumerated(edges, k, capacity, works, repeats=None):
+def enumerated(edges, k, capacity, works, repeats=None, joint=None):
     """The capacity distribution by enumerating the components' states and
-    finding each one's maximum flow with networkx."""
+    finding each one's maximum flow with networkx. ``joint`` gives the chance
+    of a state (a dictionary of which work) where they are not
+    independent."""
     repeats = repeats or {}
     G = nx.DiGraph(edges)
     (source,) = [n for n in G if G.in_degree(n) == 0]
@@ -62,9 +64,12 @@ def enumerated(edges, k, capacity, works, repeats=None):
     out: dict = {}
     for states in itertools.product([False, True], repeat=len(components)):
         up = dict(zip(components, states))
-        chance = math.prod(
-            works[c] if up[c] else 1.0 - works[c] for c in components
-        )
+        if joint is not None:
+            chance = joint(up)
+        else:
+            chance = math.prod(
+                works[c] if up[c] else 1.0 - works[c] for c in components
+            )
         reached = {source: True}
         for v in order[1:]:
             fed = sum(reached[u] for u in G.predecessors(v)) >= k.get(v, 1)

@@ -63,6 +63,19 @@ release between minors that only adds (0.19.1).
   of 16 take some hundredths. The values are the same. Where that would still
   be too large, as for five groups of 16 across the same parts, the groups are
   refused. The error names them, and `analysis_routes()` says so beforehand.
+  - **So are those of a `RepairableRBD`** whose members are alike (the same
+    repairs and tests): how many of them are down. Groups of up to 16 are worked
+    out in hundredths of a second, in the long run and over time, with their
+    importance measures. Until now a group of ten took a second or two, one of
+    12 minutes, and one of 15 or more was refused. Members that are not alike,
+    as those tested at different times, are told apart, up to 14 of them, and so
+    are those whose tests or repairs of hidden failures take time.
+  - **So are those of a capacity distribution**, in the long run and over time
+    too: a group of 16 takes some hundredths of a second, where one of 12 took
+    minutes. Many pairs across the same lines are quicker too. Groups that would
+    keep more than eight million numbers
+    (`repyability.rbd.capacity.MOST_NUMBERS`), as four of 16 across the same
+    lines, are refused.
 
 ### Fixed
 - **A `NonRepairableRBD` with a large common-cause group could run on and

@@ -19,6 +19,7 @@ A member's own values are those of its own state in the chain
 (``seen_alone``).
 """
 
+from functools import partial
 from typing import Hashable, List, NamedTuple, NoReturn, Optional, Tuple
 
 import numpy as np
@@ -211,8 +212,15 @@ def over_time(rbd, group, states: dict) -> _ccf_chain.OverTime:
         solved.probabilities,
         np.identity(len(solved.states)),
     )
-    out = _ccf_chain.OverTime(group.members, ~solved.up, followed.settle, None)
+    down = ~solved.up
+    out = _ccf_chain.OverTime(
+        group.members,
+        partial(_ccf_chain.GroupStates, group.members, down),
+        followed.settle,
+        None,
+    )
     out._chain = followed
+    out.down, out.combination = down, np.arange(len(down))
     out.failing = solved.failing()
     out.moves = [
         (i, sources[mine], targets[mine], moving[mine])

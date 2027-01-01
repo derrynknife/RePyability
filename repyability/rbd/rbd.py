@@ -17,6 +17,7 @@ import inspect
 import math
 import warnings
 from collections import defaultdict
+from itertools import product
 from typing import (
     Any,
     Callable,
@@ -28,6 +29,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -52,9 +54,11 @@ from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd.modular import (
     NODE,
     Decomposition,
+    FlowGraph,
     GraphStructure,
     core,
     decompose,
+    flow_graph,
     fold,
 )
 from repyability.rbd.rbd_graph import RBDGraph
@@ -667,8 +671,9 @@ class _Cache:
     second's, ``settled_curves``), its minimally repaired units' replacement
     cycles (``minimal_cycles``), its tested units' lives and cycles
     (``tested_lives``, ``tested_units``), its repair crews' chains
-    (``crew_chains``) and its common-cause groups' long-run tables
-    (``ccf_tables``, with the times they are at). A shallow copy of the
+    (``crew_chains``), its common-cause groups' long-run tables
+    (``ccf_tables``, with the times they are at) and its reduced diagrams
+    without its shocks drawn (``flows``). A shallow copy of the
     diagram shares what is made when it is taken, but for what it works out
     again for itself (``RBD._shallow_copy``)."""
 
@@ -682,6 +687,7 @@ class _Cache:
         "tested_units",
         "crew_chains",
         "ccf_tables",
+        "flows",
     )
 
     def __init__(self) -> None:
@@ -2359,6 +2365,8 @@ class RBD:
         size: int,
         own: Optional[Dict] = None,
         failures: Optional[Dict] = None,
+        groups: Sequence = (),
+        unstruck: Collection = (),
     ) -> tuple[np.ndarray, np.ndarray]:
         """The exact distribution of the system's capacity (see
         ``capacity.py``), given each node's probability of working as an
@@ -2366,24 +2374,13 @@ class RBD:
         per level. ``failures`` gives each node's probability of failing (one
         less, by default), so that a small one keeps its digits. ``own``
         holds the distributions (levels, and one row per level of ``size``
-        probabilities) of the nodes whose models give them."""
+        probabilities) of the nodes whose models give them. A member of one of
+        the common-cause ``groups`` (``capacity.Spared``) has these given that
+        its group's shared causes spare it. ``unstruck`` are nodes to leave
+        out of the diagram, each one's inputs feeding what it feeds (shocks
+        drawn as nodes, whose strikes ``groups`` has)."""
         own = own or {}
-        self._require_capacity()
-        if not self.structure_check["is_valid"]:
-            raise ValueError(
-                "The capacity analysis needs a valid diagram: this one "
-                "failed the structure check (see structure_check)."
-            )
-        meshed = self._too_meshed()
-        if meshed is not None:
-            raise NotImplementedError(meshed)
-        flow = self._decomposition().flow
-        if flow is None:
-            raise ValueError(
-                "The capacity analysis needs a valid diagram: this one "
-                "failed the structure check (see structure_check)."
-            )
-
+        flow = self._capacity_flow(unstruck)
         junctions = self._junctions()
 
         def component(name):
@@ -2402,7 +2399,52 @@ class RBD:
                 self.capacity.get(name, np.inf), works, fails
             )
 
-        return _capacity.system_distribution(flow, component, size)
+        return _capacity.system_distribution(flow, component, size, groups)
+
+    def _capacity_flow(self, unstruck: Collection = ()) -> FlowGraph:
+        """The reduced diagram that the capacity is worked out on (see
+        ``_capacity_arrays``)."""
+        self._require_capacity()
+        if not self.structure_check["is_valid"]:
+            raise ValueError(
+                "The capacity analysis needs a valid diagram: this one "
+                "failed the structure check (see structure_check)."
+            )
+        meshed = self._too_meshed()
+        if meshed is not None:
+            raise NotImplementedError(meshed)
+        if unstruck:
+            return self._flow_without(frozenset(unstruck))
+        flow = self._decomposition().flow
+        if flow is None:
+            raise ValueError(
+                "The capacity analysis needs a valid diagram: this one "
+                "failed the structure check (see structure_check)."
+            )
+        return flow
+
+    def _flow_without(self, nodes: frozenset) -> FlowGraph:
+        """The reduced diagram for the capacity analysis with ``nodes`` taken
+        out, each one's inputs feeding what it feeds."""
+        cache = self._cache.kept("flows")
+        if nodes not in cache:
+            graph = self.G.copy()
+            for node in nodes:
+                graph.add_edges_from(
+                    product(graph.pred[node], list(graph.succ[node]))
+                )
+                graph.remove_node(node)
+            cache[nodes] = flow_graph(
+                graph,
+                self.input_node,
+                self.output_node,
+                {
+                    name: of
+                    for name, of in self._component_aliases().items()
+                    if name not in nodes
+                },
+            )
+        return cache[nodes]
 
     def _capacity_in_states(
         self, arrays: Dict, size: int, own: Optional[Dict] = None

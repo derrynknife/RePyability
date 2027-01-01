@@ -20,6 +20,7 @@ import surpyval as surv
 from scipy import linalg, stats
 
 from repyability import (
+    MGL,
     BetaFactor,
     CCFGroup,
     NodeState,
@@ -31,7 +32,7 @@ from repyability import (
 )
 from repyability.maintenance import AgePolicy, BlockPolicy, Prices, UnitPlan
 from repyability.schedule import DutySchedule
-from repyability.tests.accuracy import repairable, shared
+from repyability.tests.accuracy import chains, repairable, shared
 from repyability.tests.accuracy.chain import Chain, exponential
 from repyability.tests.accuracy.crews_buffers import Called, Hours
 from repyability.tests.accuracy.digits import mpmath
@@ -61,6 +62,7 @@ from repyability.tests.accuracy.system_results import (
     whose_failures,
 )
 from repyability.tests.accuracy.systems import Stages, System, Unit
+from repyability.tests.accuracy.unrepaired import shared_shares
 
 HOW = repairable.HOW
 SAID = "RepairableRBD."
@@ -2989,6 +2991,131 @@ def what_a_pair_a_cause_strikes_carries(rng):
         lambda: chances(rbd.capacity_distribution()),
         np.linalg.lstsq(balance, [0, 0, 0, 1], rcond=None)[0],
     )
+
+
+@drawn("the matrix exponential, in 150 digits, of how many parts work")
+def large_groups(rng):
+    """Nine to sixteen alike parts that fail together, or up to ten that
+    shocks fail, so many of them needed: each repaired as it fails, or all of
+    those down as they are tested together."""
+    outside, tested = rng.random() < 0.3, rng.random() < 0.4
+    size = int(rng.integers(9, 11 if outside else 17))
+    k, mean = int(rng.integers(1, size + 1)), float(rng.uniform(300, 3000))
+    alone, hits = 1 / mean, [0.0] * size
+    rate, chance, lethal = 0.0, 0.0, 0.0
+    model: Any
+    if outside:
+        rate, lethal = 0.3 / mean, float(rng.choice([0.0, 0.01])) / mean
+        chance = float(rng.uniform(0.1, 0.9))
+        model = Shocks(rate, chance, lethal)
+    else:
+        if rng.random() < 0.3:
+            kind, numbers = "beta", [float(rng.uniform(0.01, 0.3))]
+            model = BetaFactor(*numbers)
+        else:
+            kind, numbers = "mgl", rng.uniform(0.05, 0.5, size - 1).tolist()
+            model = MGL(*numbers, basis="rate")
+        # How often a cause of just so many parts strikes.
+        hits = [c / mean for c in shared_shares(kind, numbers, size)]
+        alone = 0.0
+    mended, interval = 10 ** float(rng.uniform(0, 2.5)) / mean, 0.2 * mean
+    rates = {}
+    for n in range(size + 1):
+        if n < size and not tested:
+            rates[n, n + 1] = (size - n) * mended
+        for h in range(1, n + 1):
+            # Of so many at work it fails just h, and of the rest any.
+            shared = math.fsum(
+                hits[h + j - 1] * math.comb(size - n, j)
+                for j in range(size - n + 1)
+            )
+            shock = rate * chance**h * (1 - chance) ** (n - h)
+            rates[n, n - h] = (
+                math.comb(n, h) * (shared + shock)
+                + (n * alone if h == 1 else 0)
+                + (lethal if h == n else 0)
+            )
+    amount = float(rng.integers(1, 100))
+    system = chains.States(
+        rates,
+        [n * amount if n >= k else 0.0 for n in range(size + 1)],
+        [0.0] * size + [1.0],
+    )
+    names = [f"a{i}" for i in range(size)]
+    unit: Dict[str, Any] = {"reliability": exponential_life(mean)}
+    if tested:
+        unit["inspection"] = {"interval": interval}
+        unit["repairability"] = "instant"
+    else:
+        unit["repairability"] = surv.Exponential.from_params([mended])
+    rbd = RepairableRBD(
+        [e for name in names for e in (("s", name), (name, "t"))],
+        dict.fromkeys(names, unit),
+        k={"t": k},
+        ccf_groups=[CCFGroup(names, model)],
+        capacity=dict.fromkeys(names, amount),
+    )
+    times = (1.0 if tested else 2.0) * interval * rng.uniform(0.01, 0.99, 3)
+    window = interval if tested else 2.0 * interval
+    with mpmath.workdps(chains.DIGITS):
+        at = [system.followed(time)[0] for time in times]
+        spent = system.followed(window)[1]
+        # (Tested, every test begins the same again.)
+        share = (
+            [time / mpmath.mpf(window) for time in spent]
+            if tested
+            else system.settled()
+        )
+        levels = system.by_level(share)
+        then = system.by_level(at[-1])
+        down, often = float(system.failed(share)), system.failures(share)
+        if not tested:
+            # One chosen part works, or not, as likely as any other.
+            works, fails = (
+                mpmath.fsum(p * given(n) for n, p in enumerate(share) if on(n))
+                / mpmath.fsum(p * given(n) for n, p in enumerate(share))
+                for given, on in (
+                    (lambda n: n, lambda n: n < k),
+                    (lambda n: size - n, lambda n: n < k),
+                )
+            )
+            gained = float(fails - works)
+    later = times + (2 * interval if tested else 0.0)
+    said = SAID + "{} of a large group"
+    yield Answer(
+        said.format("mean_unavailability"), rbd.mean_unavailability, down
+    )
+    yield Answer(
+        said.format("system_failure_frequency"),
+        rbd.system_failure_frequency,
+        float(often),
+    )
+    yield Answer(
+        said.format("capacity_distribution probabilities"),
+        lambda: chains.shares_at([*levels], rbd.capacity_distribution()),
+        [*levels.values()],
+    )
+    yield Answer(
+        said.format("point_unavailability"),
+        lambda: rbd.point_unavailability(later),
+        [float(system.failed(p)) for p in at],
+    )
+    yield Answer(
+        said.format("point_capacity probabilities"),
+        lambda: chains.shares_at([*then], rbd.point_capacity(later[-1])),
+        [*then.values()],
+    )
+    yield Answer(
+        said.format("expected_events system_failures"),
+        lambda: rbd.expected_events(window).system_failures,
+        float(system.failures(spent)),
+    )
+    if not tested:
+        yield Answer(
+            said.format("birnbaum_importance"),
+            lambda: rbd.birnbaum_importance()["a0"],
+            gained,
+        )
 
 
 @problem(HOW)

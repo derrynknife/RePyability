@@ -34,6 +34,7 @@ cut set containing it, the numerator of its Fussell-Vesely importance.
 Every value is a sum of products, so a small probability keeps its precision.
 """
 
+import copy
 import functools
 import math
 from itertools import product
@@ -56,11 +57,13 @@ from repyability.rbd._ccf_counted import (
     Counted,
     Leaf,
     Member,
+    Numbers,
     OneCause,
     Seen,
     Tally,
     of_one_cause,
 )
+from repyability.rbd._ccf_states import NumbersDown
 from repyability.rbd._measures import gained
 from repyability.rbd.ccf import _alike, _rows
 from repyability.rbd.modular import (
@@ -278,8 +281,10 @@ class Conditioned:
         #: Each group's members.
         self.groups = [tuple(members) for members in groups]
         self.members = [frozenset(members) for members in groups]
-        #: The owners whose groups' members are counted.
+        #: The owners whose groups' members are counted, and the groups that
+        #: may be.
         self.counted: Dict[int, Counted] = {}
+        self.countable = frozenset(range(len(self.groups)))
 
     def count(self, owner: int, one_cause, cut_sets: bool) -> None:
         """Count the members of ``owner``'s groups (see ``Counted``), and, with
@@ -366,26 +371,34 @@ class Plan:
     on within its owner (see ``Conditioned``), but where an owner's groups have
     more than ``COMBINATIONS`` outcomes between them, by counting their
     members, if that is not too large (with ``cut_sets``, nor is it for the
-    failed cut sets). Groups given as tables (``tabled``, see ``Tabled``) are
-    all conditioned on."""
+    failed cut sets).
+
+    With ``alike``, the groups are given by their members' joint states (see
+    ``Tabled``), so that each combination of these up or down is an outcome,
+    and only the groups that it marks may be counted: those whose members are
+    alike, so that any so many of them are as likely to be down as any
+    other."""
 
     def __init__(
         self,
         decomposition: Decomposition,
         groups: Sequence[Any],
         cut_sets: bool = False,
-        tabled: bool = False,
+        alike: Optional[Sequence[bool]] = None,
     ):
         self.groups = list(groups)
         c = self.conditioned = Conditioned(
             decomposition, [tuple(group.members) for group in groups]
         )
-        if tabled:
-            return
-        self.counts = [outcome_count(group) for group in groups]
-        one_cause = frozenset(
-            g for g, group in enumerate(groups) if of_one_cause(group)
-        )
+        if alike is None:
+            self.counts = [outcome_count(group) for group in groups]
+            one_cause = frozenset(
+                g for g, group in enumerate(groups) if of_one_cause(group)
+            )
+        else:
+            self.counts = [2 ** len(group.members) for group in groups]
+            one_cause = frozenset()
+            c.countable = frozenset(g for g, one in enumerate(alike) if one)
         # The outermost first: what it counts may hold the others'.
         for owner in sorted(c.owned, key=lambda i: (i != SYSTEM, -i)):
             owned = c.owned.get(owner, ())
@@ -512,7 +525,7 @@ class Evaluation:
         #: those of its members' states are (None where they are counted).
         self.tables: List[Any] = []
         #: The groups whose members are counted, and those in no owner.
-        self.tallies: Dict[int, Tally] = {}
+        self.tallies: Dict[int, Numbers] = {}
         #: The groups of one cause whose owners count their others' members.
         self.causes: Dict[int, OneCause] = {}
         #: Each node's group, by its index.
@@ -542,20 +555,25 @@ class Evaluation:
                 self.tallies[g] = Tally(group, Q, R)
             if alone and g not in self.c.conditioned:
                 self.causes[g] = OneCause(group, Q, R)
+        self.R: list = []
+        self.Q: list = []
         self._settle()
 
-    def _settle(self) -> None:
-        """Every term's probabilities with nothing held."""
+    def _settle(self, changed: Optional[frozenset] = None) -> None:
+        """Every term's probabilities with nothing held: again, where the
+        states of the nodes ``changed`` have, those of the terms over them."""
         c = self.c
         terms = c.terms
         # Every term's probabilities with nothing held, each owner's summed
         # over its groups' outcomes. A term between a member and its owner
         # takes the member as if alone, which is never used: its owner is
         # always worked out over the outcomes, which hold every member.
-        R_: list = [None] * len(terms)
-        Q_: list = [None] * len(terms)
+        R_: list = [None] * len(terms) if changed is None else list(self.R)
+        Q_: list = [None] * len(terms) if changed is None else list(self.Q)
         self.R, self.Q = R_, Q_
         for i, term in enumerate(terms):
+            if changed is not None and not c.below[i] & changed:
+                continue
             if i in c.owned:
                 R_[i], Q_[i] = self._mix(i, {}, {})
             elif term[0] == NODE:
@@ -1412,46 +1430,56 @@ class Evaluation:
 
 class Tabled(Evaluation):
     """``Evaluation`` with each common-cause group's members' joint states
-    given as tables (a repairable system's, from its groups' chains),
-    not from its model's outcomes: each combination of the members up or
-    down, and its probability at each point (``tables``, each group's
-    ``_ccf_chain.GroupStates``). Given its combination the members are up
-    or down for certain, and independent of every other node, so each
-    group is conditioned on within its owner as before (see
-    ``Conditioned``). The combinations are points of their own
+    given (a repairable system's, from its groups' chains), not from its
+    model's outcomes: ``tables``, each group's ``_ccf_states.States`` at the
+    points. Given which of its members are down, they are independent of every
+    other node, so each group is conditioned on within its owner as before
+    (see ``Conditioned``), each combination of its members up or down with a
+    probability somewhere an outcome. The combinations are points of their own
     (``_combinations``): each point of the owner's repeated for each
-    combination of its groups' states with a probability there, worked
-    out together, ``CHUNK`` at a time, and summed back (``_total``). So
-    the memory taken stays bounded, and the time is that of the points: a
-    sum over the owners where the groups' states are in separate modules,
-    a product only where they meet. Before anything is worked out, the
-    most points an owner can need is checked against ``POINTS`` (see
-    ``_check``)."""
+    combination of its groups' states, worked out together, ``CHUNK`` at a
+    time, and summed back (``_total``). So the memory taken stays bounded, and
+    the time is that of the points: a sum over the owners where the groups'
+    states are in separate modules, a product only where they meet. Before
+    anything is worked out, the most points an owner can need is checked
+    against ``POINTS`` (see ``_check``). Where the combinations are many, and
+    the members of each group alike, how many of them are down is all there is
+    to know, and they are counted (see ``Plan``)."""
 
     def __init__(self, plan: Plan, groups, p, q, shape, tables):
         self.shape = shape
         self.plan, self.c = plan, plan.conditioned
         self.tallies, self.causes = {}, {}
         self.groups = list(groups)
-        self.tables = []
-        #: Each group's states with a probability at some point.
-        self.kept: List[np.ndarray] = []
-        for states in tables:
-            probabilities = np.asarray(states.probabilities, dtype=float)
-            kept = np.flatnonzero(np.any(probabilities > 0.0, axis=0))
-            down = np.asarray(states.down, dtype=bool)[kept]
-            self.kept.append(kept)
-            self.tables.append(
-                _Table(states.members, down, probabilities[:, kept])
-            )
+        self.tables = [None] * len(self.groups)
+        self.joint_states = list(tables)
+        #: Each group's states with a probability at some point, of those that
+        #: are told apart.
+        self.kept: Dict[int, np.ndarray] = {}
+        for g in range(len(self.groups)):
+            self._take(g)
         self.group_of = {
             member: g
-            for g, table in enumerate(self.tables)
-            for member in table.members
+            for g, states in enumerate(tables)
+            for member in states.members
         }
         self.p, self.q = dict(p), dict(q)
         self._check()
         self._settle()
+
+    def _take(self, g: int) -> None:
+        """Lay out the joint states of group ``g``'s members."""
+        states = self.joint_states[g]
+        if isinstance(states, NumbersDown) and g not in self.c.conditioned:
+            up = states.probabilities[:, ::-1].T
+            self.tallies[g] = Numbers(states.members, up)
+            return
+        states = states.told_apart()
+        probabilities = np.asarray(states.probabilities, dtype=float)
+        kept = np.flatnonzero(np.any(probabilities > 0.0, axis=0))
+        down = np.asarray(states.down, dtype=bool)[kept]
+        self.kept[g] = kept
+        self.tables[g] = _Table(states.members, down, probabilities[:, kept])
 
     # -- the size ----------------------------------------------------------
 
@@ -1460,7 +1488,7 @@ class Tabled(Evaluation):
         more than ``POINTS`` points at once: its own combinations, at each
         point of every owner above it (whose groups' members may lie in
         it, so that it is worked out again for each of theirs)."""
-        worst, owned = self.c.most(lambda g: len(self.tables[g].works))
+        worst, owned = self.c.most(self._count)
         if self.shape * worst <= POINTS:
             return
         members = [list(self.groups[g].members) for g in owned]
@@ -1477,8 +1505,36 @@ class Tabled(Evaluation):
 
     def failing(self, member) -> np.ndarray:
         """A group member's probability of failing at each point."""
-        table = self.tables[self.group_of[member]]
+        g = self.group_of[member]
+        if g in self.tallies:
+            return self.tallies[g].chance(0, 1)
+        table = self.tables[g]
         return table.failing(table.members.index(member))
+
+    def caused(self, g: int, own: Sequence[float], shared: np.ndarray) -> dict:
+        """The rate of the system's failures at each point by each cause of
+        group ``g``, whose rates are ``own`` and ``shared`` (see
+        ``_ccf_states.cause_rates``): a member's own under its name, and those
+        that strike more than one under the tuple of the members. A cause
+        fails those of its members that are up, so what it adds to the system's
+        probability of failing is how much of it fails then."""
+        members, now = tuple(self.groups[g].members), self.system()
+        out = {
+            member: rate * gained(now, self.system(hold={member: False}))
+            for member, rate in zip(members, own)
+        }
+        if np.any(shared):
+            total, struck = self.joint_states[g].struck(shared)
+            after = copy.copy(self)
+            after.tables, after.kept = list(self.tables), dict(self.kept)
+            after.tallies = dict(self.tallies)
+            after.joint_states = list(self.joint_states)
+            after.joint_states[g] = struck
+            after._take(g)
+            after._check()
+            after._settle(frozenset(members))
+            out[members] = total * gained(now, after.system())
+        return out
 
     def combinations(self, g: int, down: np.ndarray) -> Tuple[Any, Any]:
         """The system's probabilities of working and of failing at each

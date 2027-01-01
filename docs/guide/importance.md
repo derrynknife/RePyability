@@ -230,8 +230,8 @@ the Birnbaum importance, improvement potential and risk worths hold each
 node working and failed in it, as in the long run, and the criticality and
 Fussell–Vesely measures average over its states at each time; a nested
 RBD, with crews of its own, enters by its own availability then, as in
-`point_availability`. With common-cause groups, each time's point is split
-by the groups' joint states then. A component whose curve over time is not
+`point_availability`. With common-cause groups, each time's point takes
+the chances of the groups' joint states then. A component whose curve over time is not
 worked out (one repaired by Kijima II, say) is refused, as by
 `point_availability`.
 

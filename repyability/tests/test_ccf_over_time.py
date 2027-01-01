@@ -216,8 +216,9 @@ def test_a_pair_tested_together_in_closed_form():
     own, shared = (1.0 - beta) * rate, beta * rate
 
     def down(u):
-        return 1.0 - np.exp(-shared * u) * (
-            1.0 - (1.0 - np.exp(-own * u)) ** 2
+        return (
+            -np.expm1(-shared * u)
+            + np.exp(-shared * u) * np.expm1(-own * u) ** 2
         )
 
     def failing(u):
@@ -226,11 +227,10 @@ def test_a_pair_tested_together_in_closed_form():
         return both_up * shared + one_up * (own + shared)
 
     x = np.array([1.0, 400.0, 999.9, 1500.0, 2999.0])
+    failed = down(np.mod(x, interval))
+    np.testing.assert_allclose(rbd.point_unavailability(x), failed, rtol=1e-12)
     np.testing.assert_allclose(
-        1.0 - rbd.point_availability(x),
-        down(np.mod(x, interval)),
-        rtol=1e-12,
-        atol=1e-16,
+        rbd.point_availability(x), 1.0 - failed, rtol=1e-15
     )
     pfd = integrate.quad(down, 0.0, interval)[0] / interval
     assert 1.0 - rbd.mission_availability(interval) == pytest.approx(
