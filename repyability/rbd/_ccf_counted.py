@@ -56,7 +56,9 @@ from repyability.rbd._ordered_bdd import (
 from repyability.rbd.modular import NODE, PARALLEL, SERIES, pivots_in_turn
 
 #: The most values (a state's, at each number of each open group's members
-#: not struck) a structure may keep for each time.
+#: not struck) a structure may keep for each time. So many take a quarter of a
+#: second or so at each time, and under half a gigabyte; the next size up, one
+#: more large group through the same members, takes some tens of times more.
 MOST_VALUES = 1 << 23
 
 #: The most nodes of a decision diagram built while an order is looked for.
