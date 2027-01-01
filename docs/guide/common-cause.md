@@ -459,8 +459,8 @@ Each group's three members share a module with the other groups' (the
 trains run through every stage), so conditioning on every combination
 would take `5 ** 30` outcomes.
 
-The capacity distribution and the redundancy allocations take every
-combination of the groups' outcomes, as yet.
+The redundancy allocations take every combination of the groups' outcomes, as
+yet.
 
 ### Large groups
 
@@ -493,6 +493,12 @@ on together instead, if they have up to about a million combinations of their
 outcomes between them. Past that the analyses that need the groups are refused,
 naming them, and `analysis_routes()` says so beforehand. To try harder, raise
 `repyability.rbd._ccf_counted.MOST_VALUES`.
+
+The [capacity distribution](capacity.md) counts the members too, beside the
+capacity that gets through: three groups of sixteen across the same lines take
+some tenths of a second. It is refused where more than eight million numbers
+would say how many of each group are working, as for four such groups
+(`repyability.rbd.capacity.MOST_NUMBERS`).
 
 A [`Shocks`](common-cause-ages.md#shocks) group has up to ten members. Each of its causes is a component
 of the diagram, 1,023 of them for ten members, which the importance measures
@@ -531,8 +537,11 @@ shared.mean_unavailability()        # -> 0.01585
 ```
 
 The long-run values are exact: a group's members form a Markov chain of
-which of them are down, its long-run distribution found without
-subtraction, so a small probability keeps its precision. The members need
+how many of them are down, its long-run distribution found without
+subtraction, so a small probability keeps its precision. (Members that are not
+alike, as those of a `Shocks` group with rates of their own or those tested at
+different times, are told apart: how many of each kind of them are down.) The
+members need
 exponential lives, and either revealed failures with exponential repairs, as
 here, or hidden failures found by tests (with one coverage for the group),
 at offsets of their own if they are staggered, whose tests and repairs take
@@ -561,17 +570,34 @@ independent.birnbaum_importance()["p1"]  # -> 0.0909
 ```
 
 Given which of its members are down, a group is independent of everything
-else, so, as for a non-repairable diagram, each group is conditioned on only
+else, so, as for a non-repairable diagram, each group is taken only
 within the smallest module of the diagram holding its members (#218): ten,
 or fifty, pairs of tested units in series, each pair a group, cost a sum,
-not a product, and take a fraction of a second. Groups that meet in one
-module, a group of each kind of component across redundant trains, multiply
-their members' combinations there; past about 33 million (combinations
-times the long-run grid's times) the exact values refuse, saying so, before
+not a product, and take a fraction of a second. A module whose groups have up
+to 64 combinations of their members' states between them is conditioned on
+each. Past that the members are counted as the module is worked out, as [an
+unrepaired diagram's](#large-groups) are, so large groups of alike members are
+quick:
+
+```python
+channels = [f"c{i}" for i in range(16)]
+sixteen = RepairableRBD(
+    [("s", c) for c in channels] + [(c, "t") for c in channels],
+    {c: pump for c in channels},
+    k={"t": 8},
+    ccf_groups=[CCFGroup(channels, MGL(0.1, *[0.5] * 14))],
+)
+sixteen.mean_unavailability()           # -> 9.4732e-05
+```
+
+Members told apart are more work: those of a group have up to 20,000 states
+between them, which is fourteen members each up or down, and the groups of a
+module up to about 33 million (combinations of their members' states, times the
+long-run grid's times). Past either the exact values refuse, saying so, before
 working anything out: simulate such a system with `availability()` or
-`cost()`. The capacity distribution and the allocations still take every
-combination of every group's states at once, and refuse, before building
-them, where those would take too much memory.
+`cost()`. The redundancy allocations still take every combination of every
+group's states at once, and refuse, before building them, where those would take
+too much memory.
 
 With limited repair crews a shared failure's members queue for a crew with
 the other components, which the groups' own chains do not follow: the

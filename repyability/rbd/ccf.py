@@ -1488,7 +1488,7 @@ def shock_outcomes(groups, base_probabilities, base_failures, check=None):
     members' probability of failing (the RBD warns past ``VALIDITY``).
     The exact values condition on the groups module by module instead (see
     ``_ccf_modules``), and must agree with the sum over these, which the
-    capacity distribution and the redundancy allocations still take."""
+    redundancy allocations still take."""
 
     # Each group's mutually-exclusive shock outcomes: (weight, {member:
     # reliability}, {member: unreliability}) for every subset that can

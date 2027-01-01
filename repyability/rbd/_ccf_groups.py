@@ -436,12 +436,13 @@ def _all_alike(rbd, group) -> bool:
     """Whether the members of a common-cause group are all alike, so that how
     many of them are down is all there is to know (``_group_states`` then
     gives ``_ccf_states.NumbersDown``)."""
-    if _tied_chain.is_tied(group):
-        return False
+    if _tied_chain.is_tied(group) or _ccf_timings(rbd, group) is not None:
+        return False  # (each member's state is followed)
     life, repair = _ccf_rates(rbd, group)
+    of_each: Any = repair
     if repair is None:
-        repair = _tests_of_each(group, _group_tests(rbd, group)[0])
-    return len(_kinds(group, life, repair)) == 1
+        of_each = _tests_of_each(group, _group_tests(rbd, group)[0])
+    return len(_kinds(group, life, of_each)) == 1
 
 
 def _group_states(rbd, group, times: np.ndarray, counts=None):
@@ -999,7 +1000,8 @@ def _ccf_fv_shares(
             if fv_type == "p" or evaluation.tallies:
                 if fv_type == "p":
                     structure = structure.dual()
-                evaluation = _ccf_tabled(rbd, *inputs[:3], structure, True)
+                p, q, tables = inputs
+                evaluation = _ccf_tabled(rbd, p, q, tables, structure, True)
             failed = evaluation.failed_cut_sets()
         return {
             node: np.broadcast_to(
