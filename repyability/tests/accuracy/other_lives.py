@@ -1165,8 +1165,8 @@ def failures_split(rng):
     options: Dict[str, Any] = {}
     if way == "rate":
         options["basis"] = "rate"
-    elif way == "independent" and kind != "beta":
-        options["shocks"] = "independent"
+    elif way == "share" and kind != "beta":
+        options["shocks"] = "exclusive"
     if kind == "beta":
         numbers = [float(rng.uniform(0.001, 0.5))]
         model: Any = BetaFactor(numbers[0], **options)
@@ -1182,6 +1182,13 @@ def failures_split(rng):
         model = AlphaFactor(list(numbers), testing=testing, **options)
         said, each = "AlphaFactor", of_each_size("alpha", numbers, m, testing)
 
+    if "shocks" in options:
+        # (Of causes whose chances add up to more than 1, more than one
+        # strikes now and then: there is no such group.)
+        q = q[
+            q * sum(math.comb(m, k) * each[k - 1] for k in range(2, m + 1)) < 1
+        ]
+
     def chance(share):
         """The chance that a cause of this share of the failures has
         struck."""
@@ -1193,7 +1200,7 @@ def failures_split(rng):
         for some in itertools.combinations(parts, k)
     ]
     struck = {some: chance(each[len(some) - 1]) for some in sets}
-    if options:
+    if "shocks" not in options:
         # What the causes that have struck fail between them.
         causes = [(some, 1 - p, p) for some, p in struck.items() if p.any()]
         counted = together(causes)
@@ -1214,7 +1221,10 @@ def groups_of_three_and_four():
         b * c * (1 - d) / 3 * q,
         b * c * d * q,
     ]
-    for model, each in (MGL(b, c), three), (MGL(b, c, d), four):
+    for model, each in (
+        (MGL(b, c, shocks="exclusive"), three),
+        (MGL(b, c, d, shocks="exclusive"), four),
+    ):
         parts = list("abcd"[: len(each)])
         shared = {
             frozenset(some): each[k - 1]

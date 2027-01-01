@@ -167,8 +167,8 @@ several outcomes happens to the group, each with its chance, and fails the parts
 
 With many groups there are too many combinations, so the package does not do that. It takes each group only within the smallest group of
 the diagram that holds its members. Or it writes the causes out as parts of their own, in series with each part that they strike. The
-second needs causes that are independent, and those of the usual models exclude each other: one at most happens. So it takes them as
-independent ones that do the same between them.
+second needs causes that are independent, as they are by default. Those of a model that is told `shocks="exclusive"` exclude each other:
+one at most happens. So it takes them as independent ones that do the same between them.
 
 | In one sentence | For which groups | Theorem |
 | --- | --- | --- |
@@ -527,7 +527,7 @@ chance of failing, of about 1e-17. In the first run it was no more than the larg
 It has been put right, and the check now draws many more parts that next to never fail. On the code as it was, it finds 2 diagrams wrong.
 
 Causes that exclude each other can be given chances that add up to more than 1, where each part fails often. Then there is no right answer.
-Such groups are left out here. The package warns of a part that fails so often, and says to split the rate instead.
+Such groups are left out here, and the script makes sure that the package refuses them.
 
 The proof takes one thing as given of the order in which the Python uses its rules: that no rule is left to use once a single vertex
 is. The script makes sure that none is left whatever the number of vertices. (In 4 of the diagrams of the first run a voting group

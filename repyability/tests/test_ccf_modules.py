@@ -247,20 +247,20 @@ X = np.array([10.0, 200.0, 900.0])
         (3, lambda i: BetaFactor(0.1 + 0.02 * i)),
         (7, lambda i: BetaFactor(0.1 + 0.02 * i)),  # written out
         (7, lambda i: BetaFactor(0.1, basis="rate")),
-        (3, lambda i: MGL(0.1, 0.3, shocks="independent")),
         (2, lambda i: MGL(0.1, 0.3)),
-        (3, lambda i: MGL(0.1, 0.3)),  # exclusive, as independent causes
+        (3, lambda i: MGL(0.1, 0.3)),
+        # Exclusive, as independent causes.
+        (3, lambda i: MGL(0.1, 0.3, shocks="exclusive")),
         (3, lambda i: MGL(0.1, 0.3, basis="rate")),
         (3, lambda i: MGL(0.1, 0.3) if i % 2 else BetaFactor(0.15)),
-        (3, lambda i: MGL(0.1, 0.0)),  # no independent equivalent
+        (3, lambda i: MGL(0.1, 0.0)),
+        # Exclusive, with no independent equivalent.
+        (3, lambda i: MGL(0.1, 0.0, shocks="exclusive")),
         (3, lambda i: AlphaFactor([0.9, 0.07, 0.03])),
         (3, lambda i: AlphaFactor([0.9, 0.07, 0.03], testing="non-staggered")),
-        (3, lambda i: AlphaFactor([0.9, 0.07, 0.03], shocks="independent")),
+        (3, lambda i: AlphaFactor([0.9, 0.07, 0.03], shocks="exclusive")),
         (3, lambda i: AlphaFactor([0.9, 0.07, 0.03], basis="rate")),
-        (
-            3,
-            lambda i: AlphaFactor([0.9, 0.1, 0.0]),
-        ),  # no independent equivalent
+        (3, lambda i: AlphaFactor([0.9, 0.1, 0.0], shocks="exclusive")),
     ],
 )
 def test_trains_agree_with_every_combination(kinds, model):
@@ -276,16 +276,18 @@ def test_groups_that_would_multiply_are_written_out():
     )
     assert sorted(evaluation.causes) == list(range(7))
     # The common-cause guide's trains: thirty MGL groups (5 ** 30
-    # combinations), each written out as independent causes, none
-    # conditioned on.
-    rbd = trains(30, 3, lambda i: MGL(0.1, 0.3))
-    assert sorted(rbd._ccf_plan(rbd.ccf_groups).expanded) == list(range(30))
-    evaluation = rbd._ccf_evaluation(
-        *rbd._importance_inputs(X, set(), set()), set(), set()
-    )
-    assert sorted(evaluation.causes) == list(range(30))
+    # combinations), each written out as its causes, or as independent
+    # ones that do as its exclusive causes do, none conditioned on.
+    for shocks in ("independent", "exclusive"):
+        rbd = trains(30, 3, lambda i: MGL(0.1, 0.3, shocks=shocks))
+        plan = rbd._ccf_plan(rbd.ccf_groups)
+        assert sorted(plan.expanded) == list(range(30))
+        evaluation = rbd._ccf_evaluation(
+            *rbd._importance_inputs(X, set(), set()), set(), set()
+        )
+        assert sorted(evaluation.causes) == list(range(30))
     # Exclusive causes with no independent equivalent are conditioned on.
-    rbd = trains(4, 3, lambda i: MGL(0.1, 0.0))
+    rbd = trains(4, 3, lambda i: MGL(0.1, 0.0, shocks="exclusive"))
     assert rbd._ccf_plan(rbd.ccf_groups).expanded
     evaluation = rbd._ccf_evaluation(
         *rbd._importance_inputs(X, set(), set()), set(), set()
@@ -329,7 +331,7 @@ def random_diagram(rng: random.Random):
         if size == 3:
             models += [
                 MGL(rng.uniform(0.05, 0.3), rng.uniform(0.1, 0.5)),
-                MGL(0.2, 0.3, shocks="independent"),
+                MGL(0.2, 0.3, shocks="exclusive"),
                 AlphaFactor([0.9, 0.07, 0.03], testing="non-staggered"),
             ]
         groups.append(CCFGroup(members, rng.choice(models)))
@@ -381,7 +383,7 @@ def test_groups_in_separate_modules_cost_a_sum_each():
     [
         lambda i: BetaFactor(0.1),
         lambda i: MGL(0.1, 0.3),
-        lambda i: MGL(0.1, 0.3, shocks="independent"),
+        lambda i: MGL(0.1, 0.3, shocks="exclusive"),
     ],
 )
 def test_many_groups_across_trains_are_quick(model):
@@ -421,11 +423,18 @@ def test_many_groups_across_trains_are_quick(model):
 @pytest.mark.parametrize(
     "model, members",
     [
-        (MGL(0.1, 0.3), ("a", "b", "c")),
-        (MGL(0.2, 0.5, 0.4), ("a", "b", "c", "d")),
-        (AlphaFactor([0.9, 0.07, 0.03]), ("a", "b", "c")),
+        (MGL(0.1, 0.3, shocks="exclusive"), ("a", "b", "c")),
+        (MGL(0.2, 0.5, 0.4, shocks="exclusive"), ("a", "b", "c", "d")),
         (
-            AlphaFactor([0.8, 0.1, 0.06, 0.04], testing="non-staggered"),
+            AlphaFactor([0.9, 0.07, 0.03], shocks="exclusive"),
+            ("a", "b", "c"),
+        ),
+        (
+            AlphaFactor(
+                [0.8, 0.1, 0.06, 0.04],
+                testing="non-staggered",
+                shocks="exclusive",
+            ),
             ("a", "b", "c", "d"),
         ),
     ],
@@ -466,7 +475,7 @@ def test_exclusive_causes_as_independent_ones(model, members, Q):
 def test_exclusive_causes_with_no_independent_equivalent(Q):
     # Without the triple shock, two pair causes would strike all three
     # together, which the exclusive shocks never do, however seldom.
-    model = MGL(0.1, 0.0)
+    model = MGL(0.1, 0.0, shocks="exclusive")
     members = ("a", "b", "c")
     Q = np.array([Q])
     assert model._fired(members, Q, 1 - Q) is None
@@ -479,7 +488,7 @@ def test_parts_that_next_to_never_fail(Q):
     # cause and the third part's own failure, or by three of their own: two
     # pair causes never happen together. (Taken as independent at a small Q,
     # they did, and the answer was 1.2 times this one.)
-    kinds, model = "abcd", MGL(0.8, 0.0)
+    kinds, model = "abcd", MGL(0.8, 0.0, shocks="exclusive")
     units = {
         f"{kind}{j}": surv.FixedEventProbability.from_params(Q)
         for kind in kinds

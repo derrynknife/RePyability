@@ -373,7 +373,8 @@ def _specific_sets(model, members, Q):
 
 @pytest.mark.parametrize("testing", ["staggered", "non-staggered"])
 def test_alpha_factor_specific_sets_by_hand(testing):
-    model = AlphaFactor(ALPHAS, testing=testing)
+    # (One cause at most, so that each set's shock is its own cause.)
+    model = AlphaFactor(ALPHAS, testing=testing, shocks="exclusive")
     assert model.group_size == 3
     found = _specific_sets(model, list("abc"), 1e-3)
     assert found == pytest.approx(BY_HAND[testing], rel=1e-12)
@@ -403,7 +404,7 @@ def _mgl_letters(fractions):
     "alphas", [(0.95, 0.04, 0.01), (0.9, 0.06, 0.03, 0.01), (0.8, 0.2)]
 )
 @pytest.mark.parametrize(
-    "options", [{}, {"shocks": "independent"}, {"basis": "rate"}]
+    "options", [{}, {"shocks": "exclusive"}, {"basis": "rate"}]
 )
 def test_alpha_factor_is_the_equivalent_mgl(testing, alphas, options):
     # Its outcomes, and so every analysis, are those of the MGL model with
@@ -411,7 +412,7 @@ def test_alpha_factor_is_the_equivalent_mgl(testing, alphas, options):
     model = AlphaFactor(alphas, testing=testing, **options)
     letters = _mgl_letters(
         _specific_sets(
-            AlphaFactor(alphas, testing=testing),
+            AlphaFactor(alphas, testing=testing, shocks="exclusive"),
             list("abcd")[: len(alphas)],
             1.0,
         )
@@ -472,7 +473,7 @@ def test_alpha_factor_serialisation_roundtrip():
     for model in (
         AlphaFactor(ALPHAS),
         AlphaFactor(ALPHAS, testing="non-staggered"),
-        AlphaFactor(ALPHAS, shocks="independent"),
+        AlphaFactor(ALPHAS, shocks="exclusive"),
         AlphaFactor(ALPHAS, testing="non-staggered", basis="rate"),
     ):
         rbd = NonRepairableRBD(
@@ -495,12 +496,12 @@ def test_alpha_factor_serialisation_roundtrip():
 def test_alpha_factor_parameters_round_trip():
     from repyability.rbd.ccf import parameters, with_parameters
 
-    model = AlphaFactor(ALPHAS, testing="non-staggered", shocks="independent")
+    model = AlphaFactor(ALPHAS, testing="non-staggered", shocks="exclusive")
     assert parameters(model) == {"alpha_2": 0.04, "alpha_3": 0.01}
     assert with_parameters(model, {}) == model
     moved = with_parameters(model, {"alpha_2": 0.1})
     assert moved == AlphaFactor(
-        [0.89, 0.1, 0.01], testing="non-staggered", shocks="independent"
+        [0.89, 0.1, 0.01], testing="non-staggered", shocks="exclusive"
     )
     # alpha_1 is the remainder, and cannot go negative.
     with pytest.raises(ValueError, match="sum to at most 1"):
@@ -581,8 +582,8 @@ def test_alpha_factor_validation():
         "AlphaFactor([0.95, 0.04, 0.01], testing='non-staggered', "
         "basis='rate')"
     )
-    assert repr(AlphaFactor(ALPHAS, shocks="independent")) == (
-        "AlphaFactor([0.95, 0.04, 0.01], shocks='independent')"
+    assert repr(AlphaFactor(ALPHAS, shocks="exclusive")) == (
+        "AlphaFactor([0.95, 0.04, 0.01], shocks='exclusive')"
     )
     assert AlphaFactor(ALPHAS).required_group_size() == 3
     with pytest.raises(ValueError, match="members"):

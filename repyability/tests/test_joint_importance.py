@@ -197,7 +197,7 @@ GROUPED_BRIDGE = {
             CCFGroup(["d", "e"], BetaFactor(0.3, basis="rate")),
         ],
         [CCFGroup(["a", "d", "e"], MGL(0.1, 0.3))],
-        [CCFGroup(["a", "d", "e"], MGL(0.1, 0.3, shocks="independent"))],
+        [CCFGroup(["a", "d", "e"], MGL(0.1, 0.3, shocks="exclusive"))],
     ],
 )
 def test_with_common_cause_groups_each_pair_is_conditioned_on(groups):

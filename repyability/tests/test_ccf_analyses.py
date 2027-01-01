@@ -138,6 +138,12 @@ CASES = {
         CCFGroup(["a", "b", "c"], MGL(0.2, 0.3)),
         {"t": 2},
     ),
+    "two of three, one cause at most": (
+        VOTE,
+        {"a": 0.1, "b": 0.1, "c": 0.1},
+        CCFGroup(["a", "b", "c"], MGL(0.2, 0.3, shocks="exclusive")),
+        {"t": 2},
+    ),
     "two of three, by rate": (
         VOTE,
         {"a": 0.1, "b": 0.1, "c": 0.1},
