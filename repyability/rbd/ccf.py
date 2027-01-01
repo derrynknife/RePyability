@@ -225,7 +225,8 @@ def _as_independent(
     ``h`` is a ``log1p`` of a sum of shock probabilities, so a small one
     keeps its precision. None where some ``A_S`` is negative (a set the
     shocks never fail, while two causes could; or a large probability of
-    failing): no independent causes do the same."""
+    failing), as no independent causes do the same then; and where one is
+    so small beside ``h(S)`` that rounding would hide that it is."""
 
     struck = {frozenset(subset): p for subset, p in shocks}
     none = 1.0 - sum(struck.values())
@@ -240,10 +241,8 @@ def _as_independent(
     fired = []
     for S in sets:
         rate = _alternating(h, S, members)
-        scale = max(float(np.max(np.abs(h[frozenset(S)]))), 1e-300)
-        if np.any(rate < -1e-9 * scale):
+        if np.any(rate < 1e-9 * h[frozenset(S)]):
             return None
-        rate = np.maximum(rate, 0.0)
         fired.append((S, -np.expm1(-rate), np.exp(-rate)))
     return q_independent, r_independent, fired
 

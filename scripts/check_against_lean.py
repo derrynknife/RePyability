@@ -4,22 +4,30 @@
     python scripts/check_against_lean.py --quick    # a tenth of it
 
 For a person to run before a release. It draws random diagrams from fixed
-seeds, works out each one's reliability and unreliability with
-``NonRepairableRBD`` and with the calculator of ``docs/proofs/lean``, which
-is proven to add up every combination of working and failed parts, and
-compares the two to a relative 1e-12. The calculator is exact, and both are
-given the very same numbers: every chance is a multiple of 2**-52, which a
-float holds exactly together with its complement.
+seeds and works each one out with ``NonRepairableRBD`` and with the
+calculator of ``docs/proofs/lean``, which is exact and proven right. It
+compares three things:
+
+- **The reliability and the unreliability**, to a relative 1e-12. Both are
+  given the very same numbers: every chance is a multiple of 2**-52, which a
+  float holds exactly together with its complement.
+- **The minimal path sets and cut sets**: that the lists are the same, the
+  counts that are made without listing, and the cut sets up to a size.
+- **Common causes**: the reliability and the unreliability with groups of
+  parts drawn at random, of every model, to a relative 1e-12. The calculator
+  is given what each group's causes may do and how often, worked out here
+  from what the guide says of each model, to 60 digits.
 
 Each diagram is worked out in every way that RePyability has: its core's
 steps made from the graph (``"bdd"``) and, where there are not too many of
 them, from the path sets (``"paths"``); and, with numba installed, with the
 search and the replay compiled as well as in Python. Then once more with
 some of its parts always working and folded out (``modular.fold``, as a
-``RepairableRBD`` does with its junctions). It also makes sure that no rule
-is left to use when the reduction stops. The proof takes that as given where
-one vertex is left; elsewhere a rule left over changes no answer, but leaves
-the core larger than it need be.
+``RepairableRBD`` does with its junctions). Common causes are conditioned on
+and written out as parts of their own, whichever RePyability would choose.
+It also makes sure that no rule is left to use when the reduction stops. The
+proof takes that as given where one vertex is left; elsewhere a rule left
+over changes no answer, but leaves the core larger than it need be.
 
 It needs Lean (``lake`` on the path; see docs/proofs/lean/README.md). It
 ends with an error if there is no Lean, if any two answers differ, or if a
@@ -35,14 +43,24 @@ import sys
 import time
 import warnings
 from collections import Counter
+from decimal import Decimal, getcontext
 from fractions import Fraction
+from itertools import combinations
+from math import comb, prod
 from pathlib import Path
 
 import numpy as np
 from surpyval import FixedEventProbability
 
-from repyability import NonRepairableRBD
-from repyability.rbd import _compiled, bdd, modular
+from repyability import (
+    MGL,
+    AlphaFactor,
+    BetaFactor,
+    CCFGroup,
+    NonRepairableRBD,
+    Shocks,
+)
+from repyability.rbd import _ccf_modules, _compiled, bdd, modular
 from repyability.rbd.rbd_graph import RBDGraph
 
 LEAN = Path(__file__).resolve().parent.parent / "docs" / "proofs" / "lean"
@@ -56,7 +74,23 @@ TOLERANCE = Fraction(1, 10**12)
 #: steps are made from its path sets too: listing more takes too long.
 MOST_PATHS = 1500
 #: How many diagrams of each kind, each from a seed of its own.
-COUNTS = {"small": 4000, "near": 1200, "layers": 400, "nested": 1600}
+COUNTS = {
+    "small": 4000,
+    "near": 1200,
+    "layers": 400,
+    "nested": 1600,
+    "grouped": 2400,
+}
+#: The most sets that the calculator looks through in one step of listing
+#: them. A diagram that takes more is left out, and counted.
+MOST_SETS = 1500
+#: What the chances of common causes are counted in for the calculator, to
+#: which they are rounded (by less than 1e-70, where a float has 1e-16).
+CAUSE_BITS = 240
+#: The most combinations of what the groups' causes may do, and the most
+#: vertices, with which a diagram is worked out with common causes: the
+#: calculator goes through the diagram for each.
+MOST_COMBINATIONS, MOST_VERTICES = 300, 40
 
 
 class Diagram:
@@ -69,7 +103,7 @@ class Diagram:
         self.pred = []
         self.k = {}
         getattr(self, kind)()
-        self.join()
+        self.join(kind == "grouped")
         self.repeat(kind == "small")
         self.chances()
         # A few parts to fold out, drawn apart from all of the above.
@@ -105,10 +139,15 @@ class Diagram:
                 layer.append(self.vertex(self.some(beside, 3)))
             last = layer
 
-    def nested(self):
+    def grouped(self):
+        """As ``nested``, but with few enough vertices to list its sets,
+        and no edge across its groups."""
+        self.nested(4, 31)
+
+    def nested(self, least=10, most=301):
         """Series, parallel and voting groups, bridges and small meshes,
         nested."""
-        self.limit = int(self.rng.integers(10, 301))
+        self.limit = int(self.rng.integers(least, most))
         inputs = ["s"]
         while len(self.pred) < self.limit // 2:
             inputs = self.group(int(self.rng.integers(1, 6)), inputs)
@@ -166,18 +205,18 @@ class Diagram:
         self.k[v] = k or 1
         return v
 
-    def join(self):
+    def join(self, plainly):
         """What feeds nothing feeds the output, with a few others and, now
-        and then, the input."""
+        and then, the input (none of those ``plainly``)."""
         fed = {u for pred in self.pred for u in pred}
         n = len(self.pred)
         self.out = [v for v in range(n) if v not in fed]
-        if self.rng.random() < 0.5:
+        if not plainly and self.rng.random() < 0.5:
             late = [v for v in range(max(0, n - 6), n) if v in fed]
             self.out += self.some(late, 2) if late else []
         k = len(self.out) > 1 and self.rng.random() < 0.3
         self.k["t"] = int(self.rng.integers(2, len(self.out) + 1)) if k else 1
-        if self.rng.random() < 0.05:
+        if not plainly and self.rng.random() < 0.05:
             # (With k = 1 it always works, so mostly it needs another.)
             self.out.append("s")
             if self.rng.random() < 0.8:
@@ -216,7 +255,7 @@ class Diagram:
         if self.rng.random() < 0.5:
             for v in self.rng.permutation(n)[:4]:
                 tiny = int(2.0 ** self.rng.uniform(0, 20))
-                self.works[int(v)] = self.rng.choice([tiny, ONE - tiny])
+                self.works[int(v)] = int(self.rng.choice([tiny, ONE - tiny]))
 
     # -- the two programs --------------------------------------------------
 
@@ -239,11 +278,10 @@ class Diagram:
     def parts(self):
         return sorted(set(self.part))
 
-    def line(self, perfect=()):
-        """The diagram as the calculator reads it, the ``perfect`` parts
-        always working."""
-        parts = self.parts()
-        number = {part: i for i, part in enumerate(parts)}
+    def graph(self):
+        """The diagram as the calculator reads it, its parts numbered as in
+        ``parts``."""
+        number = {part: i for i, part in enumerate(self.parts())}
 
         def feeds(pred):
             return " ".join("i" if u == "s" else str(u) for u in pred)
@@ -252,10 +290,16 @@ class Diagram:
             f"{v} {number[self.part[v]]} {self.k[v]} {feeds(self.pred[v])}"
             for v in self.order()
         ]
+        return " ; ".join(fields)
+
+    def line(self, perfect=()):
+        """What to ask the calculator for the chances of working and of
+        failing, the ``perfect`` parts always working."""
         weights = " ".join(
-            str(ONE if part in perfect else self.works[part]) for part in parts
+            str(ONE if part in perfect else self.works[part])
+            for part in self.parts()
         )
-        return f"{BITS} | {weights} | {' ; '.join(fields)}"
+        return f"{BITS} | {weights} | {self.graph()}"
 
     def arguments(self):
         """The diagram as ``NonRepairableRBD`` takes it, but for the parts'
@@ -263,19 +307,19 @@ class Diagram:
         edges = [(u, v) for v, pred in enumerate(self.pred) for u in pred]
         edges += [(u, "t") for u in self.out]
         lives = {
-            v: 1.0 - int(self.works[v]) / ONE if part == v else part
+            v: 1.0 - self.works[v] / ONE if part == v else part
             for v, part in enumerate(self.part)
         }
         return edges, lives, {v: k for v, k in self.k.items() if k > 1}
 
-    def build(self):
+    def build(self, **options):
         edges, lives, k = self.arguments()
         models = {
             v: life if isinstance(life, int) else fails_with(life)
             for v, life in lives.items()
         }
         return NonRepairableRBD(
-            edges, models, k=k, input_node="s", output_node="t"
+            edges, models, k=k, input_node="s", output_node="t", **options
         )
 
 
@@ -318,46 +362,115 @@ def rule_left(reduction):
     return None
 
 
-def compare(jobs):
-    """Work out some diagrams both ways: what was found."""
-    warnings.simplefilter("ignore")
-    numba = _compiled.available()
-    diagrams = [Diagram(kind, seed) for kind, seed in jobs]
+def ask(lines):
+    """The calculator's answers, one a line, and how long it took."""
+    lines = list(lines)
     start = time.perf_counter()
     lean = subprocess.run(
         [str(CALCULATOR)],
-        input="".join(f"{d.line()}\n{d.line(d.perfect)}\n" for d in diagrams),
+        input="".join(f"{line}\n" for line in lines),
         capture_output=True,
         text=True,
     )
-    seconds = {"Lean": time.perf_counter() - start}
-    lines = lean.stdout.splitlines()
-    found = {
+    said = lean.stdout.splitlines()
+    said += [lean.stderr[:200]] * (len(lines) - len(said))
+    return said, time.perf_counter() - start
+
+
+def nothing_found(seconds):
+    return {
         "compared": Counter(),
         "met": Counter(),
-        "seconds": seconds,
+        "seconds": Counter({"Lean": seconds}),
         "worst": (0.0, ""),
         "largest": Counter(),
         "wrong": [],
         "skipped": [],
+        "left out": Counter(),
     }
+
+
+def found_wrong(found, d, way, what):
+    found["wrong"].append((len(d.pred), d.name, way, what))
+
+
+def in_every_way(d, found, listed, work, may_refuse=""):
+    """``work(way)`` in each way to work the diagram out. One that is
+    refused as too meshed is skipped, which fails the check, or left out
+    where it ``may_refuse``, which says why."""
+    for way, method, compiled in ways(_compiled.available()):
+        if method == "paths" and not listed:
+            continue
+        modular.CORE_METHOD = method
+        bdd.COMPILED = compiled
+        modular.COMPILED_STEPS = 1 if compiled else 10**12
+        start = time.perf_counter()
+        try:
+            work(way)
+        except Exception as error:  # Any error at all is a difference.
+            said = f"{type(error).__name__}: {error}"
+            if "too meshed" not in said:
+                found_wrong(found, d, way, said)
+            elif may_refuse:
+                found["left out"][may_refuse] += 1
+            else:
+                found["skipped"].append((d.name, said))
+            return
+        finally:
+            found["seconds"][way] += time.perf_counter() - start
+        found["compared"][way] += 1
+    found["compared"]["diagrams"] += 1
+    largest = found["largest"]
+    largest["vertices"] = max(largest["vertices"], len(d.pred))
+    largest["parts"] = max(largest["parts"], len(d.parts()))
+
+
+def numbers(d, found, way, names, values, exact, whole):
+    """Compare floats with the right answers, each over ``whole``."""
+    for what, value, right in zip(names, values, exact):
+        off = off_by(value, right, whole)
+        if off > TOLERANCE:
+            found_wrong(
+                found,
+                d,
+                way,
+                f"{what} is {value!r}, and the right answer "
+                f"{float(Fraction(right, whole))!r}",
+            )
+        else:
+            found["worst"] = max(found["worst"], (float(off), d.name))
+
+
+def compare(jobs):
+    """Work out some diagrams both ways: what was found."""
+    warnings.simplefilter("ignore")
+    diagrams = [Diagram(kind, seed) for kind, seed in jobs]
+    lines, seconds = ask(
+        line for d in diagrams for line in (d.line(), d.line(d.perfect))
+    )
+    found = nothing_found(seconds)
     for i, d in enumerate(diagrams):
         said = " ".join(lines[2 * i : 2 * i + 2])
-        try:
-            exact = [int(x, 16) for x in said.split(" ")]
-            whole = ONE ** len(d.parts())
-            if len(exact) != 4 or sum(exact) != 2 * whole:
-                raise ValueError
-        except ValueError:
-            found["skipped"].append(
-                (d.name, f"the calculator: {(said or lean.stderr)[:200]}")
-            )
-            continue
-        if min(x for x in exact if x) * 2**1000 < whole:
+        whole = ONE ** len(d.parts())
+        exact = answers(said, whole)
+        if len(exact) != 4:
+            found["skipped"].append((d.name, f"the calculator: {said[:200]}"))
+        elif min(x for x in exact if x) * 2**1000 < whole:
             found["skipped"].append((d.name, "too small for a float"))
-            continue
-        compare_one(d, exact, whole, numba, found)
+        else:
+            compare_one(d, exact, whole, found)
     return found
+
+
+def answers(said, whole):
+    """The calculator's numbers, or none if they are not as they should be:
+    the chances of working and of failing add up to ``whole``."""
+    try:
+        exact = [int(x, 16) for x in said.split(" ")]
+    except ValueError:
+        return []
+    pairs = zip(exact[::2], exact[1::2])
+    return exact if all(sum(pair) == whole for pair in pairs) else []
 
 
 def few_paths(d, found):
@@ -370,67 +483,27 @@ def few_paths(d, found):
     except Exception as error:
         rule = f"{type(error).__name__}: {error}"
     if rule:
-        found["wrong"].append(
-            (len(d.pred), d.name, "the rules", f"left: {rule}")
-        )
+        found_wrong(found, d, "the rules", f"left: {rule}")
     return not rule and few
 
 
-def compare_one(d, exact, whole, numba, found):
-    listed = few_paths(d, found)
-    for way, method, compiled in ways(numba):
-        if method == "paths" and not listed:
-            continue
-        modular.CORE_METHOD = method
-        bdd.COMPILED = compiled
-        modular.COMPILED_STEPS = 1 if compiled else 10**12
-        start = time.perf_counter()
-        try:
-            rbd = d.build()
-            values = [float(rbd.sf(1.0)), float(rbd.ff(1.0))]
-            values += without(d, rbd)
-            if way == "graph":
-                meet(d, rbd, found["met"])
-        except Exception as error:  # Any error at all is a difference.
-            if "too meshed" in str(error):
-                found["skipped"].append(
-                    (d.name, f"{type(error).__name__}: {error}")
-                )
-                return
-            found["wrong"].append(
-                (len(d.pred), d.name, way, f"{type(error).__name__}: {error}")
-            )
-            return
-        finally:
-            spent = time.perf_counter() - start
-            found["seconds"][way] = found["seconds"].get(way, 0.0) + spent
-        found["compared"][way] += 1
+def compare_one(d, exact, whole, found):
+    def work(way):
+        rbd = d.build()
+        values = [float(rbd.sf(1.0)), float(rbd.ff(1.0))]
+        values += without(d, rbd)
+        if way == "graph":
+            meet(d, rbd, found["met"])
         names = ("sf", "ff", "folded, working", "folded, failing")
-        for what, value, right in zip(names, values, exact):
-            off = off_by(value, right, whole)
-            if off > TOLERANCE:
-                found["wrong"].append(
-                    (
-                        len(d.pred),
-                        d.name,
-                        way,
-                        f"{what} is {value!r}, and the right answer "
-                        f"{float(Fraction(right, whole))!r}",
-                    )
-                )
-            else:
-                found["worst"] = max(found["worst"], (float(off), d.name))
-    found["compared"]["diagrams"] += 1
-    found["largest"]["vertices"] = max(
-        found["largest"]["vertices"], len(d.pred)
-    )
-    found["largest"]["parts"] = max(found["largest"]["parts"], len(d.parts()))
+        numbers(d, found, way, names, values, exact, whole)
+
+    in_every_way(d, found, few_paths(d, found), work)
 
 
 def without(d, rbd):
     """The chances of working and failing with the ``perfect`` parts folded
     out of the structure."""
-    p = {v: int(d.works[v]) / ONE for v in d.parts() if v not in d.perfect}
+    p = {v: d.works[v] / ONE for v in d.parts() if v not in d.perfect}
     folded = modular.fold(rbd._decomposition(), d.perfect)
     works, fails = folded.probabilities(p, {v: 1.0 - x for v, x in p.items()})
     return [float(works), float(fails)]
@@ -464,6 +537,355 @@ def meet(d, rbd, met):
     met["more than 50 parts"] += len(d.parts()) > 50
 
 
+# -- the minimal path sets and cut sets ------------------------------------
+
+
+def compare_sets(jobs):
+    """List some diagrams' path sets and cut sets both ways."""
+    warnings.simplefilter("ignore")
+    diagrams = [Diagram(kind, seed) for kind, seed in jobs]
+    lines, seconds = ask(f"sets {MOST_SETS} | {d.graph()}" for d in diagrams)
+    found = nothing_found(seconds)
+    for d, said in zip(diagrams, lines):
+        fields = said.split("|")
+        if "many" in fields:
+            found["left out"]["with too many sets to list"] += 1
+            continue
+        parts = d.parts()
+        try:
+            listed = [
+                [
+                    frozenset(
+                        part for i, part in enumerate(parts) if mask >> i & 1
+                    )
+                    for mask in map(int, field.split())
+                ]
+                for field in fields
+            ]
+            right = dict(zip(("path sets", "cut sets"), listed, strict=True))
+        except ValueError:
+            found["skipped"].append((d.name, f"the calculator: {said[:200]}"))
+            continue
+        compare_lists(d, right, found)
+    return found
+
+
+def compare_lists(d, right, found):
+    # With some parts always working, a path set needs none of them, and a
+    # cut set with one never happens.
+    left = {s - d.perfect for s in right["path sets"]}
+    folded = {
+        "path sets": {s for s in left if not any(t < s for t in left)},
+        "cut sets": {s for s in right["cut sets"] if not s & d.perfect},
+    }
+    order = 1 + len(d.pred) % 4
+
+    def work(way):
+        rbd = d.build()
+        structure = modular.fold(rbd._decomposition(), d.perfect)
+        lists = {
+            "path sets": rbd.get_min_path_sets(include_in_out_nodes=False),
+            "cut sets": rbd.get_min_cut_sets(),
+            "folded, path sets": structure.path_sets(),
+            "folded, cut sets": structure.cut_sets(),
+            f"cut sets of up to {order}": rbd._decomposition().cut_sets(order),
+        }
+        wanted = {
+            "path sets": right["path sets"],
+            "cut sets": right["cut sets"],
+            "folded, path sets": folded["path sets"],
+            "folded, cut sets": folded["cut sets"],
+            f"cut sets of up to {order}": [
+                s for s in right["cut sets"] if len(s) <= order
+            ],
+        }
+        counts = {
+            "path sets": rbd.count_minimal_path_sets(),
+            "cut sets": rbd.count_minimal_cut_sets(),
+            "folded, path sets": structure.count_sets(True),
+            "folded, cut sets": structure.count_sets(False),
+        }
+        for what, sets in lists.items():
+            missing = set(wanted[what]) - sets
+            extra = sets - set(wanted[what])
+            if missing or extra:
+                found_wrong(
+                    found,
+                    d,
+                    way,
+                    f"{what}: {len(missing)} of {len(wanted[what])} are "
+                    f"missing, and {len(extra)} are not minimal sets",
+                )
+        for what, count in counts.items():
+            if count != len(wanted[what]):
+                found_wrong(
+                    found,
+                    d,
+                    way,
+                    f"{count} {what} counted, and there are "
+                    f"{len(wanted[what])}",
+                )
+        if way == "graph":
+            met = found["met"]
+            meet(d, rbd, met)
+            many = max(len(sets) for sets in right.values())
+            met["more than 100 path sets or cut sets"] += many > 100
+            size = max((len(s) for s in right["cut sets"]), default=0)
+            met["a cut set of 5 parts or more"] += size > 4
+
+    in_every_way(d, found, few_paths(d, found), work)
+
+
+# -- common causes ---------------------------------------------------------
+
+
+def common_causes(d):
+    """Groups of the diagram's parts, drawn at random, with a common-cause
+    model for each; the members of all but ``Shocks`` made alike."""
+    kind, seed = d.name.split(" ")
+    rng = np.random.default_rng([98, list(COUNTS).index(kind), int(seed)])
+    free = [int(v) for v in rng.permutation(d.parts())]
+    if rng.random() < 0.2:
+        # Parts that next to never fail, where what two causes do together
+        # is small beside what each does, and still counts.
+        for v, fails in zip(d.parts(), rng.uniform(-13, -7, len(d.parts()))):
+            d.works[v] = ONE - int(ONE * 10.0**fails)
+    groups, left = [], MOST_COMBINATIONS
+    # In half of them the shared causes have many outcomes between them.
+    many_each = rng.random() < 0.5
+    for _ in range(rng.integers(1, 5)):
+        size = int(rng.integers(3 if many_each else 2, 5))
+        if len(free) < size:
+            break
+        members = tuple(free[:size])
+        model = drawn_model(rng, size, many_each)
+        many = outcomes_most(model, size)
+        if many > left:
+            continue
+        left //= many
+        free = free[size:]
+        groups.append((members, model))
+        if not isinstance(model, Shocks):
+            for v in members:
+                d.works[v] = d.works[members[0]]
+    return groups
+
+
+def drawn_model(rng, size, many):
+    share = [float(x) for x in rng.random(size)]
+    if rng.random() < 0.2:
+        # One of the letters or factors at an end of its range.
+        share[int(rng.integers(size))] = float(rng.integers(2))
+    options = [
+        {},
+        {"shocks": "independent"},
+        {"basis": "rate"},
+    ][rng.integers(3)]
+    r = rng.random()
+    if r < 0.25 and not many:
+        options.pop("shocks", None)
+        return BetaFactor(share[0], **options)
+    if r < 0.55:
+        return MGL(*share[1:], **options)
+    if r < 0.85:
+        share[0] += 1e-3
+        alphas = [x / sum(share) for x in share]
+        testing = ("staggered", "non-staggered")[rng.integers(2)]
+        return AlphaFactor(alphas, testing=testing, **options)
+    lethal = float(rng.random()) if rng.random() < 0.5 else 0.0
+    return Shocks(float(rng.random()), 0.1 + 0.8 * share[0], lethal)
+
+
+def outcomes_most(model, size):
+    """The most outcomes that a group's shared causes have."""
+    if isinstance(model, BetaFactor):
+        return 2
+    return 2**size - (0 if isinstance(model, Shocks) else size)
+
+
+def shares(model, size):
+    """The share of a member's failures that each set of 1, 2, ... members
+    with it in has, as the guide states each model."""
+    if isinstance(model, BetaFactor):
+        beta = Fraction(model.beta)
+        return [1 - beta, *[Fraction(0)] * (size - 2), beta]
+    if isinstance(model, MGL):
+        rho = [Fraction(1), *map(Fraction, model.letters), Fraction(0)]
+        return [
+            prod(rho[:k]) * (1 - rho[k]) / comb(size - 1, k - 1)
+            for k in range(1, size + 1)
+        ]
+    alphas = [Fraction(alpha) for alpha in model.alphas]
+    alphas = [alpha / sum(alphas) for alpha in alphas]
+    if model.testing == "non-staggered":
+        mean = sum(k * alpha for k, alpha in enumerate(alphas, 1))
+        alphas = [k * alpha / mean for k, alpha in enumerate(alphas, 1)]
+    return [alpha / comb(size - 1, k) for k, alpha in enumerate(alphas)]
+
+
+def decimal(x):
+    x = Fraction(x)
+    return Decimal(x.numerator) / Decimal(x.denominator)
+
+
+def causes_do(members, model, fails):
+    """What the members' own causes and their shared ones do, ``fails``
+    being the chance that a member fails: that it does on its own, and the
+    chance of each set of members that the shared ones fail together (what
+    is left, none of them)."""
+    size = len(members)
+    some = [
+        (frozenset(c), k)
+        for k in range(1, size + 1)
+        for c in combinations(members, k)
+    ]
+    if isinstance(model, Shocks):
+        rate, p, lethal = map(
+            decimal, (model.rate, model.p, model.lethal_rate)
+        )
+        rates = {
+            c: rate * p**k * (1 - p) ** (size - k) + lethal * (k == size)
+            for c, k in some
+        }
+        fires = {c: 1 - (-rate).exp() for c, rate in rates.items()}
+        return None, between_them(fires)
+    share = [decimal(x) for x in shares(model, size)]
+    fails = decimal(fails)
+    if model.basis == "rate":
+        chance = [1 - (x * (1 - fails).ln()).exp() for x in share]
+    else:
+        chance = [x * fails for x in share]
+    fires = {c: chance[k - 1] for c, k in some if k > 1}
+    alone = model.shocks == "exclusive"
+    return chance[0], fires if alone else between_them(fires)
+
+
+def between_them(fires):
+    """The chance of each set of members that independent causes fail
+    between them."""
+    out = {frozenset(): Decimal(1)}
+    for struck, chance in fires.items():
+        after = Counter()
+        for s, before in out.items():
+            after[s] += before * (1 - chance)
+            after[s | struck] += before * chance
+        out = after
+    out.pop(frozenset())
+    return out
+
+
+def causes_line(d, groups):
+    """What to ask the calculator with common causes: nothing where those
+    of a group that cannot happen together have chances that add up to more
+    than 1, as there is then no right answer."""
+    one = 2**CAUSE_BITS
+    number = {part: i for i, part in enumerate(d.parts())}
+    works = {v: d.works[v] * one // ONE for v in d.parts()}
+    fields = []
+    for members, model in groups:
+        fails = Fraction(ONE - d.works[members[0]], ONE)
+        own, together = causes_do(members, model, fails)
+        if own is not None:
+            for v in members:
+                works[v] = one - int(own * one)
+        weights = {s: int(chance * one) for s, chance in together.items()}
+        weights[frozenset()] = one - sum(weights.values())
+        if weights[frozenset()] < 0:
+            return None
+        fields.append(
+            " , ".join(
+                " ".join(map(str, [weight, *(number[v] for v in s)]))
+                for s, weight in weights.items()
+            )
+        )
+    chances = " ".join(str(works[v]) for v in d.parts())
+    return f"{CAUSE_BITS} | {chances} | {d.graph()} | {' ; '.join(fields)}"
+
+
+def compare_causes(jobs):
+    """Work out some diagrams with common causes both ways."""
+    warnings.simplefilter("ignore")
+    getcontext().prec = 100
+    diagrams = [Diagram(kind, seed) for kind, seed in jobs]
+    found = nothing_found(0.0)
+    drawn = []
+    for d in diagrams:
+        groups = common_causes(d) if len(d.pred) <= MOST_VERTICES else []
+        line = causes_line(d, groups) if groups else ""
+        if line:
+            drawn.append((d, groups, line))
+        else:
+            why = (
+                "as the causes' chances add up to more than 1"
+                if groups
+                else "with too few parts, or too many vertices"
+            )
+            found["left out"][why] += 1
+    lines, found["seconds"]["Lean"] = ask(line for *_, line in drawn)
+    for (d, groups, _), said in zip(drawn, lines):
+        whole = 2 ** (CAUSE_BITS * (len(d.parts()) + len(groups)))
+        exact = answers(said, whole)
+        if len(exact) != 2:
+            found["skipped"].append((d.name, f"the calculator: {said[:200]}"))
+        elif min(x for x in exact if x) * 2**1000 < whole:
+            found["skipped"].append((d.name, "too small for a float"))
+        else:
+            compare_groups(d, groups, exact, whole, found)
+    return found
+
+
+def compare_groups(d, groups, exact, whole, found):
+    given = [CCFGroup(list(members), model) for members, model in groups]
+
+    def work(way):
+        # As it chooses, all conditioned on, and all written out.
+        for most in (_ccf_modules.COMBINATIONS, 10**9, 1):
+            before, _ccf_modules.COMBINATIONS = _ccf_modules.COMBINATIONS, most
+            try:
+                rbd = d.build(ccf_groups=given)
+                values = [float(rbd.sf(1.0)), float(rbd.ff(1.0))]
+                if way == "graph":
+                    meet_causes(rbd, most, found["met"])
+            finally:
+                _ccf_modules.COMBINATIONS = before
+            names = [f"{x} (up to {most} together)" for x in ("sf", "ff")]
+            numbers(d, found, way, names, values, exact, whole)
+
+    # The causes of shocks are always written out, eleven for four members,
+    # which can make a small diagram too meshed.
+    shocks = any(isinstance(model, Shocks) for _, model in groups)
+    refused = "as too meshed with its shocks written out" if shocks else ""
+    in_every_way(d, found, few_paths(d, found), work, refused)
+
+
+def meet_causes(rbd, most, met):
+    """Count what the diagram's groups have that the check is there for."""
+    plan = rbd._ccf_plan(rbd.ccf_groups)
+    owned = plan.base.owned
+    if most == 1:
+        met["causes written out"] += bool(plan.expanded)
+        exclusive = [
+            group.model._exclusive(group.members) for group in rbd.ccf_groups
+        ]
+        met["exclusive causes written out as independent ones"] += any(
+            exclusive[g] for g in plan.expanded
+        )
+    elif most == 10**9:
+        met["a group within a group of the diagram"] += any(
+            owner != _ccf_modules.SYSTEM for owner in owned
+        )
+        met["a group that only the core joins"] += _ccf_modules.SYSTEM in owned
+        met["several groups with one owner"] += any(
+            len(of) > 1 for of in owned.values()
+        )
+        met["shocks from outside"] += any(
+            isinstance(node, tuple) or "shock" in str(node).lower()
+            for node in rbd.nodes
+        )
+    else:
+        met["causes written out by its own choice"] += bool(plan.expanded)
+
+
 def build_calculator():
     if shutil.which("lake") is None:
         sys.exit(
@@ -480,40 +902,65 @@ def build_calculator():
         sys.exit(f"NOT CHECKED: no calculator.\n{done.stdout}{done.stderr}")
 
 
+#: What is compared, how, and on one in how many of the diagrams (one with
+#: common causes takes the package longer).
+CHECKS = {
+    "The reliability and the unreliability": (compare, 1),
+    "The minimal path sets and cut sets": (compare_sets, 1),
+    "Common causes": (compare_causes, 3),
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     options = parser.parse_args()
     build_calculator()
-    begun = time.perf_counter()
     share = 10 if options.quick else 1
     jobs = [
         (kind, seed)
         for kind, count in COUNTS.items()
         for seed in range(count // share)
     ]
-    # Dealt out, so that every batch has some of each kind.
-    batches = [jobs[i::80] for i in range(80)]
     if _compiled.available():
         # Compiled once, here, and kept on disk for the processes below.
         compare([("layers", 0)])
+    else:
+        print("numba is not installed: nothing is compared compiled.")
+    failed = []
     with multiprocessing.Pool(options.jobs) as pool:
-        results = pool.map(compare, batches, chunksize=1)
+        for what, (check, one_in) in CHECKS.items():
+            begun = time.perf_counter()
+            asked = jobs[::one_in]
+            # Dealt out, so that every batch has some of each kind.
+            batches = [asked[i::80] for i in range(80)]
+            results = pool.map(check, batches, chunksize=1)
+            print(f"\n{what}")
+            if not report(results, len(asked)):
+                failed.append(what)
+            print(f"{time.perf_counter() - begun:.0f} s.")
+    if failed:
+        sys.exit(f"\nFAILED: {'; '.join(failed)}.")
+    print("\nEvery answer agrees.")
+
+
+def report(results, asked):
+    """Say what was found: whether everything asked was compared, and
+    agrees."""
 
     def added(key):
         return sum((r[key] for r in results), Counter())
 
-    compared, met = added("compared"), added("met")
-    seconds = Counter()
-    for r in results:
-        seconds.update(r["seconds"])
+    compared, met, left_out = map(added, ("compared", "met", "left out"))
     wrong = sorted(w for r in results for w in r["wrong"])
     skipped = [s for r in results for s in r["skipped"]]
     diagrams = compared.pop("diagrams", 0)
-    print(f"{diagrams:,} of {len(jobs):,} diagrams compared, each by:")
+    print(f"{diagrams:,} of {asked:,} diagrams compared, each by:")
     for way, count in compared.items():
         print(f"  {count:6,}  {way}")
+    for why, count in left_out.items():
+        print(f"{count:,} left out, {why}.")
     print("with, among them:")
     for what, count in met.items():
         print(f"  {count:6,}  {what}")
@@ -526,37 +973,37 @@ def main():
         f"{largest['parts']} different parts."
     )
     off, name = max(r["worst"] for r in results)
-    print(f"The worst difference within 1e-12: {off:.2g} (in {name}).")
+    if name:
+        print(f"The worst difference within 1e-12: {off:.2g} (in {name}).")
+    seconds = added("seconds")
     spent = ", ".join(f"{k} {v:.0f} s" for k, v in seconds.items())
-    print(f"{time.perf_counter() - begun:.0f} s ({spent}, over all cores).")
-    if not _compiled.available():
-        print("numba is not installed: nothing was compared compiled.")
+    print(f"Over all cores: {spent}.")
     if skipped:
         print(f"\n{len(skipped):,} DIAGRAMS SKIPPED, of which:")
         for name, why in skipped[:10]:
             print(f"  {name}: {why}")
     if wrong:
-        names = {w[1] for w in wrong}
-        numbers = {w[1] for w in wrong if "the right answer" in w[3]}
-        print(
-            f"\nWRONG in {len(names):,} diagrams ({len(numbers):,} with a "
-            "wrong number, the rest with an error), the smallest first:"
-        )
-        count = Counter(way for _, way in {(w[1], w[2]) for w in wrong})
-        print("  " + ", ".join(f"{k}: {v:,}" for k, v in count.items()))
-        for _, name, way, what in wrong[:5]:
-            print(f"  {name}, by {way}: {what}")
-        kind, seed = wrong[0][1].split(" ")
-        smallest = Diagram(kind, int(seed))
-        if len(smallest.pred) > 40:
-            print(f"  (Diagram({kind!r}, {seed}).arguments() gives it.)")
-        else:
-            edges, lives, k = smallest.arguments()
-            print(f"  edges = {edges}\n  fails = {lives}\n  k = {k}")
-    said = f"{diagrams:,} of {len(jobs):,} diagrams compared"
-    if wrong or skipped or diagrams != len(jobs):
-        sys.exit(f"FAILED. {said}, and {len(skipped):,} skipped.")
-    print(f"Every answer agrees. {said}.")
+        show_wrong(wrong)
+    whole = diagrams + sum(left_out.values()) == asked
+    if not whole:
+        print("NOT EVERY DIAGRAM WAS COMPARED.")
+    return whole and not wrong and not skipped
+
+
+def show_wrong(wrong):
+    names = {w[1] for w in wrong}
+    print(f"\nWRONG in {len(names):,} diagrams, the smallest first:")
+    count = Counter(way for _, way in {(w[1], w[2]) for w in wrong})
+    print("  " + ", ".join(f"{k}: {v:,}" for k, v in count.items()))
+    for _, name, way, what in wrong[:5]:
+        print(f"  {name}, by {way}: {what}")
+    kind, seed = wrong[0][1].split(" ")
+    smallest = Diagram(kind, int(seed))
+    if len(smallest.pred) > 40:
+        print(f"  (Diagram({kind!r}, {seed}).arguments() gives it.)")
+    else:
+        edges, lives, k = smallest.arguments()
+        print(f"  edges = {edges}\n  fails = {lives}\n  k = {k}")
 
 
 if __name__ == "__main__":

@@ -1277,15 +1277,15 @@ class RBD:
             core_path_sets=len(core or []),
             n_path_sets=structure.count_sets(True),
             n_cut_sets=structure.count_sets(False),
-            counts_exact=not self._component_aliases(),
+            counts_exact=True,
             too_meshed=None,
         )
 
     def count_minimal_path_sets(self) -> int:
         """How many minimal path sets the diagram has, counted without
         listing them: see
-        [`structure_summary`][repyability.RBD.structure_summary], which
-        also says whether the count is exact (``counts_exact``).
+        [`structure_summary`][repyability.RBD.structure_summary]. The
+        count is exact.
 
         Returns
         -------

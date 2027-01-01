@@ -816,8 +816,10 @@ class Decomposition:
         members' and a parallel module's add (and the other way round for
         cut sets), a k-out-of-n module sums the products over each choice
         of members it needs, and a core multiplies over each of its sets
-        of terms. The members of a module share no node, so the count is
-        exact when no node is drawn in more than one place."""
+        of terms. No two of the terms so joined share a node (one drawn
+        in several places is a term of its own), so no set is counted
+        twice and the count is exact: proven in Lean
+        (``docs/proofs/lean``, ``count_eq``)."""
         if self.always_works:
             return 1 if paths else 0
         counts: list = [0] * len(self.terms)

@@ -11,6 +11,7 @@ in time that grows with the number of groups rather than doubling.
 
 import itertools
 import random
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -461,10 +462,58 @@ def test_exclusive_causes_as_independent_ones(model, members, Q):
         )
 
 
-def test_exclusive_causes_with_no_independent_equivalent():
+@pytest.mark.parametrize("Q", [0.01, 1e-8, 1e-10, 1e-13, 1e-16])
+def test_exclusive_causes_with_no_independent_equivalent(Q):
     # Without the triple shock, two pair causes would strike all three
-    # together, which the exclusive shocks never do.
+    # together, which the exclusive shocks never do, however seldom.
     model = MGL(0.1, 0.0)
     members = ("a", "b", "c")
-    Q = np.array([0.01])
+    Q = np.array([Q])
     assert model._fired(members, Q, 1 - Q) is None
+
+
+@pytest.mark.parametrize("Q", [1e-3, 1e-8, 1e-9, 1e-10, 1e-12])
+def test_parts_that_next_to_never_fail(Q):
+    # Three trains of four kinds of part, with so many outcomes that the
+    # causes would be written out. A kind fails all three trains by a pair's
+    # cause and the third part's own failure, or by three of their own: two
+    # pair causes never happen together. (Taken as independent at a small Q,
+    # they did, and the answer was 1.2 times this one.)
+    kinds, model = "abcd", MGL(0.8, 0.0)
+    units = {
+        f"{kind}{j}": surv.FixedEventProbability.from_params(Q)
+        for kind in kinds
+        for j in range(3)
+    }
+    rows = [["s", *(f"{kind}{j}" for kind in kinds), "t"] for j in range(3)]
+    rbd = NonRepairableRBD(
+        [edge for row in rows for edge in zip(row, row[1:])],
+        units,
+        ccf_groups=[
+            CCFGroup([f"{kind}{j}" for j in range(3)], model) for kind in kinds
+        ],
+    )
+    own, pair = Fraction(Q) / 5, Fraction(Q) * 2 / 5
+    # The sets of trains that a kind fails, and then all the kinds.
+    failed = {frozenset(): Fraction(1)}
+    kind_fails: dict = {}
+    causes = {frozenset(): 1 - 3 * pair}
+    causes.update(
+        {frozenset(two): pair for two in itertools.combinations(range(3), 2)}
+    )
+    for struck, chance in causes.items():
+        for alone in itertools.product((False, True), repeat=3):
+            p = chance
+            for fails in alone:
+                p *= own if fails else 1 - own
+            down = struck | {j for j in range(3) if alone[j]}
+            kind_fails[down] = kind_fails.get(down, 0) + p
+    for _ in kinds:
+        after: dict = {}
+        for down, p in failed.items():
+            for more, q in kind_fails.items():
+                after[down | more] = after.get(down | more, 0) + p * q
+        failed = after
+    assert float(rbd.ff(1.0)) == pytest.approx(
+        float(failed[frozenset(range(3))]), rel=1e-12, abs=0.0
+    )

@@ -4,8 +4,9 @@ route (they are enumerated from the diagram, the counts from the
 reduction), and against hand counts."""
 
 import pytest
+import surpyval as surv
 
-from repyability import RBD, StructureSummary
+from repyability import RBD, NonRepairableRBD, StructureSummary
 from repyability.tests.catalogue import BRIDGE, nonrepairable_kinds, too_meshed
 from repyability.tests.test_meshed_structures import (
     ladder,
@@ -129,12 +130,35 @@ def test_counts_equal_the_listed_sets_on_the_catalogue(name):
     if rbd.structure_check["is_too_meshed"]:
         pytest.skip("too meshed to list")
     info = rbd.structure_summary()
-    if info.counts_exact:
-        assert (info.n_path_sets, info.n_cut_sets) == listed(rbd)
-    else:
-        # A repeated node: the counts bound the listed sets above.
-        assert info.n_path_sets >= listed(rbd)[0]
-        assert info.n_cut_sets >= listed(rbd)[1]
+    assert info.counts_exact
+    assert (info.n_path_sets, info.n_cut_sets) == listed(rbd)
+
+
+def test_the_counts_are_exact_where_a_component_is_drawn_twice():
+    # Pump p feeds two of the three lines, and is drawn in each. By hand:
+    # the lines are {p, a}, {p, b} and {c}, and to stop them all c has to
+    # fail, with p or both of a and b.
+    life = surv.Exponential.from_params([0.01])
+    rbd = NonRepairableRBD(
+        [
+            ("s", "p"),
+            ("s", "p again"),
+            ("p", "a"),
+            ("p again", "b"),
+            ("s", "c"),
+            ("a", "t"),
+            ("b", "t"),
+            ("c", "t"),
+        ],
+        {"p": life, "p again": "p", "a": life, "b": life, "c": life},
+    )
+    info = rbd.structure_summary()
+    assert (info.n_path_sets, info.n_cut_sets) == (3, 2)
+    assert info.counts_exact
+    assert rbd.get_min_cut_sets() == {
+        frozenset({"p", "c"}),
+        frozenset({"a", "b", "c"}),
+    }
 
 
 def test_a_diagram_too_meshed_gives_no_counts_and_says_why():

@@ -94,12 +94,14 @@ one seed of each drawn one.
 [Lean](https://lean-lang.org), that the way a diagram's reliability is worked
 out (the reduction, the decision diagrams and their replay: `modular.py`,
 `bdd.py`, `shannon.py`, `min_path_sets.py`) gives what adding up every
-combination of working and failed parts gives. A proof covers the method and
-not the Python, so `python scripts/check_against_lean.py` runs the Python
-beside a calculator that is proven right, on 7,200 random diagrams.
+combination of working and failed parts gives. So do the lists and counts of
+path sets and cut sets, and common causes (`ccf.py`, `_ccf_modules.py`). A
+proof covers the method and not the Python, so
+`python scripts/check_against_lean.py` runs the Python beside a calculator
+that is proven right, on 9,600 random diagrams.
 
 - Run it after a change to one of those files, and before each release. It
-  needs Lean, which the tests do not, and takes a minute or two on four
+  needs Lean, which the tests do not, and takes about ten minutes on four
   cores.
 - A change of the method (a new rule, another way to make the steps) goes
   into the Lean first; the README's table says which definition stands for
