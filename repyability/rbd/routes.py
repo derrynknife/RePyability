@@ -19,7 +19,7 @@ agree.
 """
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Hashable, Optional, Tuple
+from typing import Any, Callable, Dict, Hashable, Iterable, Optional, Tuple
 
 EXACT, NUMERICAL, SIMULATED, REFUSED = (
     "exact",
@@ -252,6 +252,9 @@ def model_route(model) -> Tuple[str, str]:
     if isinstance(model, NonRepairableRBD):
         if model.structure_check["is_too_meshed"]:
             return REFUSED, str(model._too_meshed())
+        many = model._too_many_outcomes()
+        if many is not None:
+            return REFUSED, many
         inner = {n: model_route(m) for n, m in model.reliabilities.items()}
         refusals = [how for route, how in inner.values() if route == REFUSED]
         if refusals:
@@ -453,6 +456,20 @@ def density_route(
 
 def refused(message: str, nodes=()) -> AnalysisRoute:
     return AnalysisRoute(REFUSED, message, tuple(nodes))
+
+
+def refused_but(
+    out: dict, message: str, free: Iterable[str], drawn: Iterable[str] = ()
+) -> None:
+    """Refuse, in the route report ``out``, every exact or numerical analysis
+    but those in ``free``, and the simulated ones in ``drawn``, which work
+    the system out for each draw."""
+    free, drawn = set(free), set(drawn)
+    for name, route in out.items():
+        if (route.route in (EXACT, NUMERICAL) and name not in free) or (
+            route.route == SIMULATED and name in drawn
+        ):
+            out[name] = refused(message)
 
 
 def _names(nodes) -> str:

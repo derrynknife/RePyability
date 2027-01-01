@@ -2154,12 +2154,7 @@ class RBD:
 
         meshed = self._too_meshed()
         if meshed is not None:
-            free, drawn = set(free), set(drawn)
-            for name, route in out.items():
-                if (
-                    route.route in (r.EXACT, r.NUMERICAL) and name not in free
-                ) or (route.route == r.SIMULATED and name in drawn):
-                    out[name] = r.refused(meshed)
+            r.refused_but(out, meshed, free, drawn)
         return r.AnalysisRoutes(sorted(out.items()))
 
     def _joint_pairs(self, birnbaum: Callable, working_nodes, broken_nodes):

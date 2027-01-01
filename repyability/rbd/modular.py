@@ -96,9 +96,10 @@ _WRITTEN_OUT = 5000
 #: from its graph without listing them (see ``bdd.py``; #102), or
 #: ``"auto"`` (the default, #103): the decision diagram for a core that may
 #: have more than ``AUTO_PATHS`` minimal path sets, which multiply in a
-#: meshed core while the diagram grows with the mesh's width, and the path
-#: sets for a smaller one. Read when a diagram is decomposed (on
-#: construction).
+#: meshed core while the diagram grows with the mesh's width, or whose path
+#: sets, few but long, take more than ``shannon.STEP_LIMIT`` steps to work
+#: through; and the path sets for any other. Read when a diagram is
+#: decomposed (on construction).
 CORE_METHOD = "auto"
 #: The most minimal path sets (as ``_path_count`` bounds them) for which
 #: ``"auto"`` lists them: beyond, the decision diagram is several times
@@ -248,6 +249,16 @@ class Decomposition:
             assert self.core is not None
             self._core_plan = _shannon_plan(frozenset(s) for s in self.core)
         return self._core_plan
+
+    def solvable_from_paths(self) -> bool:
+        """Whether the core's minimal path sets can be worked through within
+        ``shannon.STEP_LIMIT`` (True without a core)."""
+        if self.core is not None:
+            try:
+                self.core_plan()
+            except bdd.TooLarge:
+                return False
+        return True
 
     def core_cut_sets(self, max_order: Optional[int] = None) -> List[tuple]:
         """The core's minimal cut sets, over term positions (with
@@ -1582,18 +1593,20 @@ def decompose(
             terms[v] = (NODE, aliases.get(terms[v][1], terms[v][1]))
         tree, position = _tree(terms, [v])
         return Decomposition(tree, root=position[v], flow=flow)
-    if method == "auto":
-        many = _path_count(reduction) > AUTO_PATHS
-        method = "bdd" if many else "paths"
-    if method == "bdd":
-        decomposition = _from_graph(reduction, aliases)
-    else:
+    decomposition = None
+    if method == "paths" or (
+        method == "auto" and _path_count(reduction) <= AUTO_PATHS
+    ):
         path_sets = find_min_path_sets(
             rbd_graph=reduction.core_graph(), curr_node=_SINK, solns={}
         )
         decomposition = _from_path_sets(
             reduction.terms, path_sets, (_SOURCE, _SINK), aliases
         )
+        if method == "auto" and not decomposition.solvable_from_paths():
+            decomposition = None
+    if decomposition is None:
+        decomposition = _from_graph(reduction, aliases)
     decomposition.flow = flow
     return decomposition
 

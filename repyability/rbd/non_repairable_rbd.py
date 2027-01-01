@@ -1257,6 +1257,21 @@ class NonRepairableRBD(RBD):
             entry = cache[key] = (structure, plan)
         return entry[1]
 
+    def _too_many_outcomes(self, conditioned: bool = False) -> Optional[str]:
+        """Why the system cannot be worked out with its common-cause groups,
+        if their outcomes are too many (see ``_ccf_modules.Plan``); None if
+        it can: with ``conditioned``, for what conditions on every group
+        (the minimal cut sets' probabilities)."""
+        from repyability.rbd import routes
+
+        def check() -> None:
+            if not _ccf_modules.surely_few(self.ccf_groups):
+                plan = self._ccf_plan(self.ccf_groups)
+                plan.require_few(plan.base if conditioned else None)
+
+        meshed = self.structure_check["is_too_meshed"]
+        return None if meshed else routes.refusal(check)
+
     def _ccf_expanded(self, chosen: dict, groups) -> Optional[Any]:
         """The diagram's structure with the causes of the groups ``chosen``
         (each group's, as the members each fails) written out as events of
@@ -5110,9 +5125,10 @@ class NonRepairableRBD(RBD):
     def is_analytically_solvable(self) -> bool:
         """Whether the system reliability is worked out, not only simulated.
 
-        It is where every node has an exact or numerical reliability and the
+        It is where every node has an exact or numerical reliability, the
         diagram itself is not too meshed to work out (its
-        ``structure_check["is_too_meshed"]``).
+        ``structure_check["is_too_meshed"]``) and its common-cause groups,
+        if it has any, do not have too many outcomes.
 
         The exact system reliability (``sf`` and the methods built on it)
         is worked out from each node's own ``sf(t)``: a closed form for
@@ -5161,6 +5177,7 @@ class NonRepairableRBD(RBD):
         """
         return not (
             self.structure_check["is_too_meshed"]
+            or self._too_many_outcomes()
             or self.get_non_analytic_nodes()
         )
 
@@ -5597,11 +5614,14 @@ class NonRepairableRBD(RBD):
             )
         )
         replay = r.refusal(self._require_replayable)
-        # A diagram too meshed to work out has no exact MTTF, so compare
-        # simulates it (#236).
+        # A diagram too meshed to work out, or whose common-cause groups
+        # have too many outcomes, has no exact MTTF, so compare simulates it
+        # (#236).
+        many = self._too_many_outcomes()
         if (
             out["mean"].route in (r.EXACT, r.NUMERICAL)
             and self._too_meshed() is None
+            and many is None
         ):
             out["compare"] = r.AnalysisRoute(
                 out["mean"].route,
@@ -5670,18 +5690,39 @@ class NonRepairableRBD(RBD):
         )
         # Each node's own values need no structure; the uncertainty's draws
         # are each worked out exactly.
-        return with_importances(
-            self._meshed_routes(
-                out,
-                ("node_sf", "node_ff", "node_mttf"),
-                drawn=(
-                    "sf_uncertainty",
-                    "mean_uncertainty",
-                    "time_to_reliability_uncertainty",
-                    "bx_life_uncertainty",
-                ),
-            )
+        own = ("node_sf", "node_ff", "node_mttf")
+        drawn = (
+            "sf_uncertainty",
+            "mean_uncertainty",
+            "time_to_reliability_uncertainty",
+            "bx_life_uncertainty",
         )
+        if many is not None:
+            # What is asked of the structure, or of the probabilities given,
+            # has no groups in it.
+            r.refused_but(
+                out,
+                many,
+                (
+                    *own,
+                    "structural_importance",
+                    "system_probability",
+                    "system_capacity",
+                    "importance",
+                    "path_set_probabilities",
+                    "equal_allocation",
+                    "simple_allocation",
+                    "improvement_allocation",
+                    "cost_based_allocation",
+                    "minimum_effort_allocation",
+                    "agree_allocation",
+                    "feasibility_allocation",
+                ),
+                drawn,
+            )
+        elif (sets := self._too_many_outcomes(conditioned=True)) is not None:
+            out["fussell_vesely"] = r.refused(sets)
+        return with_importances(self._meshed_routes(out, own, drawn))
 
     def random(
         self,

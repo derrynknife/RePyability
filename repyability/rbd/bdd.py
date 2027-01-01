@@ -66,8 +66,8 @@ STEP_LIMIT = 25_000_000
 
 
 class TooLarge(NotImplementedError):
-    """A core whose decision diagram needs more than ``STEP_LIMIT``
-    steps."""
+    """A core that takes more than ``STEP_LIMIT`` steps to work out from its
+    graph, or ``shannon.STEP_LIMIT`` from its minimal path sets."""
 
 
 #: Whether ``build``'s search runs compiled (``_bdd_kernel``, with numba

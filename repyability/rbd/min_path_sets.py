@@ -1,4 +1,3 @@
-import copy
 import itertools
 from typing import Hashable
 
@@ -12,15 +11,16 @@ def min_path_sets(
 ) -> list[set[Hashable]]:
     """Returns the minimal path sets for an RBDGraph up until curr_node
 
-    This is used as a recursive function in a memoised approach to solving
-    the k-out-of-n minimal path-set problem.
+    Each node's are worked out once, from those of the nodes before it (a
+    memoised approach to the k-out-of-n minimal path-set problem), however
+    long the chains between them.
 
     Parameters
     ----------
     rbd_graph : RBDGraph
         The complete RBDGraph
     curr_node : Hashable
-        The node to 'go up to', the first call should be the output_node
+        The node to 'go up to', such as the output_node
     solns : dict[Hashable, list[set]]
         The 'memo table' to prevent solving the same subproblem
 
@@ -31,60 +31,42 @@ def min_path_sets(
         (including consideration of the k-out-of-n behaviour)
     """
 
-    # Base case: if curr_node is the input_node then return the input_node
-    if rbd_graph.in_degree(curr_node) == 0:
-        ret_list = [{curr_node}]
-        # Store in the solns dict, and return
-        solns[curr_node] = copy.deepcopy(ret_list)
-        return ret_list
-
-    # Else, solve the subproblems
-    # all_subproblem_solns is like [[subproblem1_sets],[subproblem2_sets],...]
-    all_subproblem_solns: list[list[set[Hashable]]] = []
-    for in_node in rbd_graph.predecessors(curr_node):
-        # Get the subproblem soln (a list of minimal path-sets)
-        if in_node in solns:
-            # If it's already been solved, just used the memoised result
-            # Needs to be deepcopied so it doesn't affect solns[in_node]
-            subproblem_soln = copy.deepcopy(solns[in_node])
-        else:
-            # Otherwise go ahead and solve the subproblem
-            subproblem_soln = min_path_sets(
-                rbd_graph,
-                in_node,
-                solns,
-            )
-
-        # Add curr_node to each set
-        for s in subproblem_soln:
-            s.add(curr_node)
-
-        # Collect the subproblem solns, if there are any
-        # (subproblem_soln is non-empty)
-        # We don't want to add an empty list to all_subproblem_solns
-        # as it makes it simpler for the later steps
-        if subproblem_soln:
-            all_subproblem_solns.append(subproblem_soln)
-
-    # Get the curr_node's k value
-    k = rbd_graph.nodes[curr_node]["k"]
-
-    # Merge the subproblem solns to satisfy the curr_node's k requirement
-    # e.g. k = 1, just add all the sets to the ret_list
-    # e.g. k = 2, add all possible pairs across subproblems
-    #   i.e. if there's 2 subproblems, each with 2 minimal path-sets
-    #        (aa, ab, ba, bb) then merge the sets (aa+ba, aa+bb, ab+ba, ab+bb)
-
-    # Get all the necessary path-set combinations and discard non-minimal solns
-    merged_and_minimal_soln = merge_and_minimalise_subproblem_solns(
-        all_subproblem_solns, k
-    )
-
-    # Finally, memoise the solution to this curr_node problem, and return
-    if rbd_graph.out_degree(curr_node) > 1:
-        solns[curr_node] = copy.deepcopy(merged_and_minimal_soln)
-
-    return merged_and_minimal_soln
+    waiting = [curr_node]
+    while waiting:
+        node = waiting[-1]
+        before = list(rbd_graph.predecessors(node))
+        unsolved = [n for n in before if n not in solns]
+        if node in solns or unsolved:
+            # Solved by another way to it, or to solve once those before
+            # it are.
+            if node in solns:
+                waiting.pop()
+            else:
+                waiting.extend(unsolved)
+            continue
+        waiting.pop()
+        if not before:  # the input_node
+            solns[node] = [{node}]
+            continue
+        # Those of the nodes before it that have any, each set with the node
+        # in it: [[subproblem1_sets], [subproblem2_sets], ...]
+        subproblems = [
+            [s | {node} for s in solns[n]] for n in before if solns[n]
+        ]
+        # Merge them to satisfy the node's k requirement
+        # e.g. k = 1, just add all the sets to the list
+        # e.g. k = 2, add all possible pairs across subproblems
+        #   i.e. if there's 2 subproblems, each with 2 minimal path-sets
+        #        (aa, ab, ba, bb) then merge the sets
+        #        (aa+ba, aa+bb, ab+ba, ab+bb)
+        # and discard the non-minimal ones.
+        solns[node] = merge_and_minimalise_subproblem_solns(
+            subproblems, rbd_graph.nodes[node]["k"]
+        )
+        for n in before:
+            if rbd_graph.out_degree(n) == 1:
+                del solns[n]  # no other node needs them
+    return solns[curr_node]
 
 
 def get_node_in_combinations(n_in: int, k: int) -> list[tuple[int, ...]]:

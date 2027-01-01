@@ -42,11 +42,19 @@ distribution, whatever it is, and the model holds over the whole life; it
 agrees with the probability split to first order in ``Q``.
 """
 
-from itertools import combinations
-from itertools import combinations as subsets_of
-from itertools import product
+from itertools import combinations, product
 from math import comb
-from typing import Any, Collection, Dict, Hashable, List, Optional, Tuple
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    Hashable,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import numpy as np
 
@@ -161,6 +169,111 @@ def _event_outcomes(
     return _union_outcomes(members, *_event_causes(independent, causes, Q))
 
 
+#: The most members a group may have whose sets of members each have a cause
+#: of their own (``MGL``, ``AlphaFactor``): 16, as many as failure data are
+#: published for, is 65,519 causes, which take about four seconds to work out
+#: at each time, and half a gigabyte. One member more takes three times as
+#: long.
+MAX_TOLD_APART = 16
+
+#: How many values the sums over the sets of a group's members take at once
+#: (``_joined``, ``_ccf_modules.struck_gains``), which a processor's cache
+#: holds: one set of cases after another, so that a large group takes no
+#: more memory than its sets do.
+CHUNK = 1 << 16
+
+
+def _unions(fires: np.ndarray, holds: np.ndarray) -> np.ndarray:
+    """The probability of each set of members that independent causes fail
+    between them, from each cause's probability of firing ``fires`` and of
+    not ``holds``: the ``s``-th row of each is the set's whose members are
+    the bits of ``s`` (never fires, where the set has no cause).
+
+    The members are taken in turn. Knowing what the causes of the members so
+    far fail between them, a next member is spared if none of its own causes
+    fires; else what those fail is joined to what the others do
+    (``_joined``). So a group of ``m`` takes some ``3^m`` products, where
+    one cause after another would take ``4^m``, and nothing is subtracted, so
+    a small probability keeps its precision. On truth values (which causes
+    there are) it gives which sets there can be."""
+    members, tail = len(fires).bit_length() - 1, fires.shape[1:]
+    # For each set of the members still to come, what the causes of it and
+    # of members already taken fail of the latter: none of them is taken yet.
+    unions = np.ones((len(fires), 1, *tail), dtype=fires.dtype)
+    for n in range(members):
+        without, among = unions[0::2], unions[1::2].copy()
+        # The cause that fails the member and none of those before it.
+        alone = (slice(1, None, 2), 0)
+        rows = (-1, 2**n, *tail)
+        spared = among[:, 0] * holds.reshape(rows)[alone]
+        among[:, 0] = among[:, 0] * fires.reshape(rows)[alone]
+        unions = np.concatenate(
+            [without * spared[:, None], _joined(without, among)], axis=1
+        )
+    return unions[0]
+
+
+def _joined(one: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """The probability of each union of two independent random sets, from
+    theirs (a column for each set of members, by its bits). A member is in
+    the union if it is in the first set, whether or not it is in the second,
+    or in the second alone: so each member makes three cases, each a product
+    of the two."""
+    members = one.shape[1].bit_length() - 1
+    if members and one.size * 1.5**members > CHUNK:
+        (out, within), (other_out, other_within) = (
+            np.split(of, 2, axis=1) for of in (one, other)
+        )
+        neither = _joined(out, other_out)
+        first = _joined(within, other_out + other_within)
+        return np.concatenate(
+            [neither, first + _joined(out, other_within)], axis=1
+        )
+    for _ in range(members):
+        out, within = np.split(one, 2, axis=1)
+        other_out, other_within = np.split(other, 2, axis=1)
+        one = np.concatenate([out, within, out])
+        other = np.concatenate(
+            [other_out, other_out + other_within, other_within]
+        )
+    union = one * other
+    for _ in range(members):
+        neither, first, second = np.split(union, 3)
+        union = np.concatenate([neither, first + second], axis=1)
+    return union
+
+
+def _alike(members: Sequence, sets: Sequence[frozenset]) -> List[frozenset]:
+    """The members of a group by which of the causes that fail ``sets`` fail
+    them: those that the same ones do fail together whatever strikes, and
+    count as one (all of a beta-factor group's, however many they are)."""
+    alike: Dict[tuple, list] = {}
+    for member in members:
+        by = tuple(member in struck for struck in sets)
+        alike.setdefault(by, []).append(member)
+    return [frozenset(some) for some in alike.values()]
+
+
+def _rows(alike: Sequence[frozenset], sets: Iterable[Iterable]) -> List[int]:
+    """Each set of members as the row ``_unions`` keeps it in: a bit for each
+    of ``alike`` (see ``_alike``), which it holds whole or not at all."""
+    return [
+        sum(1 << i for i, some in enumerate(alike) if some <= struck)
+        for struck in map(frozenset, sets)
+    ]
+
+
+def _reached(
+    alike: Sequence[frozenset], sets: Iterable[Iterable]
+) -> np.ndarray:
+    """Whether each set of members (by its row, see ``_rows``) is what some
+    of the causes that fail ``sets`` fail between them: none of them, for the
+    empty set."""
+    causes = np.zeros(2 ** len(alike), dtype=bool)
+    causes[_rows(alike, sets)] = True
+    return _unions(causes, np.ones_like(causes))
+
+
 def _union_outcomes(
     members: tuple,
     q_independent: np.ndarray,
@@ -172,39 +285,47 @@ def _union_outcomes(
     together (mutually exclusive outcomes, the union of the causes that
     struck, smaller sets first, then in the members' order; none for the
     empty set), from each cause's probability of firing and of not, as
-    ``(members it fails, fires, holds)``, independently of the others.
-    Summed outcome by outcome, without differences, so a small
-    probability keeps its precision."""
-    zero = np.zeros_like(q_independent)
-    unions: Dict[frozenset, np.ndarray] = {
-        frozenset(): np.ones_like(q_independent)
-    }
-    for struck, fires, holds in fired:
-        after: Dict[frozenset, np.ndarray] = {}
-        for union, p in unions.items():
-            after[union] = after.get(union, zero) + p * holds
-            joined = union | struck
-            after[joined] = after.get(joined, zero) + p * fires
-        unions = after
-    del unions[frozenset()]
-    order = {member: i for i, member in enumerate(members)}
-    shocks = sorted(
-        unions.items(),
-        key=lambda item: (len(item[0]), sorted(order[m] for m in item[0])),
-    )
+    ``(members it fails, fires, holds)``, independently of the others (see
+    ``_unions``)."""
+    shape = np.shape(q_independent)
+    sets = [struck for struck, _, _ in fired]
+    alike = _alike(members, sets)
+    fires = np.zeros((2 ** len(alike), *shape))
+    holds = np.ones_like(fires)
+    for row, (_, fire, hold) in zip(_rows(alike, sets), fired):
+        fires[row], holds[row] = fire, hold
+    fires, holds = (x.reshape(len(x), -1) for x in (fires, holds))
+    step = max(1, 16 * CHUNK // 2 ** len(alike))
+    chances = np.concatenate(
+        [
+            _unions(fires[:, i : i + step], holds[:, i : i + step])
+            for i in range(0, max(1, fires.shape[1]), step)
+        ],
+        axis=1,
+    ).reshape(-1, *shape)
+    place = {member: i for i, member in enumerate(members)}
+    shocks = []
+    for row in np.flatnonzero(_reached(alike, sets)).tolist():
+        struck = [some for i, some in enumerate(alike) if row >> i & 1]
+        if struck:
+            shocks.append((frozenset().union(*struck), chances[row]))
+    shocks.sort(key=lambda x: (len(x[0]), sorted(place[m] for m in x[0])))
     return q_independent, r_independent, shocks
 
 
-def _alternating(h: Dict[frozenset, Any], S: frozenset, members: tuple) -> Any:
-    """The alternating sum of ``h`` over the subsets of ``S`` (a Moebius
-    inversion): what of ``h[S]`` no smaller set accounts for, where ``h`` of
-    a set is the sum over its subsets of what is their own."""
-    total: Any = 0.0
-    for k in range(len(S) + 1):
-        for subset in subsets_of(sorted(S, key=members.index), k):
-            sign = -1.0 if (len(S) - k) % 2 else 1.0
-            total = total + sign * h[frozenset(subset)]
-    return total
+def _over_subsets(values: np.ndarray, sign: float = 1.0) -> np.ndarray:
+    """For each set of members (a row, its place in binary saying which are
+    in it, as ``_rows`` has them), the sum of ``values`` over its subsets; or,
+    with a ``sign`` of -1, the alternating sum: what of a set's value no
+    smaller set accounts for, where it is such a sum (a Moebius inversion).
+    One member is taken after another: ``m 2^m`` sums for ``m`` of them."""
+    out = np.array(values, dtype=float)
+    half = len(out) // 2
+    while half:
+        pairs = out.reshape(-1, 2, half, *out.shape[1:])
+        pairs[:, 1] += sign * pairs[:, 0]
+        half //= 2
+    return out
 
 
 def _as_independent(
@@ -228,22 +349,24 @@ def _as_independent(
     failing), as no independent causes do the same then; and where one is
     so small beside ``h(S)`` that rounding would hide that it is."""
 
-    struck = {frozenset(subset): p for subset, p in shocks}
-    none = 1.0 - sum(struck.values())
+    alone = [frozenset((member,)) for member in members]
+    sets = [frozenset(struck) for struck in sets]
+    probabilities = [np.asarray(p, dtype=float) for _, p in shocks]
+    struck = np.zeros((2 ** len(members), *np.shape(q_independent)))
+    for row, p in zip(
+        _rows(alone, (frozenset(subset) for subset, _ in shocks)),
+        probabilities,
+    ):
+        struck[row] += p
+    none = 1.0 - struck.sum(axis=0)
     if np.any(none <= 0.0):
         return None
-    h: Dict[frozenset, Any] = {}
-    for k in range(len(members) + 1):
-        for subset in subsets_of(members, k):
-            within = frozenset(subset)
-            total = sum(p for S, p in struck.items() if S <= within)
-            h[within] = np.log1p(np.asarray(total, dtype=float) / none)
-    fired = []
-    for S in sets:
-        rate = _alternating(h, S, members)
-        if np.any(rate < 1e-9 * h[frozenset(S)]):
-            return None
-        fired.append((S, -np.expm1(-rate), np.exp(-rate)))
+    h = np.log1p(_over_subsets(struck) / none)
+    at = _rows(alone, sets)
+    rates, h = _over_subsets(h, -1.0)[at], h[at]
+    if np.any(rates < 1e-9 * h):
+        return None
+    fired = list(zip(sets, -np.expm1(-rates), np.exp(-rates)))
     return q_independent, r_independent, fired
 
 
@@ -319,35 +442,38 @@ class _Model:
             ],
         )
 
-    def _strikes(self, members, Q, R) -> Tuple[Any, List[Any]]:
-        """How fast the members' causes strike as their probability of
-        failing ``Q`` rises (``R`` that of surviving), where they have not
-        yet: each member's own, and each shared one as ``_fired`` has it,
-        whose probability of firing then rises at that times its probability
-        of not having fired. One that surely has fired strikes no more."""
-        members, (own, causes) = tuple(members), self._causes(members)
+    def _rate_of(self, c: float, Q, R) -> np.ndarray:
+        """How fast a cause of a fraction ``c`` of the members' failures (of
+        their probability of failing, or of their failure rate) strikes as
+        their probability of failing ``Q`` rises (``R`` that of surviving),
+        where it has not yet. One that surely has fired strikes no more."""
+        left = R if self.basis == "rate" else 1.0 - c * Q
+        return np.divide(c, left, out=np.zeros_like(Q), where=left > 0.0)
 
-        def rate(c: float) -> np.ndarray:
-            """That of a cause of a fraction ``c`` of the members' failures:
-            of their probability of failing, or of their failure rate."""
-            left = R if self.basis == "rate" else 1.0 - c * Q
-            return np.divide(c, left, out=np.zeros_like(Q), where=left > 0.0)
+    def _own_strikes(self, members, Q, R) -> np.ndarray:
+        """How fast each member's own cause strikes (see ``_rate_of``)."""
+        return self._rate_of(self._causes(members)[0], Q, R)
 
+    def _shared_strikes(self, members, Q, R) -> np.ndarray:
+        """How fast each shared cause strikes (a row each), as ``_fired`` has
+        it: its probability of firing rises at that times its probability of
+        not having fired."""
+        members, (_, causes) = tuple(members), self._causes(members)
         if not self._exclusive(members):
-            return rate(own), [rate(c) for _, c in causes]
+            return np.array([self._rate_of(c, Q, R) for _, c in causes])
         # The independent causes' accumulated rates are A_S, from h(T) =
         # log(1 + p_T / none) (see _as_independent), where p_T is a fraction
         # of Q and ``none`` one less the whole of them: so are how fast they
         # rise, from how fast h does.
         none = 1.0 - Q * sum(c for _, c in causes)
-        h = {}
-        for k in range(len(members) + 1):
-            for within in map(frozenset, subsets_of(members, k)):
-                c = sum(c for struck, c in causes if struck <= within)
-                h[within] = c / (none * (none + c * Q))
-        return rate(own), [
-            _alternating(h, struck, members) for struck, _ in causes
-        ]
+        at = _rows(
+            [frozenset((member,)) for member in members],
+            [struck for struck, _ in causes],
+        )
+        within = np.zeros((2 ** len(members), 1))
+        within[at, 0] = [c for _, c in causes]
+        within = _over_subsets(within)
+        return _over_subsets(within / (none * (none + within * Q)), -1.0)[at]
 
     def _no_shock(self, members, Q, R) -> np.ndarray:
         """The probability that no shared cause has struck, at the members'
@@ -745,7 +871,8 @@ class MGL(_SpecificSets):
     ----------
     *letters : float
         ``beta, gamma, delta, ...``, each in ``[0, 1]``; at least one. A group
-        of ``m`` members needs ``m - 1`` letters.
+        of ``m`` members needs ``m - 1`` letters, and may have up to 16
+        members (it has a cause for each set of them).
     basis : {"probability", "rate"}, optional
         What the letters split, by default ``"probability"`` (keyword
         only).
@@ -888,7 +1015,8 @@ class AlphaFactor(_SpecificSets):
     alphas : sequence of float
         ``alpha_1, ..., alpha_m``, each in ``[0, 1]``, summing to 1 (a
         rounded table's, summing to within 1% of 1, are scaled to 1); at
-        least two. A group of ``m`` members needs ``m`` alpha factors.
+        least two. A group of ``m`` members needs ``m`` alpha factors,
+        and may have up to 16 members (it has a cause for each set of them).
     testing : {"staggered", "non-staggered"}, optional
         The testing scheme the alpha factors were estimated under, by
         default ``"staggered"`` (keyword only).
@@ -1431,13 +1559,22 @@ def checked_groups(
                     f"{noun} {member!r} appears in more than one CCF group."
                 )
             seen.add(member)
+        m = len(group.members)
+        if isinstance(group.model, _SpecificSets) and m > MAX_TOLD_APART:
+            raise ValueError(
+                f"{group!r}: {type(group.model).__name__} has a cause for "
+                f"each set of the members, {2**m - m - 1:,} of them here, so "
+                f"it takes up to {MAX_TOLD_APART} members, got {m}. A "
+                "BetaFactor, whose one shared cause fails the whole group, "
+                "takes any number."
+            )
         if isinstance(group.model, Shocks):
             # Shocks add to the members' own lives, which may differ.
-            if len(group.members) > MAX_SHOCKED:
+            if m > MAX_SHOCKED:
                 raise ValueError(
                     f"{group!r}: a shock process has a cause for each set "
                     f"of its members, so it takes up to {MAX_SHOCKED}, "
-                    f"got {len(group.members)}."
+                    f"got {m}."
                 )
             continue
         try:

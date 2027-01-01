@@ -852,7 +852,8 @@ def compare_groups(d, groups, exact, whole, found):
     given = [CCFGroup(list(members), model) for members, model in groups]
 
     def work(way):
-        # As it chooses, all conditioned on, and all written out.
+        # As it chooses, all conditioned on, and all of a module that holds
+        # several written out (one alone is always conditioned on).
         for most in (_ccf_modules.COMBINATIONS, 10**9, 1):
             before, _ccf_modules.COMBINATIONS = _ccf_modules.COMBINATIONS, most
             try:

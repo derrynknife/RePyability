@@ -360,7 +360,10 @@ StandbyModel([bearing] * 4 + spares, k=4, dormancy_factor=0.5).analysis_routes()
   random mesh of 60 nodes and 345 links a few seconds. Every result is the
   same to rounding either way. To force
   one, set `repyability.rbd.modular.CORE_METHOD` to `"paths"` or `"bdd"`
-  (by default `"auto"`) before building the RBD.
+  (by default `"auto"`) before building the RBD. Path sets that would take
+  more than `repyability.rbd.shannon.STEP_LIMIT` steps to work out (10
+  million, about three seconds) give way to the decision diagram by
+  themselves, and are refused only where they were asked for.
 - **Too meshed to work out.** A core whose decision diagram would take
   more than `repyability.rbd.bdd.STEP_LIMIT` steps to build (25 million,
   some seconds: a random mesh of 70 nodes and 485 links needs more)

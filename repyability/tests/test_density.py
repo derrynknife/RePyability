@@ -196,22 +196,30 @@ def test_as_two_lives_that_fail_at_once_begin(system, offset):
 
 @pytest.mark.parametrize("written", [False, True])
 def test_as_a_group_begins(monkeypatch, written):
-    # Two in line that fail from 100 h on at 1e-3 an hour, a tenth of it
-    # together: 0.0019 an hour just after 100 h, and nothing before.
+    # Two pairs in line that fail from 100 h on at 1e-3 an hour each, a tenth
+    # of it a pair together: 0.0019 an hour for a pair just after 100 h, and
+    # nothing before.
     monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 0 if written else 64)
-    lives = {n: E([1e-3], gamma=100.0) for n in "ab"}
-    groups = [CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate"))]
-    tree = FaultTree({"top": ("or", ["a", "b"])}, lives, ccf_groups=groups)
-    diagram = NonRepairableRBD(joined("a", "b"), lives, ccf_groups=groups)
+    lives = {n: E([1e-3], gamma=100.0) for n in "abcd"}
+    groups = [
+        CCFGroup(p, BetaFactor(0.1, basis="rate"))
+        for p in (["a", "b"], ["c", "d"])
+    ]
+    tree = FaultTree({"top": ("or", list("abcd"))}, lives, ccf_groups=groups)
+    diagram = NonRepairableRBD(
+        itertools.pairwise("sabcdt"), lives, ccf_groups=groups
+    )
     for system in (diagram, tree):
-        assert system.df(100.0) == close(0.0019, rel=1e-12)
-        assert system.hf(100.0) == close(0.0019, rel=1e-12)
+        assert system.df(100.0) == close(0.0038, rel=1e-12)
+        assert system.hf(100.0) == close(0.0038, rel=1e-12)
         assert system.df(99.9999) == 0.0
-        right = 0.0019 * math.exp(-0.0019 * 50.0)
+        right = 0.0038 * math.exp(-0.0038 * 50.0)
         assert system.df(150.0) == close(right, rel=1e-12)
-    # It is the only part of the diagram's.
-    part = diagram.reliability_rate(100.0).node_rate[("a", "b")]
-    assert part == close(-0.0019, rel=1e-12)
+    # The pairs are the only parts of the diagram's.
+    parts = diagram.reliability_rate(100.0).node_rate
+    assert parts == close(
+        {("a", "b"): -0.0019, ("c", "d"): -0.0019}, rel=1e-12
+    )
 
 
 @pytest.mark.parametrize("shape, right", [(0.5, np.inf), (1.0, 1.0), (2.0, 0)])
@@ -501,16 +509,19 @@ def test_a_group_of_each_kind_of_component(
         )
 
 
-@pytest.mark.parametrize("written, passes", [(False, 10), (True, 2)])
-def test_what_a_density_takes(monkeypatch, written, passes):
-    # Three of a bridge's five in a group, whose causes have five outcomes
-    # between them: the bridge is gone down from its end to its parts twice
-    # in each (from the chances that it works and that it fails), or with
-    # the causes written out as events of their own, twice in all.
+@pytest.mark.parametrize("written", [False, True])
+def test_what_a_density_takes(monkeypatch, written):
+    # A bridge's five in two groups, whose causes have ten outcomes between
+    # them: the bridge is gone down from its end to its parts twice (from the
+    # chances that it works and that it fails), every outcome at once, or the
+    # causes written out as events of their own.
     monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 0 if written else 64)
     edges = [("s", "a"), ("s", "b"), ("a", "d"), ("b", "e"), ("a", "c")]
     edges += [("b", "c"), ("c", "d"), ("c", "e"), ("d", "t"), ("e", "t")]
-    groups = [CCFGroup(["a", "b", "c"], MGL(0.2, 0.3))]
+    groups = [
+        CCFGroup(["a", "b", "c"], MGL(0.2, 0.3)),
+        CCFGroup(["d", "e"], BetaFactor(0.1)),
+    ]
     lives = {n: W([1000.0, 1.5]) for n in "abcde"}
     rbd = NonRepairableRBD(edges, lives, ccf_groups=groups)
     made = []
@@ -523,7 +534,7 @@ def test_what_a_density_takes(monkeypatch, written, passes):
     monkeypatch.setattr(Decomposition, "_core_gradient", counted)
     x = np.array([100.0, 900.0])
     density = rbd.df(x)
-    assert len(made) == passes
+    assert len(made) == 2
     h = 1e-4 * x
     change = (rbd.sf(x - h) - rbd.sf(x + h)) / (2 * h)
     np.testing.assert_allclose(density, change, rtol=1e-6)

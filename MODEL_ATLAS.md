@@ -576,6 +576,9 @@ left out here.
   three.
 - **Diagrams too meshed for a decision diagram** (`bdd.STEP_LIMIT`) are
   simulated only.
+- **Large common-cause groups**: one whose sets of members each have a cause
+  takes up to 16 members, and several that meet in one part of a structure up
+  to about a million combinations of what their causes fail.
 - **On the calendar:** the value for ever of a service whose failures are
   simulated, and a system's discounted ranges where a cost falls at no
   event the runs count (a call-out crew's fee, a set-up, a calendar

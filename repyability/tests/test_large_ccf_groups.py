@@ -1,0 +1,334 @@
+"""Large common-cause groups.
+
+A group whose every set of members has a cause of its own (``MGL``,
+``AlphaFactor``) has some ``2^m`` causes for ``m`` members. Alone in its part
+of a structure it is conditioned on, its outcomes only added up; several that
+meet are written out as events, where the structure is then simple enough, or
+conditioned on together, up to a limit. Each value here is held to one worked
+out from the parts alike, in numbers of 80 digits: with ``j`` of them chosen,
+the chance that no cause touches any is a product over the sizes of cause,
+and the chance that at least so many work is a sum of such products.
+"""
+
+import itertools
+import random
+import warnings
+from decimal import Decimal, localcontext
+from fractions import Fraction
+from math import comb
+
+import networkx as nx
+import numpy as np
+import pytest
+import surpyval as surv
+
+from repyability import (
+    MGL,
+    AlphaFactor,
+    BetaFactor,
+    CCFGroup,
+    FaultTree,
+    NonRepairableRBD,
+    PhasedMission,
+    RepairableRBD,
+)
+from repyability.rbd import _ccf_modules, bdd, ccf, modular, shannon
+from repyability.rbd.min_path_sets import min_path_sets
+from repyability.tests.test_analysis_routes import (
+    FAULT_TREE_CALLS,
+    NONREPAIRABLE_CALLS,
+)
+
+pytestmark = pytest.mark.filterwarnings("ignore:Common-cause group")
+
+E = surv.Exponential.from_params
+RATE = 1e-3
+
+
+def letters(m: int) -> list:
+    return [0.2] + [0.4] * (m - 2)
+
+
+def model(m: int, how: str) -> MGL:
+    if how == "rate":
+        return MGL(*letters(m), basis="rate")
+    return MGL(*letters(m), shocks=how)
+
+
+def shares(m: int) -> list:
+    """What each set of ``k`` members' own cause has of a member's failures,
+    for ``k`` of 1 to ``m``, by the multiple Greek letters' definition."""
+    rho = [Decimal(1), *map(Decimal, letters(m)), Decimal(0)]
+    out, so_far = [], Decimal(1)
+    for k in range(1, m + 1):
+        so_far *= rho[k - 1]
+        out.append(so_far * (1 - rho[k]) / comb(m - 1, k - 1))
+    return out
+
+
+def untouched(m: int, j: int, how: str, t: float) -> tuple:
+    """The chance that ``j`` chosen of ``m`` alike all work at ``t``, and how
+    fast it changes."""
+    rate, t_ = Decimal(RATE), Decimal(t)
+    still = (-rate * t_).exp()
+    Q, rise = 1 - still, rate * still
+    c = shares(m)
+    touching = [0, *(comb(m, k) - comb(m - j, k) for k in range(1, m + 1))]
+    if how == "rate":
+        # Each cause strikes at its share of the rate.
+        total = rate * sum(c[k - 1] * touching[k] for k in range(1, m + 1))
+        chance = (-total * t_).exp()
+        return chance, -total * chance
+    if how == "exclusive":
+        # Each one's own cause, and not the one of the others that strikes.
+        own, change = (1 - c[0] * Q) ** j, Decimal(0)
+        if j:
+            change = -j * c[0] * rise * (1 - c[0] * Q) ** (j - 1)
+        hit = sum(c[k - 1] * touching[k] for k in range(2, m + 1))
+        return own * (1 - hit * Q), change * (1 - hit * Q) - own * hit * rise
+    chance, slope = Decimal(1), Decimal(0)
+    for k in range(1, m + 1):
+        holds = 1 - c[k - 1] * Q
+        chance *= holds ** touching[k]
+        slope -= touching[k] * c[k - 1] * rise / holds
+    return chance, chance * slope
+
+
+def fails(m: int, k: int, how: str, t: float, groups: int = 1) -> tuple:
+    """The chance that fewer than ``k`` of ``m`` work at ``t``, each a part of
+    every one of ``groups`` groups in line, and its density."""
+    with localcontext() as context:
+        context.prec = 80
+        works = slope = Decimal(0)
+        for j in range(k, m + 1):
+            # Of the numbers of ways to choose j that work: at least k do.
+            ways = (-1) ** (j - k) * comb(j - 1, k - 1) * comb(m, j)
+            chance, change = untouched(m, j, how, t)
+            works += ways * chance**groups
+            slope += ways * groups * change * chance ** (groups - 1)
+        return float(1 - works), float(-slope)
+
+
+def lines(m: int, k: int, how: str, groups: int = 1, **options):
+    """``k`` needed of ``m`` lines, each of one part of every group."""
+    parts = [[f"{kind}{i}" for i in range(m)] for kind in "abc"[:groups]]
+    edges = [("s", part) for part in parts[0]]
+    edges += [e for one, two in zip(parts, parts[1:]) for e in zip(one, two)]
+    edges += [(part, "t") for part in parts[-1]]
+    return NonRepairableRBD(
+        edges,
+        {part: E([RATE]) for group in parts for part in group},
+        k={"t": k},
+        ccf_groups=[CCFGroup(group, model(m, how)) for group in parts],
+        **options,
+    )
+
+
+def tree(m: int, k: int, how: str, groups: int = 1) -> FaultTree:
+    parts = [[f"{kind}{i}" for i in range(m)] for kind in "abc"[:groups]]
+    gates = {f"line {i}": ("or", list(of)) for i, of in enumerate(zip(*parts))}
+    gates["top"] = ("vote", m - k + 1, list(gates))
+    return FaultTree(
+        gates,
+        {part: E([RATE]) for group in parts for part in group},
+        ccf_groups=[CCFGroup(group, model(m, how)) for group in parts],
+    )
+
+
+def close(value):
+    return pytest.approx(value, rel=1e-11, abs=0.0)
+
+
+@pytest.mark.parametrize("how", ["independent", "exclusive", "rate"])
+@pytest.mark.parametrize(
+    "m, k", [(3, 2), (9, 1), (9, 2), (9, 3), (9, 8), (11, 10), (13, 2)]
+)
+def test_one_group_of_any_size(m, k, how):
+    for system in (lines(m, k, how), tree(m, k, how)):
+        for t in (1.0, 250.0):
+            failed, density = fails(m, k, how, t)
+            assert system.ff(t) == close(failed)
+            assert system.df(t) == close(density)
+
+
+@pytest.mark.parametrize("m, k, groups", [(8, 2, 2), (8, 7, 2), (5, 2, 3)])
+@pytest.mark.parametrize("how", ["independent", "exclusive", "rate"])
+def test_large_groups_that_meet(m, k, groups, how):
+    system = lines(m, k, how, groups)
+    for t in (1.0, 250.0):
+        failed, density = fails(m, k, how, t, groups)
+        assert system.ff(t) == close(failed)
+        assert system.df(t) == close(density)
+
+
+def test_a_group_of_one_cause_takes_any_number():
+    # Forty, thirty needed: a tenth of each one's failures is the group's.
+    parts = [f"a{i}" for i in range(40)]
+    system = NonRepairableRBD(
+        [("s", a) for a in parts] + [(a, "t") for a in parts],
+        {a: E([RATE]) for a in parts},
+        k={"t": 30},
+        ccf_groups=[CCFGroup(parts, BetaFactor(0.1, basis="rate"))],
+    )
+    with localcontext() as context:
+        context.prec = 60
+        one = (-Decimal(RATE) * 9 / 10 * 100).exp()
+        works = (-Decimal(RATE) / 10 * 100).exp() * sum(
+            comb(40, j) * one**j * (1 - one) ** (40 - j) for j in range(30, 41)
+        )
+        assert system.ff(100.0) == close(float(1 - works))
+
+
+def seventeen(kind):
+    parts = [f"a{i}" for i in range(17)]
+    lives = {a: E([RATE]) for a in parts}
+    edges = [("s", a) for a in parts] + [(a, "t") for a in parts]
+    groups = [CCFGroup(parts, MGL(*letters(17), basis="rate"))]
+    if kind == "diagram":
+        return NonRepairableRBD(edges, lives, ccf_groups=groups)
+    if kind == "tree":
+        return FaultTree({"top": ("and", parts)}, lives, ccf_groups=groups)
+    if kind == "mission":
+        diagram = NonRepairableRBD(edges, lives)
+        return PhasedMission([("only", 1.0, diagram)], ccf_groups=groups)
+    repaired = {
+        a: {"reliability": life, "repairability": E([1.0])}
+        for a, life in lives.items()
+    }
+    return RepairableRBD(edges, repaired, ccf_groups=groups)
+
+
+@pytest.mark.parametrize("kind", ["diagram", "tree", "repaired", "mission"])
+def test_a_group_of_too_many_told_apart_is_refused(kind):
+    # Before its 131,054 causes are listed.
+    assert ccf.MAX_TOLD_APART == 16
+    with pytest.raises(ValueError, match="131,054 .* up to 16 .* BetaFactor"):
+        seventeen(kind)
+
+
+def answers(system, calls) -> dict:
+    """What each analysis says: None if it gives a value, or its refusal."""
+    out = {}
+    for name, call in calls.items():
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                call(system)
+            out[name] = None
+        except NotImplementedError as error:
+            out[name] = str(error)
+        except (ValueError, AssertionError):
+            continue  # what the call asks for is not on this system
+    return out
+
+
+@pytest.mark.parametrize("build", [lines, tree], ids=["diagram", "tree"])
+@pytest.mark.parametrize("how", ["independent", "rate"])
+@pytest.mark.parametrize("written", [False, True], ids=["given", "written"])
+def test_too_many_combinations_are_refused_and_reported(
+    monkeypatch, build, how, written
+):
+    # Two groups of four, 12 outcomes each: past a limit of 100 between them.
+    # Written out as events they are worked out, but for what takes the
+    # minimal cut sets, which cannot be.
+    monkeypatch.setattr(_ccf_modules, "MOST_COMBINATIONS", 100)
+    if not written:
+        monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 10**9)
+    system = build(4, 3, how, 2)
+    calls = FAULT_TREE_CALLS if build is tree else NONREPAIRABLE_CALLS
+    routes = system.analysis_routes()
+    refused = set()
+    for name, said in answers(system, calls).items():
+        route = routes[name]
+        assert (route.route == "refused") == (said is not None), name
+        if said is not None:
+            assert route.reason == said
+            if "144 combinations" in said:
+                assert "more than the 100" in said and "BetaFactor" in said
+                refused.add(name)
+    if written:
+        assert refused == {"fussell_vesely"}
+        assert system.ff(250.0) == close(fails(4, 3, how, 250.0, 2)[0])
+    else:
+        assert {"ff", "sf", "df", "birnbaum_importance"} <= refused
+        assert "structural_importance" not in refused
+        if build is lines:
+            assert not system.is_analytically_solvable()
+
+
+def test_path_sets_past_their_limit_give_way_to_the_decision_diagram(
+    monkeypatch,
+):
+    # Two groups of six over six lines, two needed: each line's path holds
+    # every cause that strikes one of its two parts.
+    whole = lines(6, 2, "independent", 2)
+    kept = whole.ff(250.0)
+    assert kept == close(fails(6, 2, "independent", 250.0, 2)[0])
+    asked = []
+    build = bdd.build
+
+    def noted(*args, **kwargs):
+        asked.append(1)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(bdd, "build", noted)
+    monkeypatch.setattr(shannon, "STEP_LIMIT", 100)
+    assert lines(6, 2, "independent", 2).ff(250.0) == close(kept)
+    assert asked
+    monkeypatch.setattr(modular, "CORE_METHOD", "paths")
+    with pytest.raises(bdd.TooLarge, match="takes more than 100 steps"):
+        sets = [frozenset(s) for s in itertools.combinations(range(12), 6)]
+        shannon._shannon_plan(sets)
+
+
+def test_a_line_of_thousands_has_its_path():
+    chain = nx.DiGraph(itertools.pairwise(range(5000)))
+    nx.set_node_attributes(chain, 1, "k")
+    paths = min_path_sets(chain, 4999, {})
+    assert set(map(frozenset, paths)) == {frozenset(range(5000))}
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_what_causes_fail_between_them(seed):
+    # Causes of any sets of five, whole alike or not: every way for them to
+    # have fired or not, in fractions.
+    rng = random.Random(seed)
+    members = tuple("abcde")
+    every = [
+        frozenset(s)
+        for k in range(2, 6)
+        for s in itertools.combinations(members, k)
+    ]
+    sets = rng.sample(every, rng.randint(1, 8))
+    fired = [rng.choice([0.0, 1.0, rng.random(), 1e-9]) for _ in sets]
+    chances: dict = {}
+    for ways in itertools.product((False, True), repeat=len(sets)):
+        chance = Fraction(1)
+        for way, p in zip(ways, fired):
+            chance *= Fraction(p) if way else Fraction(1.0 - p)
+        struck = frozenset().union(*itertools.compress(sets, ways))
+        chances[struck] = chances.get(struck, 0) + chance
+    causes = [
+        (s, np.array([p]), np.array([1.0 - p])) for s, p in zip(sets, fired)
+    ]
+    *_, shocks = ccf._union_outcomes(
+        members, np.array([0.0]), np.array([1.0]), causes
+    )
+    got = {struck: float(p[0]) for struck, p in shocks}
+    assert got == {
+        struck: pytest.approx(float(p), rel=1e-14, abs=0.0)
+        for struck, p in chances.items()
+        if struck
+    }
+
+
+def test_members_the_same_causes_fail_are_taken_as_one():
+    pairs = [frozenset("ab"), frozenset("abcd"), frozenset("cd")]
+    assert ccf._alike("abcde", pairs) == [
+        frozenset("ab"),
+        frozenset("cd"),
+        frozenset("e"),
+    ]
+    # An alpha-factor model has a cause for every set.
+    causes = AlphaFactor([0.9, 0.05, 0.05])._cause_sets("abc")
+    assert len(ccf._alike("abc", causes)) == 3
