@@ -6,13 +6,13 @@ independent of every other node, so each group is conditioned on only
 within the smallest module holding its members: groups in separate
 modules cost a sum, where splitting each time by every combination of
 every group's states doubled the memory per group (ten groups killed the
-process). The reference here is that split (``_with_ccf_groups``, which
-the capacity distribution and the allocations still use), under which the
-nodes are independent: the values worked out module by module must be
-its, to rounding.
+process), or, where its members are alike, how many of them are down is
+counted. The reference here is that split (``_with_ccf_groups``, which
+the allocations still use, and the capacity for members that are not
+alike), under which the nodes are independent: the values worked out module
+by module must be its, to rounding.
 """
 
-import copy
 import itertools
 import random
 
@@ -28,7 +28,13 @@ from repyability import (
     PerfectReliability,
     RepairableRBD,
 )
-from repyability.rbd import _ccf_chain, _ccf_groups, _ccf_modules, _long_run
+from repyability.rbd import (
+    _ccf_chain,
+    _ccf_groups,
+    _ccf_modules,
+    _long_run,
+    _windows,
+)
 from repyability.rbd.rbd import RBD
 from repyability.tests._work import growth
 
@@ -61,6 +67,23 @@ def split(rbd, working=(), broken=()):
         rbd, times, p, q, weights
     )
     return p, q, weights, index
+
+
+def split_at(system, values, x, tables=None):
+    """The times ``x`` of a ``GroupsSystem`` split by every combination of
+    its groups' states (``tables``, by default the chains' own): the nodes'
+    probabilities of working, and the points' weights and times."""
+    p, _, weights, index = _ccf_groups._with_ccf_groups(
+        system.rbd,
+        x,
+        _windows._filled(
+            system.rbd, values, len(x), system.working, system.broken
+        ),
+        None,
+        np.ones(len(x)),
+        tables or [group.states(x) for group in system.groups],
+    )
+    return p, weights, index
 
 
 def members_measure(rbd, measure, p, q, weights, index, kind="failure"):
@@ -473,16 +496,6 @@ def test_random_diagrams_agree(seed):
     agree(random_diagram(random.Random(seed)))
 
 
-class Held:
-    """A group whose members' joint states are given."""
-
-    def __init__(self, states):
-        self.given, self.members = states, states.members
-
-    def states(self, x):
-        return self.given
-
-
 def test_over_time_agrees_with_every_combination():
     # The groups' system over time, against the times split by every
     # combination (as GroupsSystem evaluated it before #218).
@@ -492,14 +505,14 @@ def test_over_time_agrees_with_every_combination():
         values = {n: c.at(x) for n, c in curve.curves.items()}
         system = curve.system
         importance, up, down, rate, own = system.evaluate(values, x)
-        probabilities, weights, index = system.split(values, x)
+        probabilities, weights, index = split_at(system, values, x)
         # The joint importance at the times, each pair conditioned on its
         # states in the split (#317), the curves followed to the last time
         # as the measure follows them.
         joint = rbd.joint_importance(x=x)
         to_last = _ccf_groups._groups_curve(rbd, float(x.max()))
         at_x = {n: c.at(x) for n, c in to_last.curves.items()}
-        p, w, i = to_last.system.split(at_x, x)
+        p, w, i = split_at(to_last.system, at_x, x)
         q = {n: 1.0 - v for n, v in p.items()}
         for pair in chosen_pairs(rbd):
             for k in range(len(x)):
@@ -554,9 +567,7 @@ def test_over_time_agrees_with_every_combination():
                 tables[number] = states._replace(
                     down=down[None, :], probabilities=np.ones((len(x), 1))
                 )
-                only = copy.copy(system)
-                only.groups = [Held(states) for states in tables]
-                p, w, i = only.split(values, x)
+                p, w, i = split_at(system, values, x, tables)
                 want = np.bincount(i, w * rbd._system_unreliability(p), len(x))
                 np.testing.assert_allclose(given[:, at], want, rtol=1e-12)
             tables[number] = states
@@ -565,8 +576,8 @@ def test_over_time_agrees_with_every_combination():
 def test_an_owner_with_too_many_combinations_refuses_first(monkeypatch):
     # Kinds of components across trains meet in one module: their groups'
     # combinations multiply there where the trains' are tested at different
-    # times, and past the limit it refuses before working anything out, saying what
-    # to do.
+    # times, and past the limit it refuses before working anything out,
+    # saying what to do.
     monkeypatch.setattr(_ccf_modules, "POINTS", 1000)
     alike = trains(4, 3, life=lambda k: hidden(1e-3, 120.0))
     nodes = {
@@ -591,15 +602,35 @@ def test_an_owner_with_too_many_combinations_refuses_first(monkeypatch):
 
 
 def test_the_split_refuses_before_building_it(monkeypatch):
-    # The capacity distribution still takes every combination at once: it
-    # refuses where they would be too many, rather than run out of memory.
+    # The capacity distribution takes every combination of members tested at
+    # different times at once: it refuses where they would be too many, rather
+    # than run out of memory.
     monkeypatch.setattr(_ccf_chain, "SPLIT_VALUES", 10_000)
-    rbd = pairs(6, capacity={f"{x}{i}": 1.0 for x in "ab" for i in range(6)})
+    alike = pairs(6, capacity={f"{x}{i}": 1.0 for x in "ab" for i in range(6)})
+    nodes = {
+        name: {
+            "reliability": E([1e-3]),
+            "repairability": "instant",
+            "inspection": {
+                "interval": 100.0,
+                "offset": 50.0 * (name[0] == "b"),
+            },
+        }
+        for name in alike._init_args["components"]
+    }
+    rbd = RepairableRBD(
+        alike._init_args["edges"],
+        nodes,
+        ccf_groups=alike.ccf_groups,
+        capacity=alike.capacity,
+    )
     with pytest.raises(
         NotImplementedError,
         match="The capacity distribution takes every combination",
     ):
         rbd.capacity_distribution()
+    # Members alike are counted.
+    alike.capacity_distribution()
     # The long-run values do not split, so do not refuse.
     rbd.mean_unavailability()
 

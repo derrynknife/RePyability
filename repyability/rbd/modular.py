@@ -174,12 +174,23 @@ class FlowGraph:
                 )
             ends = _minimal_sets(p for u in self.sink_preds for p in paths[u])
             order = {v: i for i, v in enumerate(self.vertices)}
+            try:
+                plan = _shannon_plan(ends)
+            except bdd.TooLarge as error:
+                raise bdd.TooLarge(
+                    "The diagram is too meshed for its capacity to be worked "
+                    "out: its minimal cut sets take more than "
+                    f"{shannon.STEP_LIMIT:,} steps to find "
+                    "(repyability.rbd.shannon.STEP_LIMIT). Work out the "
+                    "capacity of its parts instead, or, where a shock of a "
+                    "large group is held, hold none."
+                ) from error
             self._cuts = (
                 []
                 if frozenset() in ends
                 else sorted(
                     tuple(sorted(cut, key=order.__getitem__))
-                    for cut in _minimal_cut_sets(_shannon_plan(ends))
+                    for cut in _minimal_cut_sets(plan)
                 )
             )
         return self._cuts
