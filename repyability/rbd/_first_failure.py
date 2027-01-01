@@ -413,7 +413,7 @@ def _groups_fit(rbd) -> None:
                 )
 
 
-def _member_rates(rbd) -> Dict[Any, tuple]:
+def member_rates(rbd) -> Dict[Any, tuple]:
     """The failure and repair rates of the common-cause groups' members."""
     return {
         member: (
@@ -425,13 +425,13 @@ def _member_rates(rbd) -> Dict[Any, tuple]:
     }
 
 
-def _causes(rbd, nodes: list) -> Tuple[Dict[Any, float], List[tuple]]:
+def causes(rbd, nodes: list) -> Tuple[Dict[Any, float], List[tuple]]:
     """The common-cause groups' causes over the chain's ``nodes`` (see
     ``_crews._crew_causes``): each member's own cause's rate, and the
     shared causes."""
     if not rbd.ccf_groups:
         return {}, []
-    return _crews._crew_causes(rbd, nodes, _member_rates(rbd))
+    return _crews._crew_causes(rbd, nodes, member_rates(rbd))
 
 
 def _group(rbd, node, start=None) -> tuple:
@@ -640,7 +640,7 @@ def _own_phases(rbd, nodes: list, states: dict) -> Optional[list]:
     ``_phase_type.exact``), and so has every crew's delay; None otherwise.
     A common-cause group's member fails on its own at its own cause's
     rate."""
-    own = _causes(rbd, nodes)[0]
+    own = causes(rbd, nodes)[0]
     if any(
         delay is not None and _phase_type.exact(delay) is None
         for delay in _crews._delays(rbd)
@@ -685,16 +685,18 @@ class _Runs(NamedTuple):
     longest: float
 
 
-def _runs(rbd, states: dict, every: list) -> _Runs:
-    """The components of a series factor, those of ``every``, from their
-    ``states``. Raise ``Unaffordable`` if they come to too many places."""
-    groups = [node for node in every if node in rbd._standby]
-    nodes = [node for node in every if node not in rbd._standby]
-    own, shared = _causes(rbd, nodes)
+def told_apart(
+    rbd, nodes: list, states: dict, broken=(), for_ever: bool = False
+) -> Tuple[List[_any_lives.Unit], _any_lives.Told]:
+    """The ``nodes`` from their ``states``, as their lives and repairs are
+    followed, and the chain of them all told apart, with those ``broken``
+    held down; with ``for_ever``, after so long that none is in its first
+    life. Raise ``Unaffordable`` if they come to too many states."""
+    own, shared = causes(rbd, nodes)
     starts = _starts.joint([states.get(node) for node in nodes])
     ties = None
     if rbd._ties is not None:
-        ties = Ties(nodes, rbd.dependencies)
+        ties = Ties(nodes, rbd.dependencies, broken)
     times, takes = _kept(time_of), _kept(begun)
     units = [
         _unit(
@@ -709,10 +711,11 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
             ),
             times,
             takes,
+            for_ever,
         )
         for i, node in enumerate(nodes)
     ]
-    told = _any_lives.told_apart(
+    return units, _any_lives.told_apart(
         units,
         [rbd._priority.get(node, 0.0) for node in nodes],
         _crew_count(rbd),
@@ -721,6 +724,14 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
         starts,
         ties,
     )
+
+
+def _runs(rbd, states: dict, every: list) -> _Runs:
+    """The components of a series factor, those of ``every``, from their
+    ``states``. Raise ``Unaffordable`` if they come to too many places."""
+    groups = [node for node in every if node in rbd._standby]
+    nodes = [node for node in every if node not in rbd._standby]
+    units, told = told_apart(rbd, nodes, states)
     for node in groups:
         chain, first = _group(rbd, node, states.get(node))
         told, unit = _any_lives.beside(told, chain, first)
@@ -742,17 +753,8 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
 
     return _Runs(
         units,
-        _any_lives.places(told, _alike(rbd, list(order), states), works),
-        max(
-            (
-                time.typical / unit.fastest
-                for unit in units
-                if unit.fastest
-                for time in unit.times[: unit.lives]
-                if not time.rate and time.typical < math.inf
-            ),
-            default=0.0,
-        ),
+        _any_lives.places(told, alike_to(rbd, list(order), states), works),
+        _any_lives.longest(units),
     )
 
 
@@ -798,12 +800,14 @@ def _unit(
     fastest: float,
     times: Callable,
     takes: Callable,
+    for_ever: bool = False,
 ) -> _any_lives.Unit:
     """Component ``node``, from its ``state`` (None: new), as its lives and
     repairs are followed: a common-cause group's member fails on its own at
     its ``own`` cause's rate; and ``fastest``, if not 0, is how much faster
     than the clock others may make its lives run. ``times`` and ``takes`` are
-    ``time_of`` and ``begun``, kept (``_kept``)."""
+    ``time_of`` and ``begun``, kept (``_kept``). ``for_ever``, it has lived
+    so long that its first life is as any other."""
     component = rbd.components[node]
     later = at_rate(own) if own is not None else times(component.reliability)
     first, gone = later, 0.0
@@ -818,7 +822,7 @@ def _unit(
         gone = float(state.down_for)
     lives: List[Time] = []
     known: Tuple[int, ...] = ()
-    if fastest or first.rate:
+    if fastest or first.rate or for_ever:
         _kind(lives, first)
         _kind(lives, later)
     else:
@@ -893,10 +897,13 @@ def _kind(each: List[Time], time: Time) -> int:
     return len(each) - 1
 
 
-def _alike(rbd, nodes: list, states: dict) -> List[int]:
+def alike_to(
+    rbd, nodes: list, states: dict, anywhere: bool = False
+) -> List[int]:
     """For each of ``nodes``, the first that it could change places with:
-    of the same life, repair, priority and state, beside it in the structure,
-    and in no common-cause group and no dependency."""
+    of the same life, repair, priority and state, beside it in the structure
+    (``anywhere`` in it, for what does not ask when the system fails), and in
+    no common-cause group and no dependency."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
     same = NonRepairableRBD._same_model
@@ -916,8 +923,7 @@ def _alike(rbd, nodes: list, states: dict) -> List[int]:
         one, other = rbd.components[a], rbd.components[b]
         return (
             not apart & {a, b}
-            and a in under
-            and under.get(b) == under[a]
+            and (anywhere or (a in under and under.get(b) == under[a]))
             and rbd._priority.get(a, 0.0) == rbd._priority.get(b, 0.0)
             and states.get(a) == states.get(b)
             and same(one.reliability, other.reliability)
@@ -1232,7 +1238,7 @@ class _Absorbing:
         nodes = [node for node in every if node not in rbd._standby]
         named = {node: states[node] for node in every if node in states}
         _overrides.refuse_in_chain(named)
-        shared = _causes(rbd, nodes)[1]
+        shared = causes(rbd, nodes)[1]
         times = _own_phases(rbd, nodes, named)
         stationary = [node for node, s in named.items() if s.stationary]
         if stationary:

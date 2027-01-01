@@ -142,6 +142,21 @@ class Unit(NamedTuple):
     job: crew_chain.Job
 
 
+def longest(units: Sequence[Unit]) -> float:
+    """Up to which time the lives of the ``units`` that others change are all
+    but over (0 with none)."""
+    return max(
+        (
+            time.typical / unit.fastest
+            for unit in units
+            if unit.fastest
+            for time in unit.times[: unit.lives]
+            if not time.rate and time.typical < math.inf
+        ),
+        default=0.0,
+    )
+
+
 def kinds(count: int) -> Phases:
     """So many kinds of run as the crews' chain takes them: the last is the
     one that begins anew."""
@@ -156,8 +171,9 @@ class Told(NamedTuple):
     that each (columns) is in in each state (-1: it waits), and whether that
     is a life; who waits, in order; the chances of starting in the first
     states; and the moves: from, to, their rate for a run that ends, whose
-    run it is (-1: a shared cause strikes), and which of the ``causes`` (the
-    components that fail together) it is, if a failure."""
+    run it is (-1: a shared cause strikes), which of the ``causes`` (the
+    components that fail together) it is, if a failure, and how many times
+    it ``calls`` a call-out crew."""
 
     kinds: np.ndarray
     up: np.ndarray
@@ -169,6 +185,7 @@ class Told(NamedTuple):
     whose: np.ndarray
     strikes: np.ndarray
     causes: List[Tuple[int, ...]]
+    calls: np.ndarray
 
 
 def told_apart(
@@ -183,7 +200,7 @@ def told_apart(
     """The crews' chain of the ``units``, from the ``starts``: each a chance
     and those down then."""
     chances, down = zip(*starts)
-    states, source, target, rate, whose, _, phases, strikes, causes = (
+    states, source, target, rate, whose, calls, phases, strikes, causes = (
         crew_chain._enumerate(
             [unit.life for unit in units],
             [unit.job for unit in units],
@@ -220,6 +237,7 @@ def told_apart(
         np.where(owner < len(units), owner, -1),
         np.array(strikes, dtype=np.intp),
         causes,
+        np.array(calls, dtype=float),
     )
 
 
@@ -251,6 +269,7 @@ def beside(told: Told, chain, first: np.ndarray) -> Tuple[Told, Unit]:
         np.append(told.whose.repeat(count), np.full(more, unit)),
         np.append(told.strikes.repeat(count), np.full(more, -1)),
         told.causes,
+        np.append(told.calls.repeat(count), np.zeros(more)),
     )
     return after, Unit(
         [at_rate(rate) for rate in leaves],
@@ -279,11 +298,57 @@ class Move(NamedTuple):
 class Places(NamedTuple):
     """The states the system is up in, alike components counted: how many
     there are in each kind of run, the moves between them, and the chances
-    of starting in them."""
+    of starting in them; and the place of each of them as it is
+    ``counted``."""
 
     runs: List[Tuple[Tuple[Kind, int], ...]]
     moves: List[Move]
     starts: Dict[int, float]
+    index: Dict[tuple, int]
+
+
+def counted(told: Told, alike: Sequence[int], state: int) -> tuple:
+    """A state with every component told apart as its place is known: how
+    many of those ``alike`` are in each kind of run, and who waits."""
+    runs = Counter(
+        (alike[i], int(kind))
+        for i, kind in enumerate(told.kinds[state])
+        if kind >= 0
+    )
+    return tuple(sorted(runs.items())), tuple(
+        alike[i] for i in told.queues[state]
+    )
+
+
+def moved(
+    told: Told,
+    alike: Sequence[int],
+    k: int,
+    source: int,
+    target: Optional[int],
+) -> Move:
+    """The ``k``-th move with every component told apart, as one from the
+    place ``source`` to the place ``target``."""
+    before, after = (
+        told.kinds[each[k]] for each in (told.source, told.target)
+    )
+    own = int(told.whose[k])
+    struck = {own}
+    if told.strikes[k] >= 0:
+        up = told.up[told.source[k]]
+        struck = {i for i in told.causes[told.strikes[k]] if up[i]}
+    return Move(
+        source,
+        target,
+        float(told.rate[k]),
+        None if own < 0 else (alike[own], int(before[own])),
+        tuple((alike[i], int(before[i])) for i in sorted(struck - {own})),
+        tuple(
+            (alike[i], int(after[i]))
+            for i in range(len(after))
+            if after[i] >= 0 and (i in struck or before[i] < 0)
+        ),
+    )
 
 
 def places(told: Told, alike: Sequence[int], works: Callable) -> Places:
@@ -302,22 +367,14 @@ def places(told: Told, alike: Sequence[int], works: Callable) -> Places:
     ends = np.searchsorted(told.source[order], np.arange(len(told.kinds) + 1))
     index: Dict[tuple, int] = {}
     first: List[int] = []
-    runs: List[Tuple[Tuple[Kind, int], ...]] = []
 
     def place(state: int) -> int:
         """Of a state with every component told apart."""
-        counted = Counter(
-            (alike[i], int(kind))
-            for i, kind in enumerate(told.kinds[state])
-            if kind >= 0
-        )
-        found = tuple(sorted(counted.items()))
-        key = found, tuple(alike[i] for i in told.queues[state])
-        if key not in index:
-            index[key] = len(first)
+        found = counted(told, alike, state)
+        if found not in index:
+            index[found] = len(first)
             first.append(state)
-            runs.append(found)
-        return index[key]
+        return index[found]
 
     starts: Dict[int, float] = {}
     for state in np.flatnonzero(works(told.up[: len(told.starts)])).tolist():
@@ -327,7 +384,7 @@ def places(told: Told, alike: Sequence[int], works: Callable) -> Places:
     moves: List[Move] = []
     here = 0
     while here < len(first):
-        before, up = told.kinds[first[here]], told.up[first[here]]
+        before = told.kinds[first[here]]
         for k in order[ends[first[here]] : ends[first[here] + 1]]:
             own = int(told.whose[k])
             if any(
@@ -335,29 +392,10 @@ def places(told: Told, alike: Sequence[int], works: Callable) -> Places:
                 for i in range(own)
             ):
                 continue  # One that is alike stands for them all.
-            struck = {i for i in told.causes[told.strikes[k]] if up[i]}
-            if told.strikes[k] < 0:
-                struck = {own}
-            after = told.kinds[told.target[k]]
-            moves.append(
-                Move(
-                    here,
-                    None if fails[k] else place(told.target[k]),
-                    float(told.rate[k]),
-                    None if own < 0 else (alike[own], int(before[own])),
-                    tuple(
-                        (alike[i], int(before[i]))
-                        for i in sorted(struck - {own})
-                    ),
-                    tuple(
-                        (alike[i], int(after[i]))
-                        for i in range(len(after))
-                        if after[i] >= 0 and (i in struck or before[i] < 0)
-                    ),
-                )
-            )
+            target = None if fails[k] else place(told.target[k])
+            moves.append(moved(told, alike, k, here, target))
         here += 1
-    return Places(runs, moves, starts)
+    return Places([runs for runs, _ in index], moves, starts, index)
 
 
 # -- the runs' terms ----------------------------------------------------------
@@ -470,26 +508,27 @@ class _Moves:
 
 
 class _Step(NamedTuple):
-    """A step taken: when it ``begins`` and how ``long`` it is; the chance
-    that the system has ``failed`` at its start and its end; and, at its
-    start and its points, the chances of each group of places
-    (``AnyLives._groups``) and how fast the system fails
-    (``AnyLives.failing``)."""
+    """A step taken: when it ``begins`` and how ``long`` it is; what has been
+    counted (``Followed.gone``) at its start and its end; and, at its start
+    and its points, what is kept of the chances (``Followed._kept``) and how
+    fast what is counted comes (``Followed.coming``)."""
 
     begins: float
     long: float
-    failed: Tuple[float, float]
+    gone: Tuple[np.ndarray, np.ndarray]
     lasts: np.ndarray
-    fails: np.ndarray
+    comes: np.ndarray
 
 
-class AnyLives:
+class Followed:
     """The chances of the ``found`` places of ``units``, whose runs are
-    followed at a ``level``, up to the system's first failure; those by a
-    ``last`` time alone, if given, for components whose lives others make
-    run faster or slower. Raise ``Unaffordable`` if they are too many."""
+    followed at a ``level``; those by a ``last`` time alone, if given, for
+    components whose lives others make run faster or slower. What is made of
+    them says which moves it counts (``_counted_as``) and what it keeps of
+    the chances (``_kept``). Raise ``Unaffordable`` if they are too many."""
 
-    exact = False
+    #: How many different things its moves are counted as.
+    counts = 1
 
     def __init__(
         self,
@@ -499,16 +538,26 @@ class AnyLives:
         last: float = math.inf,
     ):
         self.units, self.places, self.level = units, found, level
-        self.at_start = float(sum(found.starts.values()))
-        self.now, self.failed, self.over = 0.0, 0.0, not found.runs
+        self.now, self.over = 0.0, not found.runs
+        self.gone = np.zeros(self.counts)
         self.steps: List[_Step] = []
         self.work = 0
         if found.runs:  # (none where it is down at the start)
             self._runs(last)
             self._lay_out()
             self._matrices()
-            self._count()
             self._begin()
+
+    def _counted_as(self, number: int) -> Optional[int]:
+        """What the move of this ``number`` is counted as (None: it is
+        not)."""
+        raise NotImplementedError
+
+    def _kept(self, chance: np.ndarray) -> np.ndarray:
+        """What is kept of the states' chances, given that the runs known in
+        each group of places go on: a row, or more, of a value for each
+        group."""
+        raise NotImplementedError
 
     def _runs(self, last: float) -> None:
         """Each kind of run in its terms, and those known from the start in
@@ -657,9 +706,9 @@ class AnyLives:
         self.leaves = np.zeros(self.size, dtype=complex)
         number = {kind: i for i, kind in enumerate(self.known)}
         flows: Dict[tuple, _Moves] = {}
-        fails: Dict[tuple, list] = {}
+        comes: Dict[tuple, list] = {}
         speeds: Dict[tuple, float] = {}
-        for move in self.places.moves:
+        for k, move in enumerate(self.places.moves):
             source, here = self._own(move.source), runs[move.source]
             struck = Counter(move.struck)
             left = Counter(dict(here))
@@ -679,14 +728,17 @@ class AnyLives:
             )
             rows, value = source.start + taken.row, move.rate * taken.value
             own = number.get(move.own, -1) if move.own else -1
-            hit = tuple(sorted(number[k] for k in move.struck if k in number))
-            if move.target is None or (own < 0 and hit):
+            hit = tuple(sorted(number[i] for i in move.struck if i in number))
+            what = self._counted_as(k)
+            leaves = own < 0 and (move.target is None or bool(hit))
+            if leaves or what is not None:
                 gone = value * self._mass(rest)[taken.col]
-                if own < 0:
+                if leaves:
                     np.add.at(self.leaves, rows, gone)
+                if what is not None:
+                    key = what, self.group_of[move.source], own
+                    comes.setdefault(key, []).append((rows, gone))
             if move.target is None:
-                key = self.group_of[move.source], own
-                fails.setdefault(key, []).append((rows, gone))
                 continue
             layer = self.layer_of[self.group_of[move.target]]
             flow = flows.setdefault((layer, own, hit), _Moves())
@@ -728,60 +780,32 @@ class AnyLives:
                 self.within[layer] = out[:, self.layers[layer]], into
             else:
                 self.into[layer].append((own, hit, out, into))
-        #: How fast the system fails from each state, a row for each group
-        #: of places and each known run whose end it is by (-1: another's).
-        self.fails = np.array(list(fails), dtype=np.intp).reshape(-1, 2)
-        self.failing = sparse.csr_matrix(
-            (len(fails), self.size), dtype=complex
-        )
-        if fails:
+        #: How fast what is counted comes from each state, a row for each
+        #: thing counted, group of places and known run whose end it is by
+        #: (-1: another's).
+        self.comes = np.array(list(comes), dtype=np.intp).reshape(-1, 3)
+        self.coming = sparse.csr_matrix((len(comes), self.size), dtype=complex)
+        if comes:
             row = np.concatenate(
                 [
                     np.full(len(rows), i)
-                    for i, each in enumerate(fails.values())
+                    for i, each in enumerate(comes.values())
                     for rows, _ in each
                 ]
             )
             cols, values = (
                 np.concatenate(
-                    [part[k] for each in fails.values() for part in each]
+                    [part[k] for each in comes.values() for part in each]
                 )
                 for k in (0, 1)
             )
-            self.failing = sparse.csr_matrix(
-                (values, (row, cols)), self.failing.shape
+            self.coming = sparse.csr_matrix(
+                (values, (row, cols)), self.coming.shape
             )
         #: The known runs that go on in each (but for the one that ends).
-        self.others = self.knows[self.fails[:, 0]].copy()
-        ended = np.flatnonzero(self.fails[:, 1] >= 0)
-        self.others[ended, self.fails[ended, 1]] -= 1
-
-    def _count(self) -> None:
-        """What is counted of the states beside their chances (``tail``)."""
-        #: The lives that their terms alone follow.
-        self.later = [
-            (i, k)
-            for (i, k), run in self.runs.items()
-            if run is not _KNOWN
-            and k < self.units[i].lives
-            and not self.units[i].times[k].rate
-        ]
-        up, under = np.zeros((2, len(self.later), len(self.places.runs)))
-        for place, each in enumerate(self.places.runs):
-            for (i, k), m in each:
-                for row, (unit, life) in enumerate(self.later):
-                    if unit == i and k < self.units[i].lives:
-                        up[row, place] += m
-                        under[row, place] += m * (k == life)
-        down = up.max(axis=1, keepdims=True, initial=0.0) - up
-        # (Mended at once, a unit is never down, and may begin at any time.)
-        down[~down.any(axis=1)] = 1.0
-        #: Rows, for each state: one; how many units are in each of those
-        #: lives; and how many are down that may begin it.
-        rows = np.vstack([np.ones((1, up.shape[1])), under, down])
-        order = np.argsort(self.offset)
-        sizes = np.diff([*self.offset[order], self.size])
-        self.counted = np.repeat(rows[:, order], sizes, axis=1)
+        self.others = self.knows[self.comes[:, 1]].copy()
+        ended = np.flatnonzero(self.comes[:, 2] >= 0)
+        self.others[ended, self.comes[ended, 2]] -= 1
 
     # -- in time
 
@@ -843,10 +867,10 @@ class AnyLives:
                 [[self.now], self.now + long * points, [np.nextafter(end, 0)]]
             )
             known = self._known_at(at)
-            chances, failed = self._stepped(long, known)
+            chances, gone = self._stepped(long, known)
             off = max(
                 self._off(chances, long, known[1, :, :1]),
-                self._off_failing(chances, failed, long, known),
+                self._off_counted(chances, gone, long, known),
             )
             room = self.level.step / max(off, 1e-300)
             if off <= self.level.step or long <= 2.0 * least:
@@ -856,31 +880,31 @@ class AnyLives:
             self.long = max(less * long, least)
         grown = long * min(4.0, 0.9 * room ** (1.0 / _POINTS))
         self.long = max(grown, self.long if end == stop else least)
-        rates = [self.failing @ y for y in (self.chance, *chances)]
-        lasts = [self._groups(y) for y in (self.chance, *chances)]
+        rates = [self.coming @ y for y in (self.chance, *chances)]
+        lasts = [self._kept(y) for y in (self.chance, *chances)]
         self.steps.append(
             _Step(
                 self.now,
                 long,
-                (self.failed, float(failed[-1])),
+                (self.gone, gone[-1]),
                 np.moveaxis(np.real(lasts), 0, -1),
                 np.real(rates).T,
             )
         )
-        self._take(chances, failed)
+        self._take(chances, gone)
         self.now = end
         # (Before what happens at the very end of the step.)
-        going = self._going(self.knows, known[1, :, -1:])[:, 0]
-        self.over = bool(self.steps[-1].lasts[0, :, -1] @ going < _ENDED)
+        self.over = self._ended(
+            self._going(self.knows, known[1, :, -1:])[:, 0]
+        )
 
-    def _take(self, chances: np.ndarray, failed: np.ndarray) -> None:
-        self.chance, self.failed = chances[-1], float(failed[-1])
+    def _take(self, chances: np.ndarray, gone: np.ndarray) -> None:
+        self.chance, self.gone = chances[-1], gone[-1]
 
-    def _groups(self, chance: np.ndarray) -> np.ndarray:
-        """The chance of each group of places, given that the runs known in
-        it go on, and what else is ``counted`` in it (rows)."""
-        counted = self.counted * (chance * self.mass)
-        return np.add.reduceat(counted, self.group_first, axis=1)
+    def _ended(self, going: np.ndarray) -> bool:
+        """Whether there is nothing more to follow after the last step,
+        ``going`` the chance that the known runs of each group go on."""
+        return False
 
     @staticmethod
     def _going(counts: np.ndarray, left: np.ndarray) -> np.ndarray:
@@ -900,9 +924,9 @@ class AnyLives:
 
     def _stepped(self, long: float, known: np.ndarray) -> tuple:
         """The chances of the states at the points of a step from now, and
-        that the system has failed by them; ``known`` gives those of the
-        known runs (``_known_at``) at its start, at Gauss's points and at its
-        end."""
+        what has been counted by them (columns); ``known`` gives the chances
+        of the known runs (``_known_at``) at its start, at Gauss's points and
+        at its end."""
         points, weights, _, begins = radau(_POINTS)
         passing, rates, into, out = _stages()
         x, share, _ = gauss()
@@ -923,10 +947,13 @@ class AnyLives:
                 for rate, one in zip(rates, given)
             ]
             out_of[:, at] = out @ np.array(solved)
-        failing = np.real(self.failing @ out_of.T) @ shapes
-        failing *= ends[self.fails[:, 1] + 1] * self._going(self.others, left)
-        gained = shapes @ failing.sum(axis=0)
-        return out_of, np.linalg.solve(passing, begins * self.failed + gained)
+        coming = np.real(self.coming @ out_of.T) @ shapes
+        coming *= ends[self.comes[:, 2] + 1] * self._going(self.others, left)
+        counted = np.zeros((self.counts, len(x)))
+        np.add.at(counted, self.comes[:, 0], coming)
+        gained = shapes @ counted.T
+        before = np.multiply.outer(begins, self.gone)
+        return out_of, np.linalg.solve(passing, before + gained)
 
     def _solved(
         self, layer: int, rate: complex, long: float, given: np.ndarray
@@ -1016,32 +1043,99 @@ class AnyLives:
             share = off / there[:, live]
         return float(np.where(off > 0.0, share, 0.0).max(initial=0.0))
 
-    def _off_failing(self, chances, failed, long: float, known) -> float:
-        """The same of the chance that the system has failed by each time in
-        the step: at first that is far less than any place's, and as large
-        a share of theirs would be many times it."""
-        points, _, _, begins = radau(_POINTS)
-        x, share, _ = gauss()
-        ends = np.vstack([long * share, self._ending(known)])
-        ends = ends[self.fails[:, 1] + 1] * self._going(
-            self.others, known[1, :, 1:-1]
-        )
-        jump = begins @ chances - self.chance
-        fading = np.exp(-long * np.multiply.outer(x, self.decay)) * jump
-        off = np.sum(np.real(self.failing @ fading.T) * ends, axis=0)
-        close = _CLOSE * (abs(self.failing) @ np.abs(chances).max(axis=0))
-        off = np.maximum(
-            np.cumsum(np.abs(off)) - np.cumsum(close @ np.abs(ends)), 0.0
-        )
-        through = lagrange(np.append(0.0, points), x)
-        gone = np.append(self.failed, failed) @ through
-        return float((off / np.maximum(gone, _FAINT)).max())
+    def _off_counted(self, chances, gone, long: float, known) -> float:
+        """The same of what is counted, where it is to be held to it."""
+        return 0.0
 
     # -- the answers
 
     def _follow(self, until: float) -> None:
         while not self.over and self.now <= min(until, _FOR_EVER * self.short):
             self._advance()
+
+    def edges(self) -> np.ndarray:
+        """The times that its steps so far begin at."""
+        return np.array([step.begins for step in self.steps])
+
+
+class AnyLives(Followed):
+    """The chances of the places up to the system's first failure."""
+
+    exact = False
+
+    def __init__(
+        self,
+        units: Sequence[Unit],
+        found: Places,
+        level: Level,
+        last: float = math.inf,
+    ):
+        super().__init__(units, found, level, last)
+        self.at_start = float(sum(found.starts.values()))
+        if found.runs:
+            self._count()
+
+    def _counted_as(self, number: int) -> Optional[int]:
+        return 0 if self.places.moves[number].target is None else None
+
+    def _kept(self, chance: np.ndarray) -> np.ndarray:
+        """The chance of each group of places, given that the runs known in
+        it go on, and what else is ``counted`` in it (rows)."""
+        counted = self.counted * (chance * self.mass)
+        return np.add.reduceat(counted, self.group_first, axis=1)
+
+    def _ended(self, going: np.ndarray) -> bool:
+        return bool(self.steps[-1].lasts[0, :, -1] @ going < _ENDED)
+
+    def _count(self) -> None:
+        """What is counted of the states beside their chances (``tail``)."""
+        #: The lives that their terms alone follow.
+        self.later = [
+            (i, k)
+            for (i, k), run in self.runs.items()
+            if run is not _KNOWN
+            and k < self.units[i].lives
+            and not self.units[i].times[k].rate
+        ]
+        up, under = np.zeros((2, len(self.later), len(self.places.runs)))
+        for place, each in enumerate(self.places.runs):
+            for (i, k), m in each:
+                for row, (unit, life) in enumerate(self.later):
+                    if unit == i and k < self.units[i].lives:
+                        up[row, place] += m
+                        under[row, place] += m * (k == life)
+        down = up.max(axis=1, keepdims=True, initial=0.0) - up
+        # (Mended at once, a unit is never down, and may begin at any time.)
+        down[~down.any(axis=1)] = 1.0
+        #: Rows, for each state: one; how many units are in each of those
+        #: lives; and how many are down that may begin it.
+        rows = np.vstack([np.ones((1, up.shape[1])), under, down])
+        order = np.argsort(self.offset)
+        sizes = np.diff([*self.offset[order], self.size])
+        self.counted = np.repeat(rows[:, order], sizes, axis=1)
+
+    def _off_counted(self, chances, gone, long: float, known) -> float:
+        """How far off the chance is that the system has failed by each time
+        in the step: at first that is far less than any place's, and as large
+        a share of theirs would be many times it."""
+        points, _, _, begins = radau(_POINTS)
+        x, share, _ = gauss()
+        ends = np.vstack([long * share, self._ending(known)])
+        ends = ends[self.comes[:, 2] + 1] * self._going(
+            self.others, known[1, :, 1:-1]
+        )
+        jump = begins @ chances - self.chance
+        fading = np.exp(-long * np.multiply.outer(x, self.decay)) * jump
+        off = np.sum(np.real(self.coming @ fading.T) * ends, axis=0)
+        close = _CLOSE * (abs(self.coming) @ np.abs(chances).max(axis=0))
+        off = np.maximum(
+            np.cumsum(np.abs(off)) - np.cumsum(close @ np.abs(ends)), 0.0
+        )
+        through = lagrange(np.append(0.0, points), x)
+        failed = np.append(self.gone, gone) @ through
+        return float((off / np.maximum(failed, _FAINT)).max())
+
+    # -- the answers
 
     def chances(self, x: np.ndarray, to_end: bool = False) -> np.ndarray:
         """The chance of no failure by each time, and that of one, each
@@ -1122,21 +1216,17 @@ class AnyLives:
         known = self._known_at(at.ravel()).reshape(2, -1, *at.shape)
         ends = [s * step.long * weights]
         ends += [self._ending(known[:, i]) for i in range(len(self.known))]
-        rates = step.fails @ lagrange(points, ages[:, 1:-1].ravel())
+        rates = step.comes @ lagrange(points, ages[:, 1:-1].ravel())
         left_then = known[1, :, :, 1:-1].reshape(-1, rates.shape[1])
         failing = (
             rates
-            * np.array(ends)[self.fails[:, 1] + 1].reshape(rates.shape)
+            * np.array(ends)[self.comes[:, 2] + 1].reshape(rates.shape)
             * self._going(self.others, left_then)
         )
         by = failing.sum(axis=0).reshape(len(s), -1).sum(axis=1)
-        before, after = step.failed
+        before, after = (float(gone[0]) for gone in step.gone)
         share = by[:-1] / by[-1] if by[-1] > 0.0 else np.zeros(len(x))
         return before + (after - before) * share
-
-    def edges(self) -> np.ndarray:
-        """The times that its steps so far begin at."""
-        return np.array([step.begins for step in self.steps])
 
     def ends(self) -> bool:
         """Whether the system is sure to fail. It may last for ever if it can

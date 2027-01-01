@@ -22,7 +22,6 @@ from repyability.rbd import (
     _long_run,
     _requirements,
     _shutdowns,
-    _tied_chain,
 )
 from repyability.rbd._common import (
     _crew_salaries,
@@ -195,13 +194,14 @@ def _node_actions(
     """A component's corrective and preventive actions per unit time,
     in the long run (``availability`` its long-run availability), with the
     nodes ``working`` and ``broken`` held."""
-    if rbd._crews_couple() and _tied_chain.group_of(rbd, node) is not None:
-        return _crews._crew_failures(rbd, node, working, broken), 0.0
     if rbd._crews_couple() and not _crews._markov(rbd, node):
-        # Waiting for a crew, as while repaired, it cannot fail: it
-        # fails at its constant rate while it is up. (A Markov component
-        # takes no crew: its own chain's, below.)
-        return _crews._crew_failure_rate(rbd, node) * availability, 0.0
+        # (A Markov component takes no crew: its own chain's, below.)
+        rate = _crews._crew_failure_rate(rbd, node)
+        if rate is None:
+            return _crews._crew_failures(rbd, node, working, broken), 0.0
+        # Waiting for a crew, as while repaired, it cannot fail: it fails at
+        # its constant rate while it is up.
+        return rate * availability, 0.0
     if node in rbd._standby:
         # Each of its units' failures is a repair.
         return (

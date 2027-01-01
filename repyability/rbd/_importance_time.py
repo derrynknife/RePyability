@@ -408,12 +408,8 @@ def _chain_measure(rbd, spec, working, broken, states, times=None, end=None):
             )
             system = fails
         columns += [system] + [numerators[node] for node in nodes]
-    followed = _curves._uniformized(
-        "The repair crews'",
-        chain.generator,
-        _curves._crew_start(rbd, chain, states),
-        chain.probabilities,
-        np.column_stack(columns),
+    followed = _curves._crew_followed(
+        chain, _curves._crew_start(rbd, chain, states), columns
     )
     horizon = end if times is None else float(times.max(initial=0.0))
     curves = [

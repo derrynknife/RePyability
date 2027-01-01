@@ -143,7 +143,9 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
     tied = _tied_chain.group_of(rbd, node) is not None
     if tied and rbd._crews_couple():
         # (Refused, if it is, with the whole chain: _crew_chain_route.)
-        return r.EXACT, "the long run of the repair crews' Markov chain"
+        return (
+            r.NUMERICAL if _crews._wears(rbd) else r.EXACT
+        ), "the long run of the repair crews' Markov chain"
     for check in (
         partial(_requirements._require_perfect_repair, rbd),
         partial(_requirements._require_a_long_run, rbd),
@@ -400,11 +402,18 @@ def _crew_chain_route(rbd) -> "AnalysisRoute":
     }
     if refusals:
         return r.refused(next(iter(refusals.values())), tuple(refusals))
+    wears = _crews._wears(rbd)
     return r.with_nodes(
-        r.EXACT,
-        "The long-run distribution of the Markov chain of the "
-        "components' states and the repair queue, solved exactly, and "
-        "the system's values averaged over its states."
+        r.NUMERICAL if wears else r.EXACT,
+        (
+            "The long-run distribution of the components' states and the "
+            f"repair queue, {_crews.WEARING}, and the system's values "
+            "averaged over them."
+            if wears
+            else "The long-run distribution of the Markov chain of the "
+            "components' states and the repair queue, solved exactly, and "
+            "the system's values averaged over its states."
+        )
         + (
             " A common-cause group's shared causes strike in the chain: "
             "the members up fail at once and join the queue in the "

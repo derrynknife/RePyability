@@ -209,7 +209,7 @@ def _outages(rbd, node, availability: float) -> float:
     takes it off line."""
     if _shutdowns.holding(rbd, node):
         return sum(_long_run._outage_frequencies(_alone(rbd, node)))
-    if rbd._crews_couple() and node in _crews._crew_chain_rates(rbd):
+    if rbd._crews_couple() and node in _crews._crew_chain_nodes(rbd):
         return _crews._crew_failures(rbd, node)
     failures, _, planned = _long_run._node_frequencies(rbd, node)
     return failures + planned

@@ -479,7 +479,7 @@ def _crew_rates(
     ``_chain_transient.CrewCurve``), so its rate is ``sum_m p(t) Q u_m
     w_m(t)`` plus ``sum_m p(t) u_m w_m'(t)``. Split by the component
     whose failures and repairs make each transition, ``Q = sum_i Q_i``
-    (``_crew_chain.CrewChain.split``), the first is the chain's
+    (``_crew_chain.CrewChain.changes``), the first is the chain's
     components' parts, each ``p(t) Q_i u_m`` one more vector of the
     crews' uniformized chain, exact; the second, the nested RBDs', each
     one's Birnbaum importance over the chain times its own rate, as for
@@ -487,7 +487,7 @@ def _crew_rates(
     nested = _curves._require_crew_over_time(rbd, frozenset(working | broken))
     chain = _crews._crew_chain(rbd, working, broken)
     # (A column for each component, then one for each common-cause
-    # group's shared causes: see _crew_chain.CrewChain.split.)
+    # group's shared causes: see _crew_chain.CrewChain.changes.)
     keys = _curves._cause_keys(rbd, chain)
     size, count = len(chain.probabilities), len(keys)
     patterns = 2 ** len(nested)
@@ -505,12 +505,10 @@ def _crew_rates(
         )[0]
         for m in range(patterns)
     ]
-    uniformized = _curves._uniformized(
-        "The repair crews'",
-        chain.generator,
+    uniformized = _curves._crew_followed(
+        chain,
         _curves._crew_start(rbd, chain, states),
-        chain.probabilities,
-        np.column_stack(ups + [chain.split(up) for up in ups]),
+        ups + [chain.counted(chain.changes(up)) for up in ups],
     )
     curves = {
         node: _curves._beside_crews(

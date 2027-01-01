@@ -69,6 +69,7 @@ import numpy as np
 
 from repyability.rbd._common import _cdf_values, _constant_rate, _sf_values
 from repyability.rbd._mean_lifetime import model_breaks
+from repyability.rbd._measures import density_from
 from repyability.rbd._model_utils import (
     dead_apart,
     from_age,
@@ -105,8 +106,9 @@ class Time(NamedTuple):
     ``over(x)`` that it has ended within ``x`` and ``left(x)`` that it has
     not, each worked out as itself; the times at which they may jump or
     bend; the share that never ends; its ``rate`` if it is exponential; a
-    ``typical`` length; and the ``least`` that can be told of what is left at
-    an age, which rounds what is added to it."""
+    ``typical`` length; the ``least`` that can be told of what is left at
+    an age, which rounds what is added to it; and its density ``dense(x)``
+    (None where it is not asked for)."""
 
     over: Callable[[np.ndarray], np.ndarray]
     left: Callable[[np.ndarray], np.ndarray]
@@ -115,6 +117,7 @@ class Time(NamedTuple):
     rate: float
     typical: float
     least: float = 0.0
+    dense: Optional[Callable[[np.ndarray], np.ndarray]] = None
 
 
 def at_rate(rate: float) -> Time:
@@ -126,6 +129,7 @@ def at_rate(rate: float) -> Time:
         float(rate == 0.0),
         float(rate),
         1.0 / rate if rate else math.inf,
+        dense=lambda x: rate * np.exp(-rate * x),
     )
 
 
@@ -156,6 +160,7 @@ def time_of(model, age: float = 0.0) -> Time:
         _constant_rate(model) or 0.0,
         float(np.median(ends)) if ends.size else math.inf,
         float(np.spacing(age)) if age > 0.0 else 0.0,
+        lambda x: density_from(model, age, age + x, age == 0.0),
     )
 
 
@@ -176,6 +181,7 @@ def begun(model) -> Tuple[Time, float]:
         time._replace(
             over=over,
             left=lambda x: whole.left(x) / (1.0 - more),
+            dense=lambda x: whole.dense(x) / (1.0 - more),
             never=min(whole.never / (1.0 - more), 1.0),
         ),
         dead + (1.0 - dead) * more,
