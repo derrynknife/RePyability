@@ -1145,6 +1145,15 @@ and tested against).
   counts of exact, numerical, simulated and refused cells are made by
   `python -m repyability.tests.atlas` from `analysis_routes()` on the
   catalogue; `test_model_atlas.py` checks every public class is named.
+- **A cause of a `Shocks` group is a component of the diagram** (its shocks are
+  nodes, `shocks.written_shocks`), drawn in line with each member that it
+  strikes. A component drawn in several places, each in line with one drawn
+  there alone, is taken out of the core's graph (`modular._Drawn.causes`), and
+  the core's decision diagram is built without them and then joined to them
+  (`bdd.joined`): over 1,023 causes of ten members the states of the graph
+  would else be all that is still to come of each. What is worked out with the
+  plan is the same as ever. `test_components_joined_to_what_they_fail` checks it
+  against every state.
 - **A diagram too meshed to work out keeps only its graph (#172).** When a
   core's decision diagram passes `bdd.STEP_LIMIT`, `RBD._decomposition()`
   is a `modular.GraphStructure`, which works out a state and a lifetime
@@ -1160,26 +1169,23 @@ and tested against).
   the routes of diagrams too meshed.
 - **A non-repairable structure's common-cause groups are worked out
   module by module (#219, `repyability/rbd/_ccf_modules.py`)**: each group
-  conditioned on within the smallest module holding its members, and where
-  the groups of a module (two or more) would multiply past `COMBINATIONS`
-  outcomes, their
-  causes written out as shock events (repeated nodes of the diagram,
-  repeated events of the tree), exclusive causes through their independent
-  equivalent (`ccf._as_independent`) where it exists. One group alone is
-  always conditioned on: its outcomes are only added up, where each of its
-  causes written out is an event more (502 for nine members). Sets of members
-  are rows of arrays there, a bit for each member (`ccf._rows`), or for each
-  that the same causes fail (`ccf._alike`). Three limits keep the time and the
-  memory bounded: `ccf.MAX_TOLD_APART` members of a group, checked when it is
-  given; `MOST_COMBINATIONS` of several groups' outcomes
-  (`Plan.require_few`, which `analysis_routes` asks by `_too_many_outcomes`);
-  and `shannon.STEP_LIMIT` for a core's path sets, past which
-  `modular.decompose` takes its decision diagram. `test_large_ccf_groups.py`
-  holds large groups to closed forms. Either way the values
-  must be those of conditioning on every combination of every group's
-  outcomes (`ccf.shock_outcomes`), which `test_ccf_modules.py` checks them
-  against. A change to a model's outcomes (`_split`) goes into its causes
-  (`_causes`, `_fired`) too.
+  conditioned on within the smallest module holding its members (its owner), and
+  where an owner's groups have more than `COMBINATIONS` outcomes between them,
+  their members *counted* (`_ccf_counted.py`): a group's causes treat its
+  members alike, so the decision diagram that the members are decided in
+  (`Layers`) keeps, beside each state, how many of each group's members still to
+  come are not struck, and the chance of each number struck is
+  `struck_counts`. Nothing is subtracted in either. A group of one shared cause
+  (a `BetaFactor`'s) is a leaf of its own there (`Cause`), and `back` and
+  `slopes` are one set of steps taken both ways (`_steps`, `_onward`). The
+  limits that keep time and memory bounded: `ccf.MAX_TOLD_APART` members of a
+  group, checked when it is given; `_ccf_counted.MOST_VALUES` and `MOST_NODES`,
+  past which an owner's groups are conditioned on after all, up to
+  `MOST_COMBINATIONS` (`Plan.require_few`, which `analysis_routes` asks by
+  `_too_many_outcomes`). Either way the values must be those of conditioning on
+  every combination of every group's outcomes (`ccf.shock_outcomes`), which
+  `test_ccf_modules.py` checks them against, and `test_large_ccf_groups.py`
+  holds large groups to closed forms.
   A `RepairableRBD`'s groups are conditioned on module by module too
   (#218, `_ccf_modules.Tabled`), on their chains' combinations of the
   members up or down, an owner's laid out as a last axis of the arrays;

@@ -30,8 +30,8 @@ There are eleven things here:
    [How long a diagram lasts](#how-long-a-diagram-lasts).
 10. **A proof about the lists of path sets and cut sets.** None is missing, none holds a part that it could do without, and the counts
     made without listing them are exact. See [Path sets and cut sets](#path-sets-and-cut-sets).
-11. **A proof about common causes.** Parts that one cause can fail together are worked out right, by both of the ways that the package
-    has. See [Common causes](#common-causes).
+11. **A proof about common causes.** Parts that one cause can fail together are worked out right, each group within its own part of the
+    diagram, or with the causes as parts of their own. See [Common causes](#common-causes).
 
 ## What a diagram means
 
@@ -127,7 +127,7 @@ is with the part working, less what it is with it failed: its Birnbaum importanc
 
 | Python | Lean |
 | --- | --- |
-| `Decomposition.lifetime` and `bdd.lifetime` | `Decomposition.life` |
+| `Decomposition.lifetime` | `Decomposition.life` |
 | `NonRepairableRBD.sf` and `ff` at a time | `values_over_time` |
 | `NonRepairableRBD.mean` | `mean_life`; the integral is worked out numerically, and that is not proven |
 | `_measures.rate_parts` and `system_density` | `density_eq` |
@@ -166,9 +166,9 @@ several outcomes happens to the group, each with its chance, and fails the parts
 > the parts that it fails held failed.
 
 With many groups there are too many combinations, so the package does not do that. It takes each group only within the smallest group of
-the diagram that holds its members. Or it writes the causes out as parts of their own, in series with each part that they strike. The
-second needs causes that are independent, as they are by default. Those of a model that is told `shocks="exclusive"` exclude each other:
-one at most happens. So it takes them as independent ones that do the same between them.
+the diagram that holds its members. The causes of a `Shocks` group it writes out as parts of their own, in series with each part that
+they strike. And where the groups of one part of the diagram have many outcomes between them, it counts how many members the causes
+strike (`_ccf_counted.py`). That count is not proven yet, but compared: the check works every diagram out with it too.
 
 | In one sentence | For which groups | Theorem |
 | --- | --- | --- |
@@ -178,18 +178,17 @@ one at most happens. So it takes them as independent ones that do the same betwe
 | Writing the causes out gives the right answer, for all the groups or for some of them, with the rest taken as in the first line. | Any whose causes do what independent ones do | `written_out_eq` |
 | So it does with the parts that always work folded out. | The same; for causes written out, none that strikes such a part | `fold_common_causes_eq`, `fold_written_out_eq` |
 
-They are in `CommonCauseProof.lean`, `UnionsProof.lean` and `WrittenProof.lean`. In the third line a cause may come out with a negative
-rate. No independent causes do the same then, and the package takes the group as in the first line.
+They are in `CommonCauseProof.lean`, `UnionsProof.lean` and `WrittenProof.lean`. The third line is of a way that the package had until it
+counted the members, and no longer has.
 
 | Python | Lean |
 | --- | --- |
-| `CCFGroup`, and `_ccf_modules._outcomes_of` | `SharedCause` |
+| `CCFGroup`, and `_ccf_modules._Table` | `SharedCause` |
 | `Conditioned._smallest` | `Owns`, `SystemOwns` |
 | `Evaluation._combinations` and `_mix` | `conditioned` |
 | `Evaluation._pass` and `system` | `Term.valuesWith`, `Decomposition.valuesWith` |
 | `ccf._union_outcomes` | `unions` |
-| `ccf._alternating` and `_as_independent` | `alternating` and `apiece` |
-| `NonRepairableRBD._ccf_expanded` | `Diagram.written` |
+| `shocks.written_shocks` | `Diagram.written` |
 
 What share of a part's failures each cause has (`BetaFactor`, `MGL`, `AlphaFactor`) is a definition, not a theorem. The check works it
 out from the guide's words. A fault tree's groups are worked out by the same Python, but its gates are not in these theorems.
@@ -446,9 +445,8 @@ each of these again compiled where numba is installed. It compares three things:
   the lists and the counts with some parts folded out. A diagram with too many sets for the calculator to list is left out, and counted.
 - **Common causes**, on a third of the diagrams, as they take the package longer: up to four groups of two to four parts, with every
   model (`BetaFactor`, `MGL` and `AlphaFactor`, with causes that exclude each other, independent ones and shares of the rate, and
-  `Shocks`). Each is worked out in the way that the package chooses, with every group taken within the diagram, and with the groups that
-  share a part of the diagram written out (one alone never is). What each cause does and how often is worked out by the script itself,
-  to more digits than a float has.
+  `Shocks`). Each is worked out in the way that the package chooses, with every group's outcomes gone through, and with every group's
+  members counted. What each cause does and how often is worked out by the script itself, to more digits than a float has.
 
 The run of 1 January 2027, shortened:
 
@@ -517,15 +515,14 @@ Every answer agrees.
 ```
 
 RePyability refuses a diagram that is too meshed to work out exactly, and then there is no answer to compare. It refuses none of
-these without common causes, and the script fails if it does. (The first run found it refusing 18 of them, of 152 to 305 vertices, which
-it has worked out since it tries one more order for a core's vertices.) It does refuse a few small ones with `Shocks`, whose causes are
-always written out: eleven for four members.
+these, and the script fails if it does. (The first run found it refusing 18 of them, of 152 to 305 vertices, which it has worked out since
+it tries one more order for a core's vertices.)
 
 **It found a fault.** Two causes that exclude each other never fail three parts together, and two independent ones now and then do. Where a
 model leaves the three out, then, no independent causes do the same. The package saw that for parts that fail now and then, but not for
 parts that next to never do (a chance below about 1e-8), as it took a slightly negative rate for 0. That gave three trains 1.2 times their
 chance of failing, of about 1e-17. In the first run it was no more than the largest difference, 7.4e-13, and we asked where that came from.
-It has been put right, and the check now draws many more parts that next to never fail. On the code as it was, it finds 2 diagrams wrong.
+The check now draws many more parts that next to never fail. On the code as it was, it finds 2 diagrams wrong.
 
 Causes that exclude each other can be given chances that add up to more than 1, where each part fails often. Then there is no right answer.
 Such groups are left out here, and the script makes sure that the package refuses them.

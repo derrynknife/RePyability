@@ -1217,9 +1217,9 @@ class NonRepairableRBD(RBD):
         first), with the common-cause groups (``groups``, the RBD's by
         default) each conditioned on within the smallest module holding its
         members, or its struck members counted there where those would
-        multiply (#219, see ``_ccf_modules``). With ``structure`` (the structure the
-        path and cut sets are read from, or its dual), over it, the groups
-        conditioned on."""
+        multiply (#219, see ``_ccf_modules``). With ``structure`` (the
+        structure the path and cut sets are read from, or its dual), over
+        it, the groups conditioned on."""
         groups = self.ccf_groups if groups is None else groups
         self._require_ccf_free(working_nodes, broken_nodes, groups)
         p, q, size = self._node_pairs(base_probabilities, base_failures)

@@ -759,7 +759,7 @@ def search(
 def joined(
     plan: tuple,
     order: Sequence[Hashable],
-    causes: Mapping[Hashable, Iterable[Hashable]],
+    causes: Mapping[Any, Iterable[Hashable]],
 ) -> tuple:
     """``plan`` (see ``build``; its variables decided in ``order``) with each
     of ``causes`` joined to it: a component that fails every one of the

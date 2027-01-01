@@ -433,16 +433,12 @@ everything else, so the exact values condition on a group only within the
 smallest module of the diagram that holds its members: groups in separate
 modules (a pair of pumps in each of many stages) cost a sum each. Two or more
 groups that share a module, as a group of each kind of component across
-redundant trains does, would multiply their outcomes: past 64 combinations,
-their shared causes are written out as events of their own, each repeated under
-every member it strikes, which the diagram's decision diagram works out
-with the rest (#219). Independent causes are such events as they stand.
-Exclusive ones (`shocks="exclusive"`) are taken as independent causes that
-fail the same sets of members as often, which exist unless the model leaves
-out a set that two pair shocks would fail together (a `gamma` of 0, say),
-when the groups are conditioned on together, as before. The values are the
-same either way
-([proven](https://github.com/derrynknife/RePyability/tree/main/docs/proofs/lean#common-causes)):
+redundant trains does, would multiply their outcomes. Past 64 combinations,
+RePyability counts instead. A group's causes treat its members alike, so all
+that matters of the members still to be looked at is how many of them the
+causes have struck, and not which. The diagram's members are gone through in
+turn, and where two ways of getting there leave the same count and the same
+question about the rest, they are one. The values are the same either way:
 
 ```python
 def trains(kinds, model):
@@ -461,22 +457,18 @@ big.ff(1.0)                             # -> 0.0010049   30 groups across 3 trai
 
 Each group's three members share a module with the other groups' (the
 trains run through every stage), so conditioning on every combination
-would take `5 ** 30` outcomes; with the shared causes written out it is
-one decision diagram, worked out with the rest.
+would take `5 ** 30` outcomes.
 
-The Fussell–Vesely importance conditions on the groups within their
-modules, and the capacity distribution and the redundancy allocations on
-every combination of the groups' outcomes, as yet.
+The capacity distribution and the redundancy allocations take every
+combination of the groups' outcomes, as yet.
 
 ### Large groups
 
 An `MGL` or `AlphaFactor` group has a cause for each set of two or more of its
-members: 1,013 of them for ten members and 65,519 for sixteen. A group alone in
-its module is always conditioned on, and its outcomes only added up. Ten
-members take some hundredths of a second at each time, and sixteen about four
-seconds and half a gigabyte; each member more takes about three times as long.
-Sixteen is the limit, the largest group that the generic estimates of these
-parameters for nuclear plants cover (Idaho National Laboratory's
+members: 1,013 of them for ten members and 65,519 for sixteen. Counting the
+members struck, a group of sixteen takes some thousandths of a second at each
+time. Sixteen is the limit, the largest group that the generic estimates of
+these parameters for nuclear plants cover (Idaho National Laboratory's
 [INL/EXT-21-43723](https://nrcoe.inl.gov/publicdocs/CCF/INL-EXT-21-43723.pdf),
 for groups of 2 to 16), and a larger one is refused when the diagram is built. A
 `BetaFactor` has one shared cause whatever the group's size, and no limit:
@@ -492,14 +484,19 @@ twelve = NonRepairableRBD(
 twelve.ff(100.0)                        # -> 8.3167e-08
 ```
 
-Large groups that share a module are worked out with their causes written out
-where the diagram is then simple enough (redundant trains of which nearly
-every one is needed, say), and otherwise conditioned on together, up to about a
-million combinations of their outcomes: two groups of ten members, or three of
-six. Past that the exact analyses are refused, naming the groups, and
-`analysis_routes()` says so beforehand. To try harder, raise
-`repyability.rbd._ccf_modules.MOST_COMBINATIONS` (a million take about a second
-at each time).
+Large groups that share a module are counted together, which takes longer the
+more of them run through the same members: three groups of sixteen across the
+same lines take some hundredths of a second at each time, and four some tenths
+(their importance measures about a hundred times as long). Where that would
+keep more than eight million values for each time, the groups are conditioned
+on together instead, if they have up to about a million combinations of their
+outcomes between them. Past that the analyses that need the groups are refused,
+naming them, and `analysis_routes()` says so beforehand. To try harder, raise
+`repyability.rbd._ccf_counted.MOST_VALUES`.
+
+A [`Shocks`](common-cause-ages.md#shocks) group has up to ten members. Each of its causes is a component
+of the diagram, 1,023 of them for ten members, which the importance measures
+name, and the diagram is worked out with them.
 
 A [`FaultTree`](fault-trees.md#common-causes) takes the same groups over its
 basic events, with the same exact top event probability and importance
