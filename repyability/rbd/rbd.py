@@ -4138,8 +4138,9 @@ class RBD:
     ) -> dict[Any, np.ndarray]:
         """Returns the RAW importance per Modarres & Kaminskiy. That is RAW_i =
         (unreliability of system given i failed) /
-        (nominal system unreliability), each unreliability a sum of
-        products (see ``_system_unreliability``).
+        (nominal system unreliability). With ``i`` failed the system fails
+        where it does already, or where ``i`` works and is critical: a sum of
+        products for every node at once (see ``_importances``).
 
         Parameters
         ----------
@@ -4153,18 +4154,17 @@ class RBD:
         dict[Any, float]
             Dictionary with node names as keys and RAW importances as values
         """
-        p, q, _ = self._node_pairs(node_probabilities, node_failures)
-        as_is = _averaged(self._system_unreliability(p, q), weights)
-        node_importance: dict[Any, np.ndarray] = {}
-        for node in self.nodes:
-            one, zero = np.ones_like(p[node]), np.zeros_like(p[node])
-            when_failed = self._system_unreliability(
-                {**p, node: zero}, {**q, node: one}
-            )
-            # 0/0 (nan) where the system cannot fail: no cause for a warning.
-            with np.errstate(divide="ignore", invalid="ignore"):
-                node_importance[node] = _averaged(when_failed, weights) / as_is
-        return node_importance
+        importance, _, fails, p, _ = self._importances(
+            node_probabilities, node_failures
+        )
+        as_is = _averaged(fails, weights)
+        # 0/0 (nan) where the system cannot fail: no cause for a warning.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return {
+                node: _averaged(fails + p[node] * importance[node], weights)
+                / as_is
+                for node in self.nodes
+            }
 
     def _risk_reduction_worth(
         self,

@@ -55,26 +55,32 @@ release between minors that only adds (0.19.1).
   when the diagram or tree is built. It has a cause for each set of its
   members, which would fill the memory. A `BetaFactor`,
   which has one shared cause, takes any number.
-- Several large common-cause groups in one part of a diagram or tree are
-  refused where their values would be sums over more than about a million
-  combinations of their outcomes (two groups of ten members, or three of six)
-  and the diagram is too meshed with their causes written out. The error names
-  the groups, and `analysis_routes()` says so beforehand.
+- **Large common-cause groups are worked out by how many of their members the
+  causes strike**, and not which: the causes treat the members alike. A group
+  of 16 takes some thousandths of a second at each time, and so do several
+  groups across the same parts of a diagram or tree but for the largest: three
+  of 16 take some hundredths. The values are the same. Where that would still
+  be too large, as for five groups of 16 across the same parts, the groups are
+  refused. The error names them, and `analysis_routes()` says so beforehand.
 
 ### Fixed
 - **A `NonRepairableRBD` with a large common-cause group could run on and
   fill the memory**: with the default model of nine members or more of
-  which up to about three are needed, as a 3-out-of-9 vote. Such a group is now
-  worked out from its outcomes directly, in some hundredths of a second for
-  ten members. Groups of ten or more in a `FaultTree`, and groups whose causes
-  exclude each other, are also many times faster. The values are the same.
+  which up to about three are needed, as a 3-out-of-9 vote. Groups of ten or
+  more in a `FaultTree`, and groups whose causes exclude each other, were slow.
+  They take some thousandths of a second now (see above).
+- The same with a `Shocks` process that reaches nine or ten parts of which a
+  few are needed: nine took 5 GB or ran out of memory. Ten take a second or
+  two. So do ten that are drawn in more than one place, as in a ring of which
+  some neighbours are needed, which was refused as too meshed.
+- A diagram's risk achievement worths took as long as working the diagram out
+  once for each component. They take one pass now: two seconds for the 1,033
+  components of ten parts that shocks fail, where they took minutes.
 - A core given to its minimal path sets, as one with few of them is, could
   likewise take all the memory where the sets are long, or fail with a
   `RecursionError`. Past 25 million steps, about a gigabyte
   (`repyability.rbd.shannon.STEP_LIMIT`), it is now worked out from its decision
-  diagram, or refused where that is too large as well: so nine units that one
-  `Shocks` process fails together, of which up to three are needed, are refused
-  after some seconds, where they took 5 GB or ran out of memory.
+  diagram, or refused where that is too large as well.
 - Common-cause groups of an `MGL` or `AlphaFactor` model whose causes exclude
   each other (`shocks="exclusive"`, the default until now) and that leaves
   out a shock (a `gamma` of 0, say), many of them across the same trains,

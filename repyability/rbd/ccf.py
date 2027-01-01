@@ -108,18 +108,18 @@ def _hazard(Q: np.ndarray, R: np.ndarray) -> np.ndarray:
         return np.where(Q <= 0.5, -np.log1p(-Q), -np.log(R))
 
 
-#: A split into independent causes: each member's probability of failing
-#: on its own and of not doing so, and each shared cause as ``(members it
-#: fails, its probability of firing, of not)``.
-Causes = Tuple[np.ndarray, np.ndarray, List[Tuple[frozenset, Any, Any]]]
-
-
-def _rate_causes(
-    independent: float, causes: List[Tuple[frozenset, float]], H: np.ndarray
-) -> Causes:
-    """A rate-based split at cumulative hazards ``H``: each cause fires by
-    then with probability ``1 - exp(-c H)``, independently of the others,
-    ``c`` its fraction of the members' hazard."""
+def _rate_outcomes(
+    members: tuple,
+    independent: float,
+    causes: List[Tuple[frozenset, float]],
+    H: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, List[Tuple[frozenset, np.ndarray]]]:
+    """A rate-based split at cumulative hazards ``H``: each member's
+    probability of failing on its own and of not doing so, and the
+    probability of each set of members the shared causes fail together (see
+    ``_union_outcomes``). Each cause strikes by then with probability ``1 -
+    exp(-c H)``, independently of the others, ``c`` its fraction of the
+    members' hazard."""
     if independent > 0.0:
         r_independent = np.exp(-independent * H)
         q_independent = -np.expm1(-independent * H)
@@ -130,32 +130,7 @@ def _rate_causes(
         for struck, c in causes
         if c > 0.0
     ]
-    return q_independent, r_independent, fired
-
-
-def _event_causes(
-    independent: float, causes: List[Tuple[frozenset, float]], Q: np.ndarray
-) -> Causes:
-    """A probability split whose shocks are independent basic events, as
-    PRA codes take them (#180): each member fails on its own with
-    probability ``independent * Q``, and each shared cause, a fraction
-    ``c`` of ``Q``, fires with probability ``c * Q``, independently of the
-    others."""
-    fired = [(struck, c * Q, 1.0 - c * Q) for struck, c in causes if c > 0.0]
-    return independent * Q, 1.0 - independent * Q, fired
-
-
-def _rate_outcomes(
-    members: tuple,
-    independent: float,
-    causes: List[Tuple[frozenset, float]],
-    H: np.ndarray,
-) -> Tuple[np.ndarray, np.ndarray, List[Tuple[frozenset, np.ndarray]]]:
-    """A rate-based split at cumulative hazards ``H``: each member's
-    probability of failing on its own and of not doing so, and the
-    probability of each set of members the shared causes fail together
-    (see ``_union_outcomes`` and ``_rate_causes``)."""
-    return _union_outcomes(members, *_rate_causes(independent, causes, H))
+    return _union_outcomes(members, q_independent, r_independent, fired)
 
 
 def _event_outcomes(
@@ -164,9 +139,15 @@ def _event_outcomes(
     causes: List[Tuple[frozenset, float]],
     Q: np.ndarray,
 ) -> Tuple[np.ndarray, np.ndarray, List[Tuple[frozenset, np.ndarray]]]:
-    """A probability split whose shocks are independent basic events (see
-    ``_event_causes`` and ``_union_outcomes``)."""
-    return _union_outcomes(members, *_event_causes(independent, causes, Q))
+    """A probability split whose shocks are independent basic events, as
+    PRA codes take them (#180): each member fails on its own with
+    probability ``independent * Q``, and each shared cause, a fraction
+    ``c`` of ``Q``, fires with probability ``c * Q``, independently of the
+    others (see ``_union_outcomes``)."""
+    fired = [(struck, c * Q, 1.0 - c * Q) for struck, c in causes if c > 0.0]
+    return _union_outcomes(
+        members, independent * Q, 1.0 - independent * Q, fired
+    )
 
 
 #: The most members a group may have whose sets of members each have a cause
@@ -313,63 +294,6 @@ def _union_outcomes(
     return q_independent, r_independent, shocks
 
 
-def _over_subsets(values: np.ndarray, sign: float = 1.0) -> np.ndarray:
-    """For each set of members (a row, its place in binary saying which are
-    in it, as ``_rows`` has them), the sum of ``values`` over its subsets; or,
-    with a ``sign`` of -1, the alternating sum: what of a set's value no
-    smaller set accounts for, where it is such a sum (a Moebius inversion).
-    One member is taken after another: ``m 2^m`` sums for ``m`` of them."""
-    out = np.array(values, dtype=float)
-    half = len(out) // 2
-    while half:
-        pairs = out.reshape(-1, 2, half, *out.shape[1:])
-        pairs[:, 1] += sign * pairs[:, 0]
-        half //= 2
-    return out
-
-
-def _as_independent(
-    members: tuple, q_independent, r_independent, shocks, sets
-) -> Optional[Causes]:
-    """Mutually exclusive shocks (each set of members failing together
-    with its probability, ``shocks``) as independent causes, one for each
-    of ``sets``, that fail the same sets of members between them as often
-    (#219): the members' states given the set struck are the same either
-    way, so the system's probabilities are too. With ``A_S = -log(1 -
-    p_S)`` for a cause failing ``S``, independent causes strike no member
-    outside ``T`` with probability ``exp(-sum of A_S over the S not
-    within T)``, which must be the shocks' ``G(T)``, the probability that
-    none or one within ``T`` has struck; so the sum of ``A_S`` over the
-    ``S`` within ``T`` is ``h(T) = log(G(T) / G(empty))``, and each
-    ``A_S`` is the alternating sum of ``h`` over the subsets of ``S`` (its
-    Moebius inversion). Each
-    ``h`` is a ``log1p`` of a sum of shock probabilities, so a small one
-    keeps its precision. None where some ``A_S`` is negative (a set the
-    shocks never fail, while two causes could; or a large probability of
-    failing), as no independent causes do the same then; and where one is
-    so small beside ``h(S)`` that rounding would hide that it is."""
-
-    alone = [frozenset((member,)) for member in members]
-    sets = [frozenset(struck) for struck in sets]
-    probabilities = [np.asarray(p, dtype=float) for _, p in shocks]
-    struck = np.zeros((2 ** len(members), *np.shape(q_independent)))
-    for row, p in zip(
-        _rows(alone, (frozenset(subset) for subset, _ in shocks)),
-        probabilities,
-    ):
-        struck[row] += p
-    none = 1.0 - struck.sum(axis=0)
-    if np.any(none <= 0.0):
-        return None
-    h = np.log1p(_over_subsets(struck) / none)
-    at = _rows(alone, sets)
-    rates, h = _over_subsets(h, -1.0)[at], h[at]
-    if np.any(rates < 1e-9 * h):
-        return None
-    fired = list(zip(sets, -np.expm1(-rates), np.exp(-rates)))
-    return q_independent, r_independent, fired
-
-
 class _Model:
     """What the common-cause models share."""
 
@@ -396,52 +320,6 @@ class _Model:
         ``"exclusive"`` ones (see ``MGL``)."""
         return "independent"
 
-    def _cause_sets(self, members) -> List[frozenset]:
-        """The members each shared cause fails, in order: each can stand as
-        an event of its own (#219, see ``_fired``)."""
-        return [struck for struck, _ in self._causes(members)[1]]
-
-    def _exclusive(self, members) -> bool:
-        """Whether the shared causes exclude each other, and there are more
-        than one: one at most fires."""
-        return (
-            self.shocks != "independent" and len(self._causes(members)[1]) > 1
-        )
-
-    def _fired(self, members, Q, R) -> Optional[Causes]:
-        """The split into independent causes at the members' probabilities
-        of failing ``Q`` and of surviving ``R`` (see ``Causes``), a cause
-        for each of ``_cause_sets`` (one that cannot fire, with
-        probability 0). Causes that exclude each other are taken as
-        independent ones that fail the same sets of members between them
-        as often (see ``_as_independent``), where there are such; None
-        where there are not."""
-        independent, causes = self._causes(members)
-        if self._exclusive(members):
-            q_independent, r_independent, shocks = self._split(members, Q, R)
-            return _as_independent(
-                tuple(members),
-                q_independent,
-                r_independent,
-                shocks,
-                [struck for struck, _ in causes],
-            )
-        if self.basis == "rate":
-            split = _rate_causes(independent, causes, _hazard(Q, R))
-        else:
-            split = _event_causes(independent, causes, Q)
-        q_independent, r_independent, fired = split
-        firing = {struck: (fires, holds) for struck, fires, holds in fired}
-        zero, one = np.zeros_like(Q), np.ones_like(Q)
-        return (
-            q_independent,
-            r_independent,
-            [
-                (struck, *firing.get(struck, (zero, one)))
-                for struck, _ in causes
-            ],
-        )
-
     def _rate_of(self, c: float, Q, R) -> np.ndarray:
         """How fast a cause of a fraction ``c`` of the members' failures (of
         their probability of failing, or of their failure rate) strikes as
@@ -450,30 +328,31 @@ class _Model:
         left = R if self.basis == "rate" else 1.0 - c * Q
         return np.divide(c, left, out=np.zeros_like(Q), where=left > 0.0)
 
+    def _shares(self, m: int) -> List[float]:
+        """The fraction of each member's failures (of its probability of
+        failing, or of its hazard, by rate) that is due to the cause of each
+        set of ``k`` of a group of ``m``: for ``k`` from 0 (none) to ``m``."""
+        raise NotImplementedError
+
+    def _clear(self, c: float, Q, R) -> np.ndarray:
+        """The logarithm of the probability that a cause of a fraction ``c``
+        of the members' failures (see ``_shares``) has not struck."""
+        if c == 0.0:
+            return np.zeros_like(Q)
+        if self.basis == "rate":
+            return -c * _hazard(Q, R)
+        with np.errstate(divide="ignore"):  # one that surely has
+            return np.log1p(-c * Q)
+
     def _own_strikes(self, members, Q, R) -> np.ndarray:
         """How fast each member's own cause strikes (see ``_rate_of``)."""
         return self._rate_of(self._causes(members)[0], Q, R)
 
     def _shared_strikes(self, members, Q, R) -> np.ndarray:
-        """How fast each shared cause strikes (a row each), as ``_fired`` has
-        it: its probability of firing rises at that times its probability of
-        not having fired."""
-        members, (_, causes) = tuple(members), self._causes(members)
-        if not self._exclusive(members):
-            return np.array([self._rate_of(c, Q, R) for _, c in causes])
-        # The independent causes' accumulated rates are A_S, from h(T) =
-        # log(1 + p_T / none) (see _as_independent), where p_T is a fraction
-        # of Q and ``none`` one less the whole of them: so are how fast they
-        # rise, from how fast h does.
-        none = 1.0 - Q * sum(c for _, c in causes)
-        at = _rows(
-            [frozenset((member,)) for member in members],
-            [struck for struck, _ in causes],
-        )
-        within = np.zeros((2 ** len(members), 1))
-        within[at, 0] = [c for _, c in causes]
-        within = _over_subsets(within)
-        return _over_subsets(within / (none * (none + within * Q)), -1.0)[at]
+        """How fast each shared cause strikes, where it has not (a row each,
+        see ``_rate_of``)."""
+        _, causes = self._causes(members)
+        return np.array([self._rate_of(c, Q, R) for _, c in causes])
 
     def _no_shock(self, members, Q, R) -> np.ndarray:
         """The probability that no shared cause has struck, at the members'
@@ -656,6 +535,9 @@ class BetaFactor(_Model):
         each shared cause, as the members it fails and its fraction."""
         return 1.0 - self.beta, [(frozenset(members), self.beta)]
 
+    def _shares(self, m: int) -> List[float]:
+        return [0.0, 1.0 - self.beta] + [0.0] * (m - 2) + [self.beta]
+
     def _by_rate(self) -> "BetaFactor":
         return BetaFactor(self.beta, basis="rate")
 
@@ -718,6 +600,9 @@ class _SpecificSets(_Model):
         probability of failing (or of its hazard, by rate) that fails each
         specific set of ``k`` members, this one among them."""
         raise NotImplementedError
+
+    def _shares(self, m: int) -> List[float]:
+        return [0.0, *self._fractions(m)]
 
     def decompose(self, members: Collection[Hashable], Q) -> Decomposition:
         """Split the failure probability into independent and shared parts.

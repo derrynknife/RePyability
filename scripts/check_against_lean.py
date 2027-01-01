@@ -23,9 +23,9 @@ steps made from the graph (``"bdd"``) and, where there are not too many of
 them, from the path sets (``"paths"``); and, with numba installed, with the
 search and the replay compiled as well as in Python. Then once more with
 some of its parts always working and folded out (``modular.fold``, as a
-``RepairableRBD`` does with its junctions). Common causes are conditioned on
-and, where several groups share a part of the diagram, written out as parts of
-their own, whichever RePyability would choose.
+``RepairableRBD`` does with its junctions). Common causes are conditioned on,
+and then the parts that they strike are counted, whichever RePyability would
+choose.
 It also makes sure that no rule is left to use when the reduction stops. The
 proof takes that as given where one vertex is left; elsewhere a rule left
 over changes no answer, but leaves the core larger than it need be.
@@ -61,7 +61,13 @@ from repyability import (
     NonRepairableRBD,
     Shocks,
 )
-from repyability.rbd import _ccf_modules, _compiled, bdd, modular
+from repyability.rbd import (
+    _ccf_counted,
+    _ccf_modules,
+    _compiled,
+    bdd,
+    modular,
+)
 from repyability.rbd.rbd_graph import RBDGraph
 
 LEAN = Path(__file__).resolve().parent.parent / "docs" / "proofs" / "lean"
@@ -395,10 +401,9 @@ def found_wrong(found, d, way, what):
     found["wrong"].append((len(d.pred), d.name, way, what))
 
 
-def in_every_way(d, found, listed, work, may_refuse=""):
+def in_every_way(d, found, listed, work):
     """``work(way)`` in each way to work the diagram out. One that is
-    refused as too meshed is skipped, which fails the check, or left out
-    where it ``may_refuse``, which says why."""
+    refused as too meshed is skipped, which fails the check."""
     for way, method, compiled in ways(_compiled.available()):
         if method == "paths" and not listed:
             continue
@@ -412,8 +417,6 @@ def in_every_way(d, found, listed, work, may_refuse=""):
             said = f"{type(error).__name__}: {error}"
             if "too meshed" not in said:
                 found_wrong(found, d, way, said)
-            elif may_refuse:
-                found["left out"][may_refuse] += 1
             else:
                 found["skipped"].append((d.name, said))
             return
@@ -853,8 +856,7 @@ def compare_groups(d, groups, exact, whole, found):
     given = [CCFGroup(list(members), model) for members, model in groups]
 
     def work(way):
-        # As it chooses, all conditioned on, and all of a module that holds
-        # several written out (one alone is always conditioned on).
+        # As it chooses, all conditioned on, and all counted.
         for most in (_ccf_modules.COMBINATIONS, 10**9, 1):
             before, _ccf_modules.COMBINATIONS = _ccf_modules.COMBINATIONS, most
             try:
@@ -867,24 +869,22 @@ def compare_groups(d, groups, exact, whole, found):
             names = [f"{x} (up to {most} together)" for x in ("sf", "ff")]
             numbers(d, found, way, names, values, exact, whole)
 
-    # The causes of shocks are always written out, eleven for four members,
-    # which can make a small diagram too meshed.
-    shocks = any(isinstance(model, Shocks) for _, model in groups)
-    refused = "as too meshed with its shocks written out" if shocks else ""
-    in_every_way(d, found, few_paths(d, found), work, refused)
+    in_every_way(d, found, few_paths(d, found), work)
 
 
 def meet_causes(rbd, most, met):
     """Count what the diagram's groups have that the check is there for."""
-    plan = rbd._ccf_plan(rbd.ccf_groups)
-    owned = plan.base.owned
+    conditioned = rbd._ccf_plan(rbd.ccf_groups).conditioned
+    owned, counted = conditioned.owned, conditioned.counted
     if most == 1:
-        met["causes written out"] += bool(plan.expanded)
-        exclusive = [
-            group.model._exclusive(group.members) for group in rbd.ccf_groups
-        ]
-        met["exclusive causes written out as independent ones"] += any(
-            exclusive[g] for g in plan.expanded
+        met["groups counted"] += bool(counted)
+        met["a cause that fails its whole group alone"] += any(
+            isinstance(leaf, _ccf_counted.Cause)
+            for of in counted.values()
+            for leaf in of.leaves
+        )
+        met["several groups counted together"] += any(
+            len(of.groups) > 1 for of in counted.values()
         )
     elif most == 10**9:
         met["a group within a group of the diagram"] += any(
@@ -899,7 +899,7 @@ def meet_causes(rbd, most, met):
             for node in rbd.nodes
         )
     else:
-        met["causes written out by its own choice"] += bool(plan.expanded)
+        met["groups counted by its own choice"] += bool(counted)
 
 
 def build_calculator():

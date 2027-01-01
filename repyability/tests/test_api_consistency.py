@@ -415,12 +415,12 @@ def test_a_file_of_0_23_means_what_it_meant():
 
 
 @pytest.mark.filterwarnings("ignore:Common-cause group")
-@pytest.mark.parametrize("most", [64, 0], ids=["given", "written"])
+@pytest.mark.parametrize("most", [64, 0], ids=["given", "counted"])
 def test_exclusive_causes_that_add_up_to_more_than_1(monkeypatch, most):
     # Six pairs of four parts, each struck with a third of Q: at Q = 0.5
     # just one pair always fails, and past it there are no such causes. Each
     # is in line with one of four that never fail, a group of their own: the
-    # two groups' causes may be written out as events.
+    # two groups' struck members may be counted.
     monkeypatch.setattr(_ccf_modules, "COMBINATIONS", most)
     pairs = MGL(1.0, 0.0, 0.0, shocks="exclusive")
 

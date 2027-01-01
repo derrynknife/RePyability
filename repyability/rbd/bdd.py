@@ -26,6 +26,14 @@ seconds rather than a fraction of one. The states still grow with the
 frontier's width, not with the number of paths, so the order is chosen to
 keep the frontier narrow (``order``).
 
+A component that fails many vertices at once (a shock, a cause that a group
+shares) would be one more value to remember from the first of them to the
+last, and many such components one each, in every combination. They are left
+out of the graph, and joined to the plan of the rest (``joined``): what
+matters of all those that have come up is which of the vertices still to be
+decided they have failed between them, and those that fail the most come
+first.
+
 The plan has the format of ``shannon._shannon_plan``'s: step ``i`` fills
 value slot ``i + 2`` from its pivot's active and inactive branches, slots 0
 and 1 being the system failing and working. Everything that replays a plan
@@ -63,6 +71,12 @@ FAIL, WORK = 0, 1
 #: 250 MB at most on the diagrams of ``scripts/bdd_benchmark.py``, so the
 #: steps stop a core before its memory does.
 STEP_LIMIT = 25_000_000
+#: The most values, one for each step of a plan at each point that it is
+#: worked out at, that are kept at a time (256 MB): more points are taken in
+#: turns.
+AT_ONCE = 1 << 25
+#: The steps that a state of ``joined`` counts as, by how long it takes.
+JOIN_STEPS = 12
 
 
 class TooLarge(NotImplementedError):
@@ -300,11 +314,7 @@ def build(
         made = _run_search(arguments, STEP_LIMIT)
     out_var, out_active, out_inactive, root, too_large = made
     if too_large:
-        raise TooLarge(
-            "The diagram is too meshed to work out exactly: its decision "
-            f"diagram takes more than {STEP_LIMIT:,} steps "
-            "(repyability.rbd.bdd.STEP_LIMIT)."
-        )
+        raise _too_large()
     steps = [
         (names[int(x)], int(a), int(b))
         for x, a, b in zip(out_var, out_active, out_inactive)
@@ -746,6 +756,120 @@ def search(
             count[u] += 1
 
 
+def joined(
+    plan: tuple,
+    order: Sequence[Hashable],
+    causes: Mapping[Any, Iterable[Hashable]],
+) -> tuple:
+    """``plan`` (see ``build``; its variables decided in ``order``) with each
+    of ``causes`` joined to it: a component that fails every one of the
+    variables it is given with when it fails, as one drawn in line with each
+    of them does (#158: a shock's cause, after each part that it fails). The
+    plan of the two together, in the same form.
+
+    A cause is decided just before the first of its variables is, and the
+    causes before one variable from those that fail the most to those that
+    fail the fewest. What the rest then depends on is the plan's slot and
+    which of the variables still to come have been failed, however many
+    causes there were and whichever of them did it. So ``m`` parts with a
+    cause for every set of them take a state for each cause and each set, at
+    most, where the causes' own values would take far more: deciding the
+    causes where they are drawn holds each one's value from its first place
+    to its last."""
+    steps, root = plan
+    place = {x: i for i, x in enumerate(order)}
+    # Each slot's variable, by its place, and the variables (a bit each) that
+    # the rest depends on from there.
+    at = [0, 0] + [place[x] for x, _, _ in steps]
+    below = [0, 0]
+    for i, a, b in zip(at[2:], *list(zip(*steps))[1:]):
+        below.append(1 << i | below[a] | below[b])
+    fails = {c: [place[x] for x in xs] for c, xs in causes.items()}
+    names = sorted(fails, key=lambda c: (min(fails[c]), -len(fails[c])))
+    first = [min(fails[c]) for c in names]
+    struck = [sum(1 << i for i in set(fails[c])) for c in names]
+    lost: Dict[tuple, bool] = {}
+
+    def is_lost(slot: int, down: int) -> bool:
+        # Whether the system has failed with these variables failed and
+        # every other working (it works more with more of them).
+        met = []
+        while slot > WORK:
+            key = (slot, down & below[slot])
+            if key in lost:
+                break
+            met.append(key)
+            slot = steps[slot - 2][2 if down >> at[slot] & 1 else 1]
+        out = slot == FAIL if slot <= WORK else lost[key]
+        lost.update(dict.fromkeys(met, out))
+        return out
+
+    def settled(slot: int, down: int, c: int) -> Any:
+        """An outcome, or the next state to branch on: the slot, which of
+        its variables have been failed, and the next cause that may fail
+        another (``len(names)`` or one decided later if the variable itself
+        is next)."""
+        while slot > WORK and down >> at[slot] & 1:
+            slot = steps[slot - 2][2]
+        down &= below[slot]
+        if is_lost(slot, down):
+            return FAIL
+        if slot == WORK:
+            return WORK
+        while (
+            c < len(names)
+            and first[c] <= at[slot]
+            and not struck[c] & below[slot] & ~down
+        ):
+            c += 1
+        return slot, down, c
+
+    made: List[tuple] = []
+    unique: Dict[tuple, int] = {}
+    slots: Dict[Any, int] = {FAIL: FAIL, WORK: WORK}
+    start = settled(root, 0, 0)
+    taken = 0
+    stack: List[tuple] = [(start, None, None, None)]
+    while stack:
+        state, x, active, inactive = stack.pop()
+        if state in slots:
+            continue
+        if x is None:
+            taken += JOIN_STEPS
+            if taken > STEP_LIMIT:
+                raise _too_large()
+            slot, down, c = state
+            if c < len(names) and first[c] <= at[slot]:
+                x = names[c]
+                active = settled(slot, down, c + 1)
+                inactive = settled(slot, down | struck[c], c + 1)
+            else:
+                x, a, b = steps[slot - 2]
+                active, inactive = settled(a, down, c), settled(b, down, c)
+            stack.append((state, x, active, inactive))
+            stack.append((inactive, None, None, None))
+            stack.append((active, None, None, None))
+            continue
+        a, b = slots[active], slots[inactive]
+        if a == b:
+            slots[state] = a
+            continue
+        key = (x, a, b)
+        if key not in unique:
+            made.append(key)
+            unique[key] = len(made) + 1
+        slots[state] = unique[key]
+    return made, slots[start]
+
+
+def _too_large() -> TooLarge:
+    return TooLarge(
+        "The diagram is too meshed to work out exactly: its decision "
+        f"diagram takes more than {STEP_LIMIT:,} steps "
+        "(repyability.rbd.bdd.STEP_LIMIT)."
+    )
+
+
 def pivots(plan: tuple) -> List[Hashable]:
     """The variables a plan branches on, in the order they first appear."""
     return list(dict.fromkeys(pivot for pivot, _, _ in plan[0]))
@@ -775,22 +899,6 @@ def path_sets(plan: tuple) -> set:
     return {
         frozenset(v for v in variables if mask & bit[v]) for mask in sets[root]
     }
-
-
-def lifetime(plan: tuple, lifetimes: Sequence[Any], size: int) -> np.ndarray:
-    """The system's lifetime in each of ``size`` samples, from each
-    variable's lifetime in ``lifetimes`` (by variable): a structure that
-    works with a variable working up to its lifetime, and as without it
-    after, lasts ``max(min(variable's, with it), without it)``."""
-    steps, root = plan
-    values: List[Any] = [np.full(size, -np.inf), np.full(size, np.inf)]
-    for pivot, active, inactive in steps:
-        values.append(
-            np.maximum(
-                np.minimum(lifetimes[pivot], values[active]), values[inactive]
-            )
-        )
-    return np.asarray(values[root], dtype=float)
 
 
 def walk(plan: tuple, values: Sequence[Any]) -> bool:

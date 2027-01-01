@@ -1646,7 +1646,7 @@ class RepairableRBD(RBD):
         if entry is None or entry[0] is not structure:
             entry = cache[id(structure)] = (
                 structure,
-                _ccf_modules.Plan(structure, self._joint_groups),
+                _ccf_modules.Plan(structure, self._joint_groups, tabled=True),
             )
         return entry[1]
 

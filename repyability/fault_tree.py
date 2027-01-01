@@ -1058,7 +1058,6 @@ class FaultTree:
         p: dict,
         q: dict,
         size: int,
-        expand: bool = True,
         groups: Optional[list] = None,
         structure: Optional[Decomposition] = None,
         gate: Optional[Hashable] = None,
@@ -1066,55 +1065,43 @@ class FaultTree:
         """The tree's probabilities at the events' probabilities of not
         having occurred ``p`` and of having occurred ``q``, with the
         common-cause groups (the tree's, or ``groups`` in their place, as
-        the sensitivities move a group's model) each conditioned on within
-        the smallest module holding its members, or (with ``expand``)
-        written out as shock events where those would multiply (#219, see
-        ``rbd._ccf_modules``); over ``structure`` (the decomposition's
-        dual, for the path sets) in place of the decomposition, or of
-        ``gate`` in place of the top event."""
+        the sensitivities move a group's model) each worked out within
+        the smallest module holding its members (#219, see
+        ``rbd._ccf_modules``); over ``structure`` (the decomposition, or its
+        dual for the path sets), for its failed cut sets, or of ``gate`` in
+        place of the top event."""
         from repyability.rbd import _ccf_modules
 
         if groups is None:
             groups = self.ccf_groups
-        if gate is None:
-            gate = self.top
-        if structure is None:
-            structure = self._structure(gate)
-        plan = self._ccf_plan(groups, structure, gate if expand else None)
+        plan = self._ccf_plan(
+            groups,
+            (
+                self._structure(self.top if gate is None else gate)
+                if structure is None
+                else structure
+            ),
+            cut_sets=structure is not None,
+        )
         return _ccf_modules.Evaluation(
             plan, groups, p, q, size, self._ccf_check
         )
 
     def _ccf_plan(
-        self, groups: list, structure: Decomposition, gate: Optional[Hashable]
+        self, groups: list, structure: Decomposition, cut_sets: bool
     ):
         """How ``groups`` are worked out (see ``_ccf_modules.Plan``) on
-        ``structure``, that of ``gate``, whose groups may be written out as
-        shock events (None: each is conditioned on): once for each structure
-        and the groups' members and causes."""
+        ``structure`` (with ``cut_sets``, for its failed cut sets): once for
+        each structure and the groups' members and causes."""
         from repyability.rbd import _ccf_modules
 
         plans = self.__dict__.setdefault("_ccf_plans", {})
-        key = (
-            gate is not None,
-            _ccf_modules.Plan.key(groups),
-            id(structure),
-        )
+        key = (cut_sets, _ccf_modules.Plan.key(groups), id(structure))
         if key not in plans:
-            plans[key] = _ccf_modules.Plan(
-                structure,
-                groups,
-                (
-                    None
-                    if gate is None
-                    else functools.partial(
-                        self._ccf_expanded, gate=gate, groups=groups
-                    )
-                ),
-            )
+            plans[key] = _ccf_modules.Plan(structure, groups, cut_sets)
         return plans[key]
 
-    def _too_many_outcomes(self, conditioned: bool = False) -> Optional[str]:
+    def _too_many_outcomes(self, cut_sets: bool = False) -> Optional[str]:
         """Why the tree cannot be worked out with its common-cause groups, if
         their outcomes are too many (see ``NonRepairableRBD``'s); None if it
         can."""
@@ -1122,63 +1109,11 @@ class FaultTree:
 
         def check() -> None:
             if not _ccf_modules.surely_few(self.ccf_groups):
-                plan = self._ccf_plan(
-                    self.ccf_groups, self._structure(self.top), self.top
-                )
-                plan.require_few(plan.base if conditioned else None)
+                self._ccf_plan(
+                    self.ccf_groups, self._structure(self.top), cut_sets
+                ).require_few()
 
         return routes.refusal(check)
-
-    def _ccf_expanded(
-        self, chosen: dict, gate: Hashable, groups: list
-    ) -> Optional[Decomposition]:
-        """The structure of ``gate`` with the causes of the groups
-        ``chosen`` (each group's, as the members each fails) written out as
-        events of their own (#219): each member's place taken by an OR gate
-        of its own failure and the causes that strike it, every cause one
-        event (``_ccf_modules.Shock``) under all its members' gates. None
-        if the tree is then too entangled to work out."""
-        from repyability.rbd._ccf_modules import Failed, Shock
-
-        below = self._post_order(gate)
-        gates = {
-            x: self._gates[x].written() for x in below if x in self._gates
-        }
-        events: Dict[Hashable, Any] = {
-            x: 0.5 for x in below if x in self.events
-        }
-        failed: Dict[Hashable, Any] = {}
-        for g, sets in chosen.items():
-            for member in groups[g].members:
-                if member not in events:
-                    continue
-                strikes = [
-                    Shock(g, k)
-                    for k, struck in enumerate(sets)
-                    if member in struck
-                ]
-                for shock in strikes:
-                    events[shock] = 0.5
-                failed[member] = Failed(member)
-        for name, (*head, inputs) in list(gates.items()):
-            gates[name] = (*head, [failed.get(x, x) for x in inputs])
-        for member, struck_or_failed in failed.items():
-            g = next(
-                i for i, group in enumerate(groups) if member in group.members
-            )
-            gates[struck_or_failed] = (
-                "or",
-                [member]
-                + [
-                    Shock(g, k)
-                    for k, struck in enumerate(chosen[g])
-                    if member in struck
-                ],
-            )
-        try:
-            return FaultTree(gates, events, top=gate)._decomposition
-        except NotImplementedError:
-            return None
 
     def _ccf_check(self, index: int, group, Q: np.ndarray) -> None:
         """Warn, once per group, where a group splitting the probability
@@ -1850,31 +1785,14 @@ class FaultTree:
         """The events' probabilities of not having occurred and of having
         occurred by the times ``t``, and, with common-cause groups, the
         tree's evaluation with them (see ``_evaluation``, or ``_tabled``
-        for repaired events'), over ``structure`` if given (not
-        expanded); None without groups."""
+        for repaired events'), over ``structure`` if given; None without
+        groups."""
         if self._repaired is not None and self.ccf_groups:
             return self._tabled(t, structure)
         p, q = self._event_probabilities(t)
         if not self.ccf_groups:
             return p, q, None
-        if structure is None:
-            return p, q, self._evaluation(p, q, len(t))
-        return (
-            p,
-            q,
-            self._evaluation(p, q, len(t), expand=False, structure=structure),
-        )
-
-    def _outcomes(self, p: dict, q: dict, evaluation) -> list:
-        """Each common-cause group's outcomes (see
-        ``_ccf_modules.expected_product``): its model's split of the
-        members' probabilities, or a repaired group's combinations from
-        its chain (``evaluation`` a ``Tabled``)."""
-        from repyability.rbd._ccf_modules import Tabled, group_outcomes
-
-        if isinstance(evaluation, Tabled):
-            return evaluation.outcomes_of_tables()
-        return group_outcomes(self.ccf_groups, p, q, self._ccf_check)
+        return p, q, self._evaluation(p, q, len(t), structure=structure)
 
     def _top(self, p: dict, q: dict, size: int) -> np.ndarray:
         """The top event probability from the events' probabilities, with
@@ -3659,12 +3577,12 @@ class FaultTree:
         cut_sets = self.minimal_cut_sets(max_order)
         times, _ = self._times(t)
         p, q, evaluation = self._grouped_inputs(times)
-        outcomes = self._outcomes(p, q, evaluation)
+        groups = evaluation.joint if evaluation else []
         top = self._top_of(p, q, len(times), evaluation)
         ranked = []
         for events in cut_sets:
             together = np.broadcast_to(
-                expected_product(events, q, outcomes), top.shape
+                expected_product(events, q, groups), top.shape
             )
             with np.errstate(invalid="ignore"):
                 share = together / top
@@ -4160,14 +4078,14 @@ class FaultTree:
             for e, probability in failed.items():
                 share[e] = share[e] + probability
         else:
-            outcomes = self._outcomes(p, q, evaluation)
+            groups = evaluation.joint if evaluation else []
             sets = (
                 self.minimal_cut_sets()
                 if fv_type == "c"
                 else self.minimal_path_sets()
             )
             for members in sets:
-                probability = expected_product(members, q, outcomes)
+                probability = expected_product(members, q, groups)
                 for e in self._levels.within(members):
                     share[e] = share[e] + probability
         return self._out(_measures.fussell_vesely(share, top), shape)
@@ -5573,7 +5491,7 @@ class FaultTree:
         )
         if self._repaired is None:  # whose groups' chains have their own
             many = self._too_many_outcomes()
-            sets = self._too_many_outcomes(conditioned=True)
+            sets = self._too_many_outcomes(cut_sets=True)
             if many is not None:
                 draws = [name for name in out if name.endswith("uncertainty")]
                 r.refused_but(out, many, ("structural_importance",), draws)

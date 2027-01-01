@@ -11,6 +11,7 @@ import itertools
 import math
 from collections import defaultdict
 from fractions import Fraction
+from itertools import pairwise
 from unittest import mock
 
 import numpy as np
@@ -38,6 +39,7 @@ from repyability import (
     RepeatedStandbyNode,
     SafetyChannel,
     SafetyFunction,
+    Shocks,
     StandbyModel,
     stress_strength,
 )
@@ -52,6 +54,7 @@ from repyability.tests.accuracy import (
     system_results,
 )
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.chains import floats
 from repyability.tests.accuracy.diagrams import (
     a_split,
     a_system,
@@ -711,6 +714,115 @@ def several_groups(rng):
                 said + "risk_achievement_worth several groups",
                 rows(one, each.risk_achievement_worth, t),
                 (down & fails) @ chance / (down @ chance) / top,
+            )
+
+
+@drawn("a count of how many of the parts work, in 80 digits")
+def large_groups(rng):
+    """Nine to sixteen alike parts that fail together, or up to ten that
+    shocks fail: one group of which so many are needed, or lines of a part of
+    each of two."""
+    outside = rng.random() < 0.3
+    size = int(rng.integers(9, 11 if outside else 17))
+    k, groups = int(rng.integers(1, size + 1)), 1 + (rng.random() < 0.3)
+    scale = 1000 * math.exp(rng.uniform(-1, 1))
+    shape = 1.0 if outside else rng.choice([1.0, rng.uniform(0.7, 3.0)])
+    life = surv.Weibull.from_params([scale, shape])
+    share = np.sort(np.exp(rng.uniform(np.log(1e-5), np.log(0.1), 3)))
+    t = scale * (-np.log1p(-share)) ** (1 / shape)
+
+    if outside:
+        rate, each = 0.3 / scale, float(rng.uniform(0.1, 0.9))
+        lethal = float(rng.choice([0.0, 0.01])) / scale
+        model = Shocks(rate, each, lethal)
+    else:
+        model, kind, numbers, how = a_split(rng, size)
+        # What a cause of so many has of a part's failures.
+        each = shared_shares(kind, numbers, size)
+
+    def last(j, x):
+        """The chance that ``j`` of a group all work, whatever the rest do."""
+        gone = (x / mpmath.mpf(scale)) ** mpmath.mpf(shape)
+        if outside:
+            hit = 1 - (1 - mpmath.mpf(each)) ** j
+            come = rate * hit + (lethal if j else 0)
+            return mpmath.exp(-j * gone - come * x)
+        q = -mpmath.expm1(-gone)
+        # How many causes of so many parts there are that take one of them.
+        causes = [
+            math.comb(size, n) - math.comb(size - j, n)
+            for n in range(1, size + 1)
+        ]
+        if how == "rate":
+            return mpmath.exp(-gone * mpmath.fdot(causes, each))
+        alone = (1 - each[0] * q) ** causes[0]
+        if how == "exclusive":
+            return alone * (1 - q * mpmath.fdot(causes[1:], each[1:]))
+        return alone * mpmath.fprod(
+            (1 - c * q) ** n for c, n in zip(each[1:], causes[1:])
+        )
+
+    def exactly(n, x, lines=size):
+        """The chance that just ``n`` of so many lines work."""
+        return math.comb(lines, n) * mpmath.fsum(
+            (-1) ** j * math.comb(lines - n, j) * last(n + j, x) ** groups
+            for j in range(lines - n + 1)
+        )
+
+    def fails(x):
+        return mpmath.fsum(exactly(n, x) for n in range(k))
+
+    def given_failed(x):
+        """The chance that it has failed where a given part has: a cause may
+        have failed that one, and others with it. But the causes that shocks
+        are are parts of the diagram, and the part has failed on its own."""
+        if outside:
+            return mpmath.fsum(exactly(n, x, size - 1) for n in range(k))
+        return mpmath.fsum(
+            exactly(n, x) * (size - n) / size for n in range(k)
+        ) / (1 - last(1, x))
+
+    names = [[f"{x}{i}" for i in range(size)] for x in "ab"[:groups]]
+    lines = [*zip(*names)]
+    lives = {name: life for of in names for name in of}
+    given = [CCFGroup(of, model) for of in names]
+    gates = {f"line {i}": ("or", [*line]) for i, line in enumerate(lines)}
+    gates["top"] = ("vote", size - k + 1, [*gates])
+    asked = {
+        "NonRepairableRBD.": NonRepairableRBD(
+            [e for line in lines for e in pairwise(("s", *line, "t"))],
+            lives,
+            k={"t": k},
+            ccf_groups=given,
+        ),
+    }
+    if not outside:
+        asked["FaultTree."] = FaultTree(gates, lives, ccf_groups=given)
+    with mpmath.workdps(80):
+        x = [mpmath.mpf(float(at)) for at in t]
+        right = [fails(at) for at in x]
+        works = floats(1 - chance for chance in right)
+        density = floats(at * mpmath.diff(fails, at) for at in x)
+        raised = floats(
+            given_failed(at) / chance for at, chance in zip(x, right)
+        )
+        right = floats(right)
+    for said, each_of in asked.items():
+        said += "{} of a large group"
+        yield Answer(
+            said.format("ff"), functools.partial(each_of.ff, t), right
+        )
+        yield Answer(
+            said.format("sf"), functools.partial(each_of.sf, t), works
+        )
+        yield Answer(
+            said.format("df"), lambda one=each_of: t * one.df(t), density
+        )
+        if groups == 1:
+            yield Answer(
+                said.format("risk_achievement_worth"),
+                rows(["a0"], each_of.risk_achievement_worth, t),
+                [raised],
             )
 
 

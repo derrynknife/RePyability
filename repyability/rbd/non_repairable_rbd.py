@@ -108,7 +108,6 @@ from .helper_classes import (
 from .joint_node import JointNode, as_node, is_joint
 from .load_sharing_node import LoadSharingModel
 from .markov_node import MarkovComponent
-from .modular import GraphStructure
 from .node_state import NodeState
 from .rbd import (
     RBD,
@@ -840,9 +839,9 @@ class NonRepairableRBD(RBD):
         Shannon decomposition of the structure's modules. Nodes are
         independent apart from any
         common-cause groups: with ``ccf_groups`` each group is conditioned
-        on within the smallest module holding its members, or its shared
-        causes written out as events of their own where a module's groups
-        would multiply their outcomes (see the common-cause guide),
+        on within the smallest module holding its members, or its members
+        that its shared causes strike are counted there, where the groups of
+        a module would multiply their outcomes (see the common-cause guide),
         so the cost grows with the number of groups rather than doubling.
 
         ``working_nodes`` and ``broken_nodes`` condition on the state of
@@ -1046,14 +1045,13 @@ class NonRepairableRBD(RBD):
         and the system's given it, over the member's own, the other groups
         conditioned on within their modules (#219). A node outside the
         groups is independent of them, so its "given" values are the
-        system's with it held working or failed. A member of a group
-        written out as shock events (see ``_ccf_modules.Plan``) works
-        while neither its own causes nor its shocks have fired. Every term
-        is a product of probabilities, the system's worked out as for
-        ``ff``, so a small one keeps its precision (see
-        ``_ccf_modules.Evaluation.given``). Fussell-Vesely sums each
-        outcome's numerators (see ``_fv_numerators``), the nodes being
-        independent given it."""
+        system's with it held working or failed. Where a group's
+        struck members are counted (see ``_ccf_counted.Counted``) the member
+        given its state is one of those struck or not. Every term is a product
+        of probabilities, the system's worked out as for ``ff``, so a small one
+        keeps its precision (see ``_ccf_modules.Evaluation.given``). Fussell-
+        Vesely sums each outcome's numerators (see ``_fv_numerators``), the
+        nodes being independent given it."""
         one_of("kind", kind, ("failure", "success"))
         if fv_type not in ("c", "p"):
             raise ValueError(
@@ -1218,10 +1216,10 @@ class NonRepairableRBD(RBD):
         ``ff``, so that a small one keeps its precision; or one less the
         first), with the common-cause groups (``groups``, the RBD's by
         default) each conditioned on within the smallest module holding its
-        members, or written out as shock events where those would multiply
-        (#219, see ``_ccf_modules``). With ``structure`` (the structure the
-        path and cut sets are read from, or its dual), over it, the groups
-        conditioned on."""
+        members, or its struck members counted there where those would
+        multiply (#219, see ``_ccf_modules``). With ``structure`` (the
+        structure the path and cut sets are read from, or its dual), over
+        it, the groups conditioned on."""
         groups = self.ccf_groups if groups is None else groups
         self._require_ccf_free(working_nodes, broken_nodes, groups)
         p, q, size = self._node_pairs(base_probabilities, base_failures)
@@ -1235,78 +1233,34 @@ class NonRepairableRBD(RBD):
         )
 
     def _ccf_plan(self, groups, structure=None) -> "_ccf_modules.Plan":
-        """How the groups are worked out (see ``_ccf_modules.Plan``) on
-        ``structure``, by default the decomposition, whose groups may be
-        written out as shock events: once for each structure and the
-        groups' members and causes."""
-        expand = structure is None
-        structure = self._decomposition() if structure is None else structure
-        key = (id(structure), _ccf_modules.Plan.key(groups), expand)
+        """How the groups are worked out (see ``_ccf_modules.Plan``) on the
+        decomposition, or on ``structure``, for its failed cut sets: once for
+        each structure and the groups' members and causes."""
+        cut_sets = structure is not None
+        structure = structure if cut_sets else self._decomposition()
+        key = (id(structure), _ccf_modules.Plan.key(groups), cut_sets)
         cache = self._cache.kept("ccf_plans")
         entry = cache.get(key)
         if entry is None or entry[0] is not structure:
-            plan = _ccf_modules.Plan(
-                structure,
-                groups,
-                (
-                    (lambda chosen: self._ccf_expanded(chosen, groups))
-                    if expand
-                    else None
-                ),
-            )
+            plan = _ccf_modules.Plan(structure, groups, cut_sets)
             entry = cache[key] = (structure, plan)
         return entry[1]
 
-    def _too_many_outcomes(self, conditioned: bool = False) -> Optional[str]:
+    def _too_many_outcomes(self, cut_sets: bool = False) -> Optional[str]:
         """Why the system cannot be worked out with its common-cause groups,
         if their outcomes are too many (see ``_ccf_modules.Plan``); None if
-        it can: with ``conditioned``, for what conditions on every group
-        (the minimal cut sets' probabilities)."""
+        it can: with ``cut_sets``, why its failed cut sets cannot."""
         from repyability.rbd import routes
 
         def check() -> None:
             if not _ccf_modules.surely_few(self.ccf_groups):
-                plan = self._ccf_plan(self.ccf_groups)
-                plan.require_few(plan.base if conditioned else None)
+                self._ccf_plan(
+                    self.ccf_groups,
+                    self._set_structure() if cut_sets else None,
+                ).require_few()
 
         meshed = self.structure_check["is_too_meshed"]
         return None if meshed else routes.refusal(check)
-
-    def _ccf_expanded(self, chosen: dict, groups) -> Optional[Any]:
-        """The diagram's structure with the causes of the groups ``chosen``
-        (each group's, as the members each fails) written out as events of
-        their own (#219): after each appearance of a member, one node for
-        each cause that strikes it, every one a repeat of the cause
-        (``_ccf_modules.Shock``), so that the member's place works while it
-        does and none of those causes has fired. None if the structure is
-        too meshed to work out."""
-        graph = self.G.copy()
-        aliases = dict(self._component_aliases())
-        places: Dict[Any, list] = {}
-        for node, target in aliases.items():
-            places.setdefault(target, []).append(node)
-        for g, sets in chosen.items():
-            for member in groups[g].members:
-                strikes = [
-                    _ccf_modules.Shock(g, k)
-                    for k, struck in enumerate(sets)
-                    if member in struck
-                ]
-                for place in [member] + places.get(member, []):
-                    successors = list(graph.successors(place))
-                    graph.remove_edges_from((place, s) for s in successors)
-                    last = place
-                    for shock in strikes:
-                        appearance = _ccf_modules.Struck(shock, place)
-                        graph.add_node(appearance)
-                        graph.add_edge(last, appearance)
-                        aliases[appearance] = shock
-                        last = appearance
-                    graph.add_edges_from((last, s) for s in successors)
-        structure = self._decompose_graph(graph, aliases)
-        if isinstance(structure, GraphStructure):
-            return None
-        return structure
 
     def _ccf_fv_numerators(
         self, p, q, working, broken, fv_type: str, method: str
@@ -1338,7 +1292,7 @@ class NonRepairableRBD(RBD):
                 for node in self.nodes
             }
         self._require_ccf_free(working, broken, self.ccf_groups)
-        outcomes = _ccf_modules.group_outcomes(
+        states = _ccf_modules.members_states(
             self.ccf_groups, p, q, self._check_ccf_validity
         )
         _, failing, size = self._node_pairs(p, q)
@@ -1357,7 +1311,7 @@ class NonRepairableRBD(RBD):
         for node_set in node_sets:
             value = np.broadcast_to(
                 np.asarray(
-                    _ccf_modules.expected_product(node_set, failing, outcomes),
+                    _ccf_modules.expected_product(node_set, failing, states),
                     dtype=float,
                 ),
                 (size,),
@@ -5720,7 +5674,7 @@ class NonRepairableRBD(RBD):
                 ),
                 drawn,
             )
-        elif (sets := self._too_many_outcomes(conditioned=True)) is not None:
+        elif (sets := self._too_many_outcomes(cut_sets=True)) is not None:
             out["fussell_vesely"] = r.refused(sets)
         return with_importances(self._meshed_routes(out, own, drawn))
 
