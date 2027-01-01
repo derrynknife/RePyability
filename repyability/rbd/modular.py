@@ -49,8 +49,8 @@ analysis works on the reduced diagram too, kept whole as a
 """
 
 import math
-from collections import deque
-from itertools import combinations, product
+from collections import Counter, deque
+from itertools import combinations, pairwise, product
 from typing import (
     Any,
     Callable,
@@ -59,6 +59,7 @@ from typing import (
     Hashable,
     Iterable,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -203,6 +204,7 @@ class Decomposition:
         core: Optional[Iterable[Iterable[int]]] = None,
         flow: Optional[FlowGraph] = None,
         plan: Optional[tuple] = None,
+        graph: Sequence[tuple] = (),
     ):
         self.terms = list(terms)
         self.root = root
@@ -216,6 +218,10 @@ class Decomposition:
         # bdd.py) rather than by its path sets, which are then found from
         # it only when asked for.
         self.from_graph = plan is not None
+        # That graph, for the lifetimes: each vertex in turn, the output
+        # last, as the places of what feeds it (0 the input, then the
+        # vertices), how many of them it needs, and the terms it needs.
+        self._graph = list(graph)
         self._core_plan: Optional[tuple] = plan
         self._core_cut_sets: Optional[List[tuple]] = None
         self._functions: Dict[str, Callable] = {}
@@ -367,6 +373,33 @@ class Decomposition:
                 table[:, j] = np.broadcast_to(array, shape or ()).reshape(-1)
         return plan, used, works, fails
 
+    def _parts(self, R: list, Q: list, shape) -> Optional[list]:
+        """The terms' probabilities as so few points at a time that the
+        replay, which keeps a value for each step at each, holds no more than
+        ``bdd.AT_ONCE`` of them, ``(points, R, Q)`` each; None if it may take
+        them all at once."""
+        size = 1 if shape is None else int(np.prod(shape))
+        pivots = self._plan_rows()[0]
+        step = max(1, bdd.AT_ONCE // len(pivots))
+        if size <= step:
+            return None
+
+        def part(values: list, points: slice) -> list:
+            out = list(values)
+            for t in set(pivots):
+                whole = np.broadcast_to(values[t], shape).reshape(-1)
+                out[t] = whole[points]
+            return out
+
+        return [
+            (
+                min(step, size - i),
+                part(R, slice(i, i + step)),
+                part(Q, slice(i, i + step)),
+            )
+            for i in range(0, size, step)
+        ]
+
     def _core_value(self, R: list, Q: list, fails: bool, shape) -> Any:
         """The core's probability of working (or, with ``fails``, of
         failing), from its terms' probabilities. The complement uses the
@@ -381,6 +414,10 @@ class Decomposition:
             plan, _, works, failing = compiled
             value = _bdd_kernel.replay(plan, root, works, failing, fails)
             return float(value[0]) if shape is None else value.reshape(shape)
+        parts = self._parts(R, Q, shape)
+        if parts is not None:
+            values = [self._core_value(r, q, fails, n) for n, r, q in parts]
+            return np.concatenate(values).reshape(shape)
         pivots, actives, inactives = self._plan_rows()
         zero: Any = 0.0 if shape is None else np.zeros(shape)
         one: Any = 1.0 if shape is None else np.ones(shape)
@@ -507,6 +544,18 @@ class Decomposition:
         pivots, actives, inactives = self._plan_rows()
         root = self.core_plan()[1]
         compiled = self._compiled_terms(R, Q, shape)
+        parts = None if compiled else self._parts(R, Q, shape)
+        if parts is not None:
+            done = [
+                self._core_gradient(r, q, terminals, n) for n, r, q in parts
+            ]
+
+            def whole(of: Iterable) -> np.ndarray:
+                return np.concatenate(list(of)).reshape(shape)
+
+            return whole(value for value, _ in done), {
+                t: whole(slopes[t] for _, slopes in done) for t in done[0][1]
+            }
         if compiled is None:
             value, gradient, reached = value_and_gradient(
                 pivots,
@@ -770,7 +819,7 @@ class Decomposition:
         if self.root is not None:
             return np.asarray(values[self.root], dtype=float)
         if self.from_graph:
-            return bdd.lifetime(self.core_plan(), values, size)
+            return self._graph_lifetime(values, size)
         out = np.full(size, -np.inf)
         for path_set in self.core or []:
             path_life = np.full(size, np.inf)
@@ -778,6 +827,24 @@ class Decomposition:
                 path_life = np.minimum(path_life, values[c])
             out = np.maximum(out, path_life)
         return out
+
+    def _graph_lifetime(self, values: list, size: int) -> np.ndarray:
+        """The core's lifetime from its terms' by its graph, in a step for
+        each edge, where its decision diagram may take many for each vertex:
+        a vertex is reached until one of its terms fails or fewer than ``k``
+        of what feeds it are, the ``k``-th latest of their times."""
+        reached = [np.full(size, np.inf)]
+        for feeds, k, terms in self._graph:
+            times = [reached[u] for u in feeds]
+            until = (
+                times[0]
+                if len(times) == 1
+                else np.sort(times, axis=0)[len(times) - k]
+            )
+            for c in terms:
+                until = np.minimum(until, values[c])
+            reached.append(until)
+        return np.asarray(reached[-1], dtype=float)
 
     # -- path and cut sets -------------------------------------------------
 
@@ -1536,8 +1603,11 @@ def decompose(
         tree, position = _tree(terms, [v])
         return Decomposition(tree, root=position[v], flow=flow)
     decomposition = None
+    drawn = _Drawn(reduction, aliases)
     if method == "paths" or (
-        method == "auto" and _path_count(reduction) <= AUTO_PATHS
+        method == "auto"
+        and not drawn.causes
+        and _path_count(reduction) <= AUTO_PATHS
     ):
         path_sets = find_min_path_sets(
             rbd_graph=reduction.core_graph(), curr_node=_SINK, solns={}
@@ -1548,7 +1618,7 @@ def decompose(
         if method == "auto" and not decomposition.solvable_from_paths():
             decomposition = None
     if decomposition is None:
-        decomposition = _from_graph(reduction, aliases)
+        decomposition = _from_graph(drawn)
     decomposition.flow = flow
     return decomposition
 
@@ -1635,7 +1705,20 @@ def fold(decomposition: Decomposition, perfect: Iterable) -> Decomposition:
             return Decomposition([], flow=flow)
         tree, renumbered = _tree(folded, sorted({p for p, _, _ in kept}))
         plan = ([(renumbered[p], a, b) for p, a, b in kept], top)
-        return Decomposition(tree, plan=plan, flow=flow)
+        # (A term that no longer matters may as well always work.)
+        graph = [
+            (
+                feeds,
+                k,
+                [
+                    renumbered[c]
+                    for p in terms
+                    if (c := position[p]) in renumbered
+                ],
+            )
+            for feeds, k, terms in decomposition._graph
+        ]
+        return Decomposition(tree, plan=plan, flow=flow, graph=graph)
     core = _minimal_sets(
         frozenset(position[c] for c in path_set if position[c] != _WORKS)
         for path_set in decomposition.core or ()
@@ -1684,42 +1767,128 @@ def _path_count(reduction: "_Reduction", cap: int = 10**15) -> int:
     return combined(_SINK)
 
 
-def _from_graph(
-    reduction: "_Reduction", aliases: Dict[Hashable, Hashable]
-) -> Decomposition:
+class _Drawn:
+    """The core that ``reduction`` leaves as ``bdd.py`` builds from it: its
+    ``vertices``, their edges (``pred``, ``succ``) and votes (``k``), and the
+    ``variable`` that each vertex stands for, a position in ``terms``. Every
+    appearance of a component drawn in several places is one variable, named
+    after the component, as in ``_from_path_sets``.
+
+    A component all of whose appearances are in line with a part that is
+    drawn there alone (a shock's cause, after each of the parts that it
+    fails) is no vertex: ``causes`` holds the variables that each such one
+    fails, for ``bdd.joined``."""
+
+    def __init__(
+        self, reduction: _Reduction, aliases: Dict[Hashable, Hashable]
+    ):
+        self.terms = list(reduction.terms)
+        self.vertices = sorted(reduction.alive)
+        self.pred: Dict[int, set] = reduction.pred
+        self.succ: Dict[int, set] = reduction.succ
+        self.k: Dict[int, int] = reduction.k
+        self.variable: Dict[int, int] = {}
+        canonical: Dict[Hashable, int] = {}
+        for v in self.vertices:
+            self.variable[v] = v
+            if self.terms[v][0] == NODE:
+                node = self.terms[v][1]
+                component = aliases.get(node, node)
+                if component not in canonical:
+                    canonical[component] = v
+                    self.terms[v] = (NODE, component)
+                self.variable[v] = canonical[component]
+        drawn = Counter(self.variable.values())
+        self.causes: Dict[int, set] = {
+            x: set() for x, places in drawn.items() if places > 1
+        }
+        if self.causes:
+            self._take_out(drawn)
+
+    def _chains(self) -> List[List[int]]:
+        """The vertices by the lines that they are drawn in: each one's only
+        successor has it as its only predecessor."""
+        after = {
+            v: w
+            for v in self.vertices
+            for w in self.succ[v]
+            if w != _SINK and len(self.succ[v]) == len(self.pred[w]) == 1
+        }
+        chains = []
+        for v in sorted(set(self.vertices) - set(after.values())):
+            chains.append([v])
+            while v in after:
+                v = after[v]
+                chains[-1].append(v)
+        return chains
+
+    def _take_out(self, drawn: Mapping[int, int]) -> None:
+        """Find what each of ``causes`` fails, leave out of them the ones
+        drawn in a line of no part of its own, and the rest out of the
+        graph. (``drawn``: in how many places each variable is.)"""
+        variable, causes = self.variable, self.causes
+        chains = self._chains()
+        for chain in chains:
+            own = [v for v in chain if drawn[variable[v]] == 1]
+            for v in chain:
+                if not own:
+                    causes.pop(variable[v], None)
+                elif variable[v] in causes:
+                    causes[variable[v]].add(own[0])
+        if not causes:
+            return
+        # Each line less those components, in the place of the whole line.
+        kept = [[v for v in c if variable[v] not in causes] for c in chains]
+        first = {c[0]: left[0] for c, left in zip(chains, kept)}
+        last = {c[-1]: left[-1] for c, left in zip(chains, kept)}
+        pred, succ, k = self.pred, self.succ, self.k
+        self.vertices = sorted(v for left in kept for v in left)
+        self.pred = {_SINK: {last.get(u, u) for u in pred[_SINK]}}
+        self.succ = {_SOURCE: {first.get(w, w) for w in succ[_SOURCE]}}
+        self.k = {_SINK: k[_SINK]}
+        for chain, left in zip(chains, kept):
+            self.k[left[0]] = k[chain[0]]
+            self.pred[left[0]] = {last.get(u, u) for u in pred[chain[0]]}
+            for v, w in pairwise(left):
+                self.succ[v], self.pred[w], self.k[w] = {w}, {v}, 1
+            self.succ[left[-1]] = {first.get(w, w) for w in succ[chain[-1]]}
+
+
+def _from_graph(drawn: _Drawn) -> Decomposition:
     """The decomposition whose core is the binary decision diagram of what
-    ``reduction`` leaves, built from its graph (see ``bdd.py``). Every
-    appearance of a component drawn in several places stands for one
-    variable, named after the component, as in ``_from_path_sets``."""
-    terms = list(reduction.terms)
-    alive = sorted(reduction.alive)
-    canonical: Dict[Hashable, int] = {}
-    variable: Dict[int, int] = {}
-    for v in alive:
-        if terms[v][0] != NODE:
-            variable[v] = v
-            continue
-        node = terms[v][1]
-        component = aliases.get(node, node)
-        if component not in canonical:
-            canonical[component] = v
-            terms[v] = (NODE, component)
-        variable[v] = canonical[component]
-    sequence = bdd.order(alive, reduction.pred, reduction.succ, _SOURCE, _SINK)
-    steps, root = bdd.build(
-        sequence,
-        reduction.pred,
-        reduction.succ,
-        reduction.k,
-        _SOURCE,
-        _SINK,
-        variable,
-    )
+    the reduction leaves, built from its graph (see ``bdd.py``)."""
+    variable = drawn.variable
+    graph = drawn.pred, drawn.succ
+    sequence = bdd.order(drawn.vertices, *graph, _SOURCE, _SINK)
+    plan = bdd.build(sequence, *graph, drawn.k, _SOURCE, _SINK, variable)
+    if drawn.causes:
+        order = list(dict.fromkeys(variable[v] for v in sequence))
+        plan = bdd.joined(plan, order, drawn.causes)
+    steps, root = plan
     if root == bdd.FAIL:
         raise ValueError(NO_PATHS)
     if root == bdd.WORK:
         return Decomposition([])
-    tree, position = _tree(terms, sorted({p for p, _, _ in steps}))
+    tree, position = _tree(drawn.terms, sorted({p for p, _, _ in steps}))
+    place = {v: i for i, v in enumerate([_SOURCE, *sequence])}
+    needed = {variable[v]: [variable[v]] for v in sequence}
+    for x, failed in drawn.causes.items():
+        for y in failed:
+            needed[y].append(x)
     return Decomposition(
-        tree, plan=([(position[p], a, i) for p, a, i in steps], root)
+        tree,
+        plan=([(position[p], a, i) for p, a, i in steps], root),
+        graph=[
+            (
+                sorted(place[u] for u in drawn.pred[v]),
+                drawn.k[v],
+                # (A term that does not matter may as well always work.)
+                [
+                    position[x]
+                    for x in (needed[variable[v]] if v != _SINK else ())
+                    if x in position
+                ],
+            )
+            for v in [*sequence, _SINK]
+        ],
     )

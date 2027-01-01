@@ -352,6 +352,7 @@ class Layers:
         struck, the chance that this is one of them, and the row after it
         where it is and where it is not."""
         g, left = self.group_of[i], self.left[i]
+        assert g is not None
         axis = sorted({*self.open[i + 1], g}).index(g)
         spared = [n / left for n in range(left + 1)]
         one = [max(n - 1, 0) for n in range(left + 1)]
@@ -508,7 +509,8 @@ class Layers:
         rows: tuple = (None, None)
         shares: tuple = (1.0, 1.0)
         if self.group_of[i] is not None:
-            axis, (spared, *rows) = self._split(i)
+            axis, (spared, one, other) = self._split(i)
+            rows = (one, other)
             along = (-1,) + (1,) * (len(shape) - 3 - axis)
             shares = tuple(x.reshape(along) for x in (spared, 1.0 - spared))
         points = max(reach.shape[-1], *(np.size(chance) for chance in leaf))
@@ -734,7 +736,7 @@ def orders(
         order: Dict[Any, None] = {}
         for leaf in leaves:
             g = group_of.get(leaf)
-            if g in one_cause:
+            if g is not None and g in one_cause:
                 order.setdefault(Cause(g))
             if g is not None and len(groups[g]) <= most:
                 order.update(dict.fromkeys(groups[g]))

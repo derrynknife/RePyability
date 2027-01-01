@@ -746,6 +746,8 @@ class Evaluation:
         self, owner: int, fixed: dict, hold: dict, frame=None
     ) -> Tuple[Any, Any]:
         """``owner``'s probabilities, summed over its groups' outcomes."""
+        works: Any
+        fails: Any
         if owner in self.c.counted:
             leaves, groups, points = self._laid_out(owner, fixed, hold, frame)
             layers = self.c.counted[owner].layers
@@ -765,8 +767,7 @@ class Evaluation:
                 )
             size = self._shape(frame)
             return works.reshape(size), fails.reshape(size)
-        works: Any = 0.0
-        fails: Any = 0.0
+        works, fails = 0.0, 0.0
         for weight, given, inner in self._owned(owner, fixed, frame):
             r, q = self._unmixed(owner, given, hold, inner)
             works = works + self._total(weight, r)
@@ -834,7 +835,7 @@ class Evaluation:
         R, Q = self._terms_at(counted.parts, fixed, hold, frame)
         size = (self.shape,) if frame is None else tuple(frame)
         points = math.prod(size)
-        groups = {
+        groups: Dict[int, Any] = {
             g: self.causes[g] if g in self.causes else self.tallies[g]
             for g in counted.groups
         }
