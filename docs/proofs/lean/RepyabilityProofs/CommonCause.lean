@@ -1,5 +1,4 @@
 import RepyabilityProofs.Method
-import Mathlib.Analysis.SpecialFunctions.Log.Basic
 
 /-!
 # Common causes
@@ -7,13 +6,13 @@ import Mathlib.Analysis.SpecialFunctions.Log.Basic
 `ccf.py` and `_ccf_modules.py`: groups of parts that a shared cause can fail together.
 
 First what is meant (`chanceWith`): every combination of what the groups' causes do, and in each the
-sum over every combination of the parts that they have left working. Then the two ways in which the
+sum over every combination of the parts that they have left working. Then two ways in which the
 package works it out: each group within the smallest group of the diagram that holds its members
-(`Decomposition.valuesWith`), and the causes written out as parts of their own (`written`), with
-causes that exclude each other taken as independent ones that do the same (`apiece`).
+(`Decomposition.valuesWith`), and the causes written out as parts of their own (`written`). The third,
+counting how many members are struck, is in `ByNumber.lean`.
 
 `CommonCauseProof.lean`, `UnionsProof.lean` and `WrittenProof.lean` prove that these give what is
-meant: `common_causes_eq`, `unions_mean` and `apiece_mean`, `written_out_eq`.
+meant: `common_causes_eq`, `unions_mean` and `written_out_eq`.
 -/
 
 namespace Repyability
@@ -133,36 +132,6 @@ noncomputable def SharedCause.ofIndependent (members : Finset P) (causes : List 
 
 end Defs
 
-/-! ### Causes that exclude each other, as independent ones -/
-
-section Exclusive
-
-variable {P : Type*} [DecidableEq P]
-
-/-- A group whose shared causes exclude each other: each fails its set with its own chance, and
-otherwise nothing is failed. (`_outcomes_of`) -/
-noncomputable def SharedCause.ofExclusive (members : Finset P) (sets : Finset (Finset P))
-    (chance : Finset P → ℝ) : SharedCause P ℝ where
-  members := members
-  outcomes := (1 - ∑ S ∈ sets, chance S, ∅) :: sets.toList.map fun S => (chance S, S)
-
-/-- `h` of `ccf._as_independent`: `log (1 + p / none)`, where `p` is the chance that some set
-within `T` is failed and `none` that none at all is. -/
-noncomputable def logWithin (sets : Finset (Finset P)) (chance : Finset P → ℝ) (T : Finset P) : ℝ :=
-  Real.log (1 + (∑ S ∈ sets with S ⊆ T, chance S) / (1 - ∑ S ∈ sets, chance S))
-
-/-- `ccf._alternating`: the sum over the subsets of `S`, with alternating signs. -/
-noncomputable def alternating (h : Finset P → ℝ) (S : Finset P) : ℝ :=
-  ∑ R ∈ S.powerset, (-1) ^ (S.card - R.card) * h R
-
-/-- `ccf._as_independent`: an independent cause for each set, that fire as often between them. -/
-noncomputable def apiece (sets : Finset (Finset P)) (chance : Finset P → ℝ) : List (Cause P ℝ) :=
-  sets.toList.map fun S =>
-    let rate := alternating (logWithin sets chance) S
-    { strikes := S, fires := 1 - Real.exp (-rate), holds := Real.exp (-rate) }
-
-end Exclusive
-
 /-! ### The causes written out as parts of their own -/
 
 section Written
@@ -174,7 +143,7 @@ def Diagram.tail (D : Diagram V P) (strikes : P → List C) : Source V → Sourc
   | .input => .input
   | .vertex u => .vertex (u, (strikes (D.part u)).length)
 
-/-- `NonRepairableRBD._ccf_expanded`: after each place of a part, a chain of one place for each
+/-- `shocks.written_shocks`: after each place of a part, a chain of one place for each
 cause that strikes it, and what the place fed, the last of the chain feeds. The place `(v, 0)` is
 `v`'s own, and `(v, j + 1)` its `j`-th cause's. -/
 def Diagram.written [DecidableEq V] (D : Diagram V P) (strikes : P → List C) :

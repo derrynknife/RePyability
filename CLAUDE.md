@@ -1177,7 +1177,9 @@ and tested against).
   come are not struck, and the chance of each number struck is
   `struck_counts`. Nothing is subtracted in either. A group of one shared cause
   (a `BetaFactor`'s) is a leaf of its own there (`Cause`), and `back` and
-  `slopes` are one set of steps taken both ways (`_steps`, `_onward`). The
+  `slopes` are one set of steps taken both ways (`_steps`, `_onward`).
+  `docs/proofs/lean`'s `ByNumber.lean` copies `struck_counts` and `_steps`, and
+  `ByNumberProof.lean` proves them: a change to either goes into it. The
   limits that keep time and memory bounded: `ccf.MAX_TOLD_APART` members of a
   group, checked when it is given; `_ccf_counted.MOST_VALUES` and `MOST_NODES`,
   past which an owner's groups are conditioned on after all, up to

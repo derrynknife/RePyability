@@ -16,7 +16,8 @@ release between minors that only adds (0.19.1).
   how long a diagram lasts (its reliability over time, its mean life, its
   failure rate, and groups or diagrams within it), that the lists of minimal
   path sets and cut sets have every set and no other, and that common-cause
-  groups are worked out right, in both of the ways that the package has.
+  groups are worked out right, in each of the ways that the package has,
+  counting how many of a large group's members are struck among them.
   `scripts/check_against_lean.py` now also compares the package's lists, counts
   and common causes with a calculator that is proven right, on thousands of
   random diagrams. It found the first fault below.

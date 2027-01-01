@@ -30,8 +30,9 @@ There are eleven things here:
    [How long a diagram lasts](#how-long-a-diagram-lasts).
 10. **A proof about the lists of path sets and cut sets.** None is missing, none holds a part that it could do without, and the counts
     made without listing them are exact. See [Path sets and cut sets](#path-sets-and-cut-sets).
-11. **A proof about common causes.** Parts that one cause can fail together are worked out right, each group within its own part of the
-    diagram, or with the causes as parts of their own. See [Common causes](#common-causes).
+11. **A proof about common causes.** Parts that one cause can fail together are worked out right: each group within its own part of the
+    diagram, with the causes as parts of their own, or by counting how many of a large group are struck. See
+    [Common causes](#common-causes).
 
 ## What a diagram means
 
@@ -168,18 +169,20 @@ several outcomes happens to the group, each with its chance, and fails the parts
 With many groups there are too many combinations, so the package does not do that. It takes each group only within the smallest group of
 the diagram that holds its members. The causes of a `Shocks` group it writes out as parts of their own, in series with each part that
 they strike. And where the groups of one part of the diagram have many outcomes between them, it counts how many members the causes
-strike (`_ccf_counted.py`). That count is not proven yet, but compared: the check works every diagram out with it too.
+strike, and not which (`_ccf_counted.py`). The causes treat a group's members alike, so a group of 16 needs 17 chances, not 65,536.
 
 | In one sentence | For which groups | Theorem |
 | --- | --- | --- |
 | Each group taken within the smallest group of the diagram that holds its members gives the right answer. | Any number of them, with any outcomes and chances; every valid diagram, by any decomposition | `common_causes_eq` |
 | The outcomes worked out for independent causes are what these do between them. | Any causes | `unions_mean` (and `unions_none`: no cause at all has struck) |
-| Causes that exclude each other fail the same parts, as often, as the independent ones that they are taken as. | One cause for each set of two members or more, whose chances add up to less than 1 | `apiece_mean` |
 | Writing the causes out gives the right answer, for all the groups or for some of them, with the rest taken as in the first line. | Any whose causes do what independent ones do | `written_out_eq` |
 | So it does with the parts that always work folded out. | The same; for causes written out, none that strikes such a part | `fold_common_causes_eq`, `fold_written_out_eq` |
+| **Counting gives the right answer**: the parts decided one after another, going only by how many of each group's members still to come are not struck. | Any number of groups, whose causes treat their members alike; any event, and any order of the parts | `byNumber_eq` |
+| The chance of each number struck, worked out one member after another, is what independent causes come to between them. | One cause for each set of the members, all those of one size as likely | `struckJust_alike`, `SharedCause.ofIndependent_alike` (and `SharedCause.ofEach_alike`, for causes that exclude each other) |
 
-They are in `CommonCauseProof.lean`, `UnionsProof.lean` and `WrittenProof.lean`. The third line is of a way that the package had until it
-counted the members, and no longer has.
+They are in `CommonCauseProof.lean`, `UnionsProof.lean`, `WrittenProof.lean` and `ByNumberProof.lean`. The count is proven for the parts
+decided one by one. That the package works out once what two ways of deciding the first parts leave the same is the decision diagram of
+`Plan.lean`, and that it shares the work between the times asked for is not in the Lean.
 
 | Python | Lean |
 | --- | --- |
@@ -189,6 +192,8 @@ counted the members, and no longer has.
 | `Evaluation._pass` and `system` | `Term.valuesWith`, `Decomposition.valuesWith` |
 | `ccf._union_outcomes` | `unions` |
 | `shocks.written_shocks` | `Diagram.written` |
+| `_ccf_counted.struck_counts` and `_covers` | `struckJust`, `covers` |
+| `_ccf_counted.Layers.back` and `_steps` | `byNumber` |
 
 What share of a part's failures each cause has (`BetaFactor`, `MGL`, `AlphaFactor`) is a definition, not a theorem. The check works it
 out from the guide's words. A fault tree's groups are worked out by the same Python, but its gates are not in these theorems.
@@ -552,15 +557,17 @@ raised, or a rule left to use. A reviewer then broke it in seven other ways, and
 Only the steps from the graph show the two faults in making them and the last of the three in folding out; only those from the path sets
 show the two faults in making those. So the check needs both.
 
-For the lists, the counts and the common causes we broke it in 24 more ways, and compared some 50 to 320 of the diagrams each time. It
-noticed all 24.
+For the lists, the counts and the common causes we broke it in 39 more ways, and compared some 50 to 320 of the diagrams each time. It
+noticed all 39, the one marked with a star not among the diagrams with common causes but in the 960 others of the short check.
 
 | Part of the engine | What was broken |
 | --- | --- |
 | The lists and the counts | a vote's cut sets, or their count, take one member too few; the sets of a group that any one member stops joined, not added; a core's count adds and does not multiply; a set that is not minimal is kept, among the path sets or the cut sets; the cut sets up to a size stop one short, in three places |
 | Each group within the diagram | a group given to a part of the diagram that does not hold all of it; the chance of an earlier group's outcome forgotten; a part of the diagram with a group of its own not worked out again, in the core or below; the chance that no cause strikes |
 | What causes do between them | a set that two causes can fail counted for one of them; the chance that a cause does not strike left out |
-| Causes that exclude each other, as independent ones | the signs swapped; only the set itself counted, not those within it; taken for independent as they are; a negative rate taken for none |
+| How many of a group are struck | two causes that share members counted as one that does not; the causes that hold a member to come forgotten; a next member struck by none; the number of sets of a size forgotten; for causes that exclude each other, the chance that none strikes left out, a member's own counted twice, or the sets of a size counted once |
+| The parts decided by that count | struck and not struck swapped; one not struck that leaves as many to come; its chance out of one too many; a member's working and failing swapped; a group of a part within the diagram not counted with it; a cause that fails one member of its group, not all, or its two chances swapped; a vote that takes one too few |
+| Causes joined to the parts that they fail | which parts have failed forgotten; a cause's two ways swapped; a cause that fails only one of its parts; a part drawn elsewhere without it taken to fail with it\* |
 | Causes written out | a member goes on failing of every cause; a cause's two chances swapped |
 | The models | a set's share divided among one set too many; the shocks that fail every member forgotten |
 
@@ -577,7 +584,7 @@ fault outside what it calls: it takes one moment, one number at a time, and diag
   order is chosen.** The proofs hold for any. What they take as given is above, and the check makes sure of it.
 - **How a state is packed into words, and the stacks** that stand for recursion in the two searches; and that the compiled functions do
   what the Python ones do.
-- **When RePyability gives up**: `bdd.STEP_LIMIT`, and the simulation that takes over.
+- **When RePyability gives up**: `bdd.STEP_LIMIT` and `_ccf_counted.MOST_VALUES`, and the simulation that takes over.
 - **How `RBD` reads a diagram** and checks that it is valid, and how the script writes one for the calculator.
 - **The calculator's reading and writing.** `Calculator.lean` reads the text, builds the diagram and prints the answer. That part is
   short and not proven.
@@ -614,8 +621,9 @@ fault outside what it calls: it takes one moment, one number at a time, and diag
   failure rate, and groups within a diagram. `Coherent.lean`: that a diagram never works worse with one more part working.
 - `RepyabilityProofs/CutSets.lean`: minimal path sets and cut sets, their lists and their counts. `CutSetsProof.lean`: that they are
   right. `ListSets.lean`: the calculator's own lists, and their proof.
-- `RepyabilityProofs/CommonCause.lean`: what common causes mean, and the two ways to work them out. `CommonCauseProof.lean`,
-  `UnionsProof.lean` and `WrittenProof.lean`: that both are right. `CausesCalculator.lean`: the calculator's own way, and its proof.
+- `RepyabilityProofs/CommonCause.lean`: what common causes mean, and two ways to work them out. `CommonCauseProof.lean`,
+  `UnionsProof.lean` and `WrittenProof.lean`: that both are right. `ByNumber.lean`: how many members of a large group are struck.
+  `ByNumberProof.lean`: that counting them is right. `CausesCalculator.lean`: the calculator's own way, and its proof.
 - `RepyabilityProofs/WarmSpares.lean`: what spares that wait mean. `WarmSparesProof.lean`: that the places can be taken one at a time.
 - `RepyabilityProofs/RoundedEnds.lean`: spares that differ, their ends rounded. `RoundedEndsProof.lean`: that the answer is between
   the two ways to round.

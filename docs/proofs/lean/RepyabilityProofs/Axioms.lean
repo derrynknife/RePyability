@@ -299,9 +299,13 @@ of them would show here, and the build would stop.
 #guard_msgs (whitespace := lax) in
 #print axioms Repyability.unions_mean
 
-/-- info: 'Repyability.apiece_mean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Repyability.struckJust_alike' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
-#print axioms Repyability.apiece_mean
+#print axioms Repyability.struckJust_alike
+
+/-- info: 'Repyability.byNumber_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Repyability.byNumber_eq
 
 /-- info: 'Repyability.written_out_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
