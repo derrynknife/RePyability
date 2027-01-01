@@ -829,7 +829,7 @@ and tested against).
   the question is whether components are independent, never
   `rbd.ccf_groups`. `test_dependencies.py` checks it.
 - **A common-cause group's chain with tests and repairs that take time
-  (`_ccf_chain._Timed`, #220) copies the simulation's inspections** too
+  (`_ccf_chain.Tested`, #220) copies the simulation's inspections** too
   (`_event_loop._inspected_follow_up`, `_event_loop._inspected_next`, `_event_loop._strike`): a working member
   is off line for its test, unaged and not struck; a failure found is
   repaired once the test is over; a test in a member's own test or repair
@@ -845,7 +845,7 @@ and tested against).
   edges. A test or repair of any other
   length (#106) ends at a rate that varies with the time since the
   member's test (`_ccf_chain._Episode`): the chain is followed on pieces
-  of that time (`_Timed._advance`), each at constant rates that keep the
+  of that time (`_Hidden.advance`), each at constant rates that keep the
   member's own chance of being in its test or repair exact at the knots,
   the knots halved until a constant rate follows it within each piece
   (`_refined`); it needs each test and repair over by the next test (but

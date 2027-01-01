@@ -7,8 +7,11 @@ and common-cause groups' chains where they couple the components. The
 methods of ``RepairableRBD`` of those names call these.
 """
 
+import functools
+import itertools
 import math
 import warnings
+from collections import Counter
 from collections.abc import Mapping
 from typing import (
     Any,
@@ -17,6 +20,7 @@ from typing import (
     Dict,
     Hashable,
     List,
+    NamedTuple,
     Optional,
     Tuple,
 )
@@ -53,8 +57,9 @@ from repyability.utils.checks import (
 )
 from repyability.utils.wrappers import outside_level
 
-#: The most that may jump at one instant with a hidden common-cause
-#: group's tests among them (the Shapley value takes every subset).
+#: The most that may jump at one instant with a hidden common-cause group's
+#: tests among them, no two of them alike: the Shapley value takes every
+#: subset (and where some are alike, how many of each, no more in all).
 _MAX_PLAYERS = 12
 
 
@@ -695,7 +700,7 @@ def _groups_jumps(
             for test in by.get(time, []):
                 players.append((number, test))
         for (who, test), value in zip(
-            players, _shapley(rbd, system, players, low, high, time)
+            players, _shapley(system, players, low, high, time)
         ):
             key = (
                 who
@@ -706,72 +711,125 @@ def _groups_jumps(
     return times, split
 
 
+class _Alike(NamedTuple):
+    """What jumps at one instant and is alike: a node (``of``), which has no
+    ``tests``, or the tests of some alike members of a group (its number), each
+    with its place among the players (see ``_shapley``)."""
+
+    of: Any
+    tests: List[Any]
+    places: List[int]
+
+
+def _alike(system, players: list) -> List[_Alike]:
+    """The ``players``, the tests of a group's alike members together (but for
+    a member with two events at the time)."""
+    found: Dict[tuple, _Alike] = {}
+    events = Counter(
+        (who, test.member) for who, test in players if test is not None
+    )
+    for place, (who, test) in enumerate(players):
+        key: tuple = (place,)
+        if test is not None and events[who, test.member] == 1:
+            kinds = system.groups[who].kinds
+            kind = next(those for those in kinds if test.member in those)
+            key = (who, kind, test.kind, test.full)
+        one = found.setdefault(key, _Alike(who, [], []))
+        one.places.append(place)
+        if test is not None:
+            one.tests.append(test)
+    return list(found.values())
+
+
 def _shapley(
-    rbd, system, players: list, low: dict, high: dict, time: float
+    system, players: list, low: dict, high: dict, time: float
 ) -> np.ndarray:
-    """Each player's Shapley value in the system's jump at ``time``
-    (see ``_groups_jumps``): the system's availability with each
-    subset of the players done, a node at its value after the jump
-    (``high``) rather than before (``low``), and a test applied to its
-    group's states just before the time."""
-    count = len(players)
-    if count > _MAX_PLAYERS:
+    """Each player's Shapley value in the system's jump at ``time`` (see
+    ``_groups_jumps``): what its own event adds to the system's availability,
+    on average over every order in which they may come, a node at its value
+    after the jump (``high``) rather than before (``low``), and a test applied
+    to its group's states just before the time. Of the tests of alike members
+    only how many are done matters: any so many of them are as likely."""
+    alike, count = _alike(system, players), len(players)
+    sizes = [len(one.places) for one in alike]
+    if math.prod(size + 1 for size in sizes) > 2**_MAX_PLAYERS:
         raise NotImplementedError(
             f"{count} nodes and tests change at time {time:g}, with a "
             "common-cause group's tests among them: their jump is split "
-            f"for at most {_MAX_PLAYERS}, as yet. Simulate it with "
-            "availability()."
+            f"for at most {_MAX_PLAYERS} that are not alike, as yet. Simulate "
+            "it with availability()."
         )
-    subsets = np.arange(2**count)
-    values = {}
-    for node in low:
-        if (node, None) in players:
-            j = players.index((node, None))
-            values[node] = np.where(
-                (subsets >> j) & 1, high[node], low[node]
-            ).astype(float)
-        else:
-            values[node] = np.full(len(subsets), high[node])
-    tables = []
-    just = np.array([np.nextafter(time, -np.inf)])
-    for number, group in enumerate(system.groups):
-        mine = [
-            (j, test)
-            for j, (who, test) in enumerate(players)
-            if test is not None and who == number
-        ]
-        if not mine:
-            states = group.states(np.array([time]))
-            tables.append(
-                states._replace(
-                    probabilities=np.repeat(
-                        states.probabilities, len(subsets), axis=0
-                    )
-                )
-            )
-            continue
-        chain, start = group.parted(just, [[test.member] for _, test in mine])
-        table = np.repeat(start, len(subsets), axis=0)
-        for subset in subsets:
-            for j, test in mine:
-                if (subset >> j) & 1:
-                    table[subset] = chain.tested_at(table[subset], test)
-        tables.append(chain.read(table))
-    worth = system.availability(values, tables)
+    just = float(np.nextafter(time, -np.inf))
+
+    @functools.cache
+    def after(number: int, done: Tuple[int, ...], own: Optional[tuple]):
+        """A group's members' joint states once so many tests of each kind are
+        ``done``. With ``own`` (a kind, whether its own test is done too, and
+        whether it is up), given that of a member not among those, and the
+        chance of it."""
+        group, sets, given = system.groups[number], [], None
+        for k, (one, some) in enumerate(zip(alike, done)):
+            if one.tests and one.of == number:
+                tests = one.tests
+                if own is not None and own[0] == k:
+                    given = tests[0].member, own[2]
+                    sets.append(tests[: int(own[1])])
+                    tests = tests[1:]
+                sets.append(tests[:some])
+        if not sets:
+            return group.states(np.array([time])), 1.0
+        return group.partly_tested(just, sets, given)
+
+    def evaluated(rows: np.ndarray, own: Optional[tuple] = None):
+        """The system with so many of each kind done (``rows``), and the
+        chance of what ``own`` gives (see ``after``)."""
+        values = {node: np.full(len(rows), v) for node, v in high.items()}
+        for one, some in zip(alike, rows.T):
+            if not one.tests:
+                sides = high[one.of], low[one.of]
+                values[one.of] = np.where(some > 0, *sides)
+        chance, tables = np.ones(len(rows)), []
+        for number in range(len(system.groups)):
+            mine = [bool(one.tests) and one.of == number for one in alike]
+            its = own if own is not None and mine[own[0]] else None
+            found = [
+                after(number, tuple(row), its)
+                for row in np.where(mine, rows, 0).tolist()
+            ]
+            states = [each.probabilities for each, _ in found]
+            table = found[0][0]
+            tables.append(table._replace(probabilities=np.concatenate(states)))
+            chance = chance * [share for _, share in found]
+        return system.at(values, np.zeros(len(rows)), tables), chance
+
+    def some_of(sizes) -> np.ndarray:
+        ways = itertools.product(*(range(size + 1) for size in sizes))
+        return np.array(list(ways), dtype=np.int64)
+
     out = np.zeros(count)
-    weight = [
-        math.factorial(k)
-        * math.factorial(count - k - 1)
-        / math.factorial(count)
-        for k in range(count)
-    ]
-    sizes = np.array([bin(int(s)).count("1") for s in subsets])
-    for j in range(count):
-        without = subsets[(subsets >> j) & 1 == 0]
-        out[j] = sum(
-            weight[sizes[s]] * (worth[s | (1 << j)] - worth[s])
-            for s in without
+    down = evaluated(some_of(sizes))[0].system()[1]
+    down = down.reshape([size + 1 for size in sizes])
+    for k, one in enumerate(alike):
+        others = [size - (i == k) for i, size in enumerate(sizes)]
+        rows = some_of(others)
+        # How likely it is that just so many of the others come before it.
+        weight = np.array(
+            [
+                math.prod(map(math.comb, others, row))
+                / (count * math.comb(count - 1, sum(row)))
+                for row in rows.tolist()
+            ]
         )
+        if len(one.places) == 1:
+            rise = np.take(down, 0, axis=k) - np.take(down, 1, axis=k)
+            out[one.places] = weight @ rise.ravel()
+            continue
+        for done, up in itertools.product((True, False), repeat=2):
+            given, chance = evaluated(rows, (k, done, up))
+            weights = (1 if done else -1) * weight * chance
+            for place, test in zip(one.places, one.tests):
+                member = system.groups[one.of].members[test.member]
+                out[place] += weights @ given.given([member])[(up,)][1]
     return out
 
 

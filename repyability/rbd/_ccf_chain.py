@@ -78,6 +78,7 @@ from repyability.utils.vectors import ROUNDED, just_after
 from ._ccf_states import (
     FOUND,
     MISSED,
+    OTHER,
     UP,
     Arrows,
     Kinds,
@@ -601,27 +602,38 @@ class Tested:
         self.stops: Dict[Tuple[int, bool], Arrows] = {}
         for i, kind in space.first.items():
             timing = timings[i]
-            for what, ends, rules in (
-                (TESTED, timing.test.fixed > 0.0, timing.after_test),
-                (REPAIRED, timing.repair_jumps, {REPAIR: BACK}),
-                (ENDED, i in lefts, {LEFT: BACK}),
+            for what, ends in (
+                (TESTED, timing.test.fixed > 0.0),
+                (REPAIRED, timing.repair_jumps),
+                (ENDED, i in lefts),
             ):
                 if ends:
+                    rules = self.rules(i, what, True)
                     self.jumps[(i, what, True)] = space.every(kind, rules)
-            # Its test: off line if it takes time, a failure found into its
-            # test or repair; one in its own test or repair is not done.
             for full in {True, not partial}:
-                tested = [FOUND, MISSED] if full else [FOUND]
-                mended = timing.after_test[TESTING]
-                rules = dict.fromkeys(
-                    tested, timing.test.leads(TESTING, mended)
-                )
-                rules[UP] = timing.test.leads(OFF, BACK)
+                rules = self.rules(i, TEST, full)
                 self.jumps[(i, TEST, full)] = space.every(kind, rules)
                 if timing.test.takes_time:
-                    off = dict.fromkeys(tested, [(1.0, TESTING)])
+                    off = dict.fromkeys(rules, [(1.0, TESTING)])
                     off[UP] = [(1.0, OFF)]
                     self.stops[(i, full)] = space.every(kind, off)
+
+    def rules(self, i: int, what: int, full: bool) -> Dict[int, Ways]:
+        """Where member ``i``'s test, or the end of its test or repair
+        (``what``, see ``ProofTest``), takes it from each level that it moves:
+        a test takes one off line if it takes time, and a failure found into
+        its test or repair; one in its own test or repair is not done."""
+        timing = self.timings[i]
+        if what == TESTED:
+            return timing.after_test
+        if what != TEST:
+            return {REPAIR if what == REPAIRED else LEFT: BACK}
+        mended = timing.test.leads(TESTING, timing.after_test[TESTING])
+        found = [FOUND, MISSED] if full or not self.partial else [FOUND]
+        return {
+            **dict.fromkeys(found, mended),
+            UP: timing.test.leads(OFF, BACK),
+        }
 
     def leading(self, i: int) -> Dict[int, Ways]:
         """Where member ``i`` goes from each of the levels that a test or a
@@ -1221,7 +1233,7 @@ def hidden(
     failures (a full test finds all), and ``counts`` copies of each member,
     tested together, or the ``kinds`` of them that are alike (see
     ``_ccf_states.Kinds``); or, with ``timings`` that take time, its tests and
-    repairs taking them (see ``_Timed``)."""
+    repairs taking them (see ``Tested``)."""
     group = OverTime.hidden(
         model,
         members,
@@ -1521,6 +1533,61 @@ class OverTime:
         times ``x``, with the members in ``sets`` told apart (see
         ``_Hidden.parted``)."""
         return self._chain.tested.parted(self.raw(x), sets)
+
+    @property
+    def kinds(self) -> List[Tuple[int, ...]]:
+        """The members (by their positions) that are alike, in what happens to
+        them too, for a group whose failures are hidden."""
+        return self._chain.space.kinds
+
+    def partly_tested(
+        self,
+        time: float,
+        done: Sequence[Sequence[ProofTest]],
+        given: Optional[Tuple[int, bool]] = None,
+    ) -> Tuple[States, float]:
+        """The members' joint states at a ``time``, for a group whose failures
+        are hidden, once those of its tests in ``done`` are: in each of these,
+        so many alike members', whichever they are. With ``given``, a member
+        and whether it is up: the states that have its kind's members so, each
+        as likely as another to be the one, and the chance that it is."""
+        tested, tests = self._chain.tested, [t for some in done for t in some]
+        rules = [tested.rules(t.member, t.kind, t.full) for t in tests]
+        space, values = tested.space.lumped(
+            self.raw([time]), {old for each in rules for old in each}
+        )
+        sets = [[test.member for test in some] for some in done]
+        if given is not None:
+            sets.append([given[0]])
+        finer = space.parted(sets)
+        values = space.split(values, finer)
+        for test, each in zip(tests, rules):
+            # (What befalls a kind's first member befalls them all.)
+            if test.member in finer.first:
+                each = {
+                    old: [
+                        (p, n if n in finer.code else OTHER) for p, n in ways
+                    ]
+                    for old, ways in each.items()
+                }
+                moved = finer.every(finer.first[test.member], each)
+                values = moved.moved(values[0])[None]
+        if given is None:
+            return space.read(space.joined(values, finer)), 1.0
+        member, up = given
+        works = finer.up[:, finer.first[member]] == 1
+        values = space.joined(np.where(works == up, values, 0.0), finer)
+        chance = float(values.sum())
+        kind = next(
+            k for k, those in enumerate(space.kinds) if member in those
+        )
+        number = space.up[:, kind]
+        if not up:
+            number = space.counts[kind] - number
+        if not chance:
+            # (Any states with it so, as they count for nothing.)
+            values = np.where(number == space.counts[kind], 1.0, 0.0)[None]
+        return space.read(_shares(values / np.maximum(number, 1))), chance
 
     def staged(self, times, just, back) -> "_Staged":
         """The members' joint states at each of ``times`` partway through

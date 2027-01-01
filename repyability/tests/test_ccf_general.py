@@ -109,9 +109,9 @@ def test_exponential_lengths_through_the_general_path(
     exact, general, tolerance
 ):
     # An exponential length given as a general one ends at its hazard,
-    # constant: the pieces' rates are the rate itself, and the chain is
-    # _Timed's, exact (to the sum of the test and repair taken on a grid,
-    # where both are random). Each test and repair is over by the next
+    # constant: the pieces' rates are the rate itself, and the values are
+    # the plain chain's, exact (to the sum of the test and repair taken on a
+    # grid, where both are random). Each test and repair is over by the next
     # test (but for a chance below 1e-12), as _ccf_timings requires: the
     # general path follows one from the test that started it.
     times = np.linspace(0.0, 99.9, 21)

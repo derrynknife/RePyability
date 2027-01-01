@@ -67,17 +67,28 @@ release between minors that only adds (0.19.1).
     repairs and tests): how many of them are down. Groups of up to 16 are worked
     out in hundredths of a second, in the long run and over time, with their
     importance measures. Until now a group of ten took a second or two, one of
-    12 minutes, and one of 15 or more was refused. Members that are not alike,
-    as those tested at different times, are told apart, up to 14 of them, and so
-    are those whose tests or repairs of hidden failures take time.
+    12 minutes, and one of 15 or more was refused. Where their tests or repairs
+    of hidden failures take time it is seconds, where a group of five took most
+    of a minute and one of eight was refused. Members that are not alike, as
+    those tested at different times, are told apart, up to 14 of them.
   - **So are those of a capacity distribution**, in the long run and over time
     too: a group of 16 takes some hundredths of a second, where one of 12 took
     minutes. Many pairs across the same lines are quicker too. Groups that would
     keep more than eight million numbers
     (`repyability.rbd.capacity.MOST_NUMBERS`), as four of 16 across the same
     lines, are refused.
+  - How a jump of the availability is split between the members
+    (`availability_rate`, at a group's tests) is worked out by how many alike
+    ones have been tested, so it is no longer refused for more than twelve of
+    them.
 
 ### Fixed
+- **`availability_rate` of a system with a hidden common-cause group was wrong
+  after a test that takes time or whose repairs do**, where the repairs follow a
+  Weibull, a Gamma or any other uneven time, or take a fixed time after a test
+  of a random one. The repairs that end were left out, so the rate could even
+  have the wrong sign. The availability itself was right. And at the very time
+  of a test the rate is now the one just after it, as everywhere else.
 - **A `NonRepairableRBD` with a large common-cause group could run on and
   fill the memory**: with the default model of nine members or more of
   which up to about three are needed, as a 3-out-of-9 vote. Groups of ten or

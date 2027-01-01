@@ -39,6 +39,10 @@ MAX_STATES = 20_000
 
 UP, FOUND, MISSED = 0, 1, 2
 
+#: A member down in any other way, where these are told from no other (see
+#: ``Kinds.lumped``).
+OTHER = -1
+
 #: The members' failure rate (one, which a group's model splits), or each
 #: member's own (a sequence, to which a ``Shocks`` group's shocks add).
 Rates = Union[float, Sequence[float]]
@@ -455,19 +459,40 @@ class Kinds:
 
     # -- what they say -------------------------------------------------------
 
-    def split(self, values: np.ndarray, finer: "Kinds") -> np.ndarray:
-        """The probabilities ``values`` (rows) of the states, as those of
-        ``finer`` kinds, each of some members of one of these: any so many of a
-        kind at a level are as likely as any other."""
+    def _within(self, finer: "Kinds") -> np.ndarray:
+        """These states' counts in each of those of ``finer`` kinds, each of
+        some members of one of these."""
         of = {i: k for k, kind in enumerate(self.kinds) for i in kind}
         at = np.zeros((len(self.at), finer.size, len(self.kinds)), np.int64)
-        share = np.ones(finer.size)
         for j, kind in enumerate(finer.kinds):
             at[:, :, of[kind[0]]] += finer.at[:, :, j]
+        return at
+
+    def split(self, values: np.ndarray, finer: "Kinds") -> np.ndarray:
+        """The probabilities ``values`` (rows) of the states, as those of
+        ``finer`` kinds: any so many of a kind at a level are as likely as any
+        other."""
+        at, share = self._within(finer), np.ones(finer.size)
+        for j in range(len(finer.kinds)):
             share *= _ways(finer.at[:, :, j])
         for k in range(len(self.kinds)):
             share /= _ways(at[:, :, k])
         return values[:, self.index(at)] * share
+
+    def joined(self, values: np.ndarray, finer: "Kinds") -> np.ndarray:
+        """The probabilities of these states, from those of ``finer`` kinds'
+        (``values``, in rows)."""
+        return summed(values, self.index(self._within(finer)), self.size)
+
+    def lumped(self, values: np.ndarray, levels) -> Tuple["Kinds", np.ndarray]:
+        """The same with every level but the first and those of ``levels`` as
+        one (``OTHER``), and the probabilities ``values`` (rows) as theirs."""
+        kept = [level for level in self.ladder if level in levels]
+        out = Kinds(self.members, self.kinds, (OTHER, *kept))
+        rows = [self.code[level] for level in kept]
+        others = self.counts - self.up - self.at[rows].sum(axis=0)
+        at = np.stack([self.up, others, *self.at[rows]])
+        return out, summed(values, out.index(at), out.size)
 
     def parted(self, sets) -> "Kinds":
         """The same with the members (by their positions) in each of ``sets``

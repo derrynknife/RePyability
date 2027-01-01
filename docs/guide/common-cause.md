@@ -577,7 +577,8 @@ not a product, and take a fraction of a second. A module whose groups have up
 to 64 combinations of their members' states between them is conditioned on
 each. Past that the members are counted as the module is worked out, as [an
 unrepaired diagram's](#large-groups) are, so large groups of alike members are
-quick:
+quick (one of 16 takes some hundredths of a second, or some seconds where its
+tests or repairs of hidden failures take time):
 
 ```python
 channels = [f"c{i}" for i in range(16)]

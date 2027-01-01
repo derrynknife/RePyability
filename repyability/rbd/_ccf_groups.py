@@ -458,7 +458,7 @@ def _starts_of_each(group, begun) -> List[tuple]:
     (see ``_ccf_chain.Start``). Those down alike, for as long, are alike; one
     that may be up or down is not like another, each being so on its own."""
     known = begun.known or (0.0,) * len(group.members)
-    out = []
+    out: List[tuple] = []
     for i in range(len(group.members)):
         left = begun.lefts.get(i)
         if left is None:
