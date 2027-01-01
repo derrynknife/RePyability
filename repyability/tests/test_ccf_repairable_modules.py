@@ -491,12 +491,20 @@ def random_diagram(rng: random.Random):
     return RepairableRBD(edges, models, ccf_groups=groups)
 
 
+@pytest.fixture(params=["as it chooses", "all counted"])
+def how(request, monkeypatch):
+    """Groups conditioned on where that is little, as here; or as large ones
+    are: how many of the members are down is counted."""
+    if request.param == "all counted":
+        monkeypatch.setattr(_ccf_modules, "COMBINATIONS", 0)
+
+
 @pytest.mark.parametrize("seed", range(12))
-def test_random_diagrams_agree(seed):
+def test_random_diagrams_agree(seed, how):
     agree(random_diagram(random.Random(seed)))
 
 
-def test_over_time_agrees_with_every_combination():
+def test_over_time_agrees_with_every_combination(how):
     # The groups' system over time, against the times split by every
     # combination (as GroupsSystem evaluated it before #218).
     for rbd in (nested(), trains(2, 3), bridge()):
