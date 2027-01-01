@@ -24,7 +24,7 @@ from typing import Hashable, List, NamedTuple, NoReturn, Optional, Tuple
 
 import numpy as np
 
-from repyability.rbd import _ccf_chain, _crew_chain, _starts
+from repyability.rbd import _ccf_chain, _ccf_states, _crew_chain, _starts
 from repyability.rbd._common import _constant_rate, _repair_rate
 from repyability.rbd._events import MARKOV
 from repyability.rbd.dependencies import Ties, clusters, more_than_a_unit
@@ -148,11 +148,11 @@ def chain(rbd, group) -> _crew_chain.CrewChain:
     return found
 
 
-def states(rbd, group) -> _ccf_chain.GroupStates:
+def states(rbd, group) -> _ccf_states.GroupStates:
     """The members' joint states in the long run: those they can come
     to."""
     solved = chain(rbd, group)
-    return _ccf_chain.GroupStates(
+    return _ccf_states.GroupStates(
         group.members, ~solved.up, solved.probabilities[None, :]
     )
 
@@ -215,7 +215,7 @@ def over_time(rbd, group, states: dict) -> _ccf_chain.OverTime:
     down = ~solved.up
     out = _ccf_chain.OverTime(
         group.members,
-        partial(_ccf_chain.GroupStates, group.members, down),
+        partial(_ccf_states.GroupStates, group.members, down),
         followed.settle,
         None,
     )

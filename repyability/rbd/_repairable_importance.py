@@ -582,6 +582,7 @@ def _groups_rates(
     repairs = [_ccf_groups._repair_rates(rbd, g) for g in rbd._joint_groups]
 
     def rates(x: np.ndarray) -> dict:
+        x = _windows.at_instants([curve], x)
         values = {
             node: np.asarray(c.at(x), dtype=float)
             for node, c in curves.items()
@@ -601,6 +602,17 @@ def _groups_rates(
                 for member, repair in repairs[number].items():
                     up = evaluation.system(hold={member: True})
                     parts[member] -= repair * _measures.gained(now, up)
+                if group.period is None:
+                    continue
+                tables = [each.states(x) for each in system.groups]
+                for members, pace, before in group.returning(x):
+                    tables[number] = before
+                    going = system.at(values, x, tables)
+                    down = going.system()
+                    for member in members:
+                        up = going.system(hold={member: True})
+                        rise = pace * _measures.gained(down, up)
+                        parts[member] = parts[member] - rise
                 continue
             # The system's unavailability with the group in each of its
             # combinations, and the group's chain's states.

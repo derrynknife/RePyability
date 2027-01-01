@@ -21,7 +21,7 @@ import functools
 import math
 from itertools import product
 from typing import (
-    Any,
+    Dict,
     Hashable,
     Iterator,
     List,
@@ -238,17 +238,35 @@ def told_apart(members, kinds, probabilities: np.ndarray) -> GroupStates:
     return GroupStates(tuple(members), down, probabilities[:, at] / ways)
 
 
+#: Where a group's states go: each way, from a state (``source``) to another
+#: (``target``), and the share of the first that takes it (or how fast).
+class Arrows(NamedTuple):
+    source: np.ndarray
+    target: np.ndarray
+    share: np.ndarray
+
+    def moved(self, v: np.ndarray) -> np.ndarray:
+        """``v``, the states' chances, once each has gone its ways."""
+        return np.bincount(
+            self.target, weights=v[self.source] * self.share, minlength=len(v)
+        )
+
+
+#: The levels a member may go to, each with its chance (adding up to 1).
+Ways = List[Tuple[float, int]]
+
+
 class Kinds:
     """The states of a group whose ``members`` are sorted into ``kinds`` of
     alike ones (each the positions of its members; by default each member is a
-    kind of its own), each member up or down at one of the levels below
-    ``levels`` (``FOUND``, and with three ``MISSED``): a state counts how many
-    of each kind are ``found`` and ``missed`` (one row per state, one column
-    per kind), the others ``up``. Each kind's counts are a digit of the
-    state's index, the first kind's the lowest, its (found, missed) counts in
-    the order (0, 0), (1, 0), ... (size, 0), (0, 1), (1, 1), ...: with a kind
-    for each member, the states are those of ``states_of(n, levels)``, in its
-    order.
+    kind of its own), each member up or at one of the levels of the ``ladder``
+    (``FOUND``, and where tests can miss a failure ``MISSED``, ...): a state
+    counts how many of each kind are at each level (``at``, by level, state
+    and kind; the first level is ``UP``). Each kind's counts are a digit of
+    the state's index, the first kind's the lowest: its counts at the levels
+    of the ladder in the order (0, 0), (1, 0), ... (size, 0), (0, 1), (1, 1),
+    ...: with a kind for each member, the states are those of ``states_of(n,
+    levels)``, in its order.
 
     With ``copies``, a ``member`` is a node of so many alike units instead,
     each of them a member of the group, and the kinds are the nodes'."""
@@ -257,17 +275,19 @@ class Kinds:
         self,
         members: Sequence[Hashable],
         kinds: Optional[Sequence[Sequence[int]]],
-        levels: int,
+        ladder: Sequence[int],
         copies: Optional[Sequence[int]] = None,
     ):
-        self.members, self.levels, self.copies = tuple(members), levels, copies
+        self.members, self.copies = tuple(members), copies
+        self.ladder = tuple(ladder)
+        self.code = {level: k for k, level in enumerate((UP, *ladder))}
         if copies is not None:
             ends = np.cumsum([0, *copies]).tolist()
             kinds = [range(a, b) for a, b in zip(ends, ends[1:])]
         elif kinds is None:
             kinds = [(i,) for i in range(len(self.members))]
         self.kinds = [tuple(kind) for kind in kinds]
-        self.counts = counts = np.array([len(k) for k in self.kinds])
+        self.counts = np.array([len(k) for k in self.kinds])
         #: The kind that the first member of each is in: what happens to all of
         #: a kind's members at one time, as a test does, is read from that
         #: member's.
@@ -275,40 +295,49 @@ class Kinds:
             (i if copies is not None else kind[0]): i
             for i, kind in enumerate(self.kinds)
         }
-        options = [
-            [
-                (f, m)
-                for m in (range(c + 1) if levels == 3 else (0,))
-                for f in range(c + 1 - m)
-            ]
-            for c in counts.tolist()
-        ]
-        self.size = size = math.prod(len(o) for o in options)
+        below = len(self.ladder)
+        sizes = [math.comb(c + below, below) for c in self.counts.tolist()]
+        self.size = size = math.prod(sizes)
         check_size(size, members)
-        radices = np.array([len(o) for o in options], dtype=np.int64)
-        self.strides = np.concatenate([[1], np.cumprod(radices)[:-1]]).astype(
-            np.int64
-        )
-        state = np.arange(size, dtype=np.int64)
-        self.found = np.empty((size, len(counts)), dtype=np.int64)
-        self.missed = np.empty((size, len(counts)), dtype=np.int64)
-        self.place = []
-        for i, (c, pairs) in enumerate(zip(counts.tolist(), options)):
-            place = np.full((c + 1, c + 1), -1, dtype=np.int64)
-            for k, (f, m) in enumerate(pairs):
-                place[f, m] = k
-            self.place.append(place)
-            digit = (state // self.strides[i]) % radices[i]
-            self.found[:, i] = np.array([f for f, _ in pairs])[digit]
-            self.missed[:, i] = np.array([m for _, m in pairs])[digit]
-        self.up = counts[None, :] - self.found - self.missed
+        self.strides = np.cumprod([1, *sizes[:-1]], dtype=np.int64)
+        #: Each kind's counts at the levels of the ladder (a row for each of
+        #: its digits), and the one number that stands for each row, which
+        #: rises from one to the next.
+        self._options = [_counts(c, below) for c in self.counts.tolist()]
+        self._keys = [
+            self._key(i, options.T) for i, options in enumerate(self._options)
+        ]
+        self.at = np.empty((below + 1, size, len(sizes)), dtype=np.int64)
+        for i, options in enumerate(self._options):
+            self.at[1:, :, i] = options[self._digit(i)].T
+        self.at[0] = self.counts - self.at[1:].sum(axis=0)
 
-    def index(self, found: np.ndarray, missed: np.ndarray) -> np.ndarray:
-        """The index of the states with these counts."""
-        out = np.zeros(len(found), dtype=np.int64)
-        for i, place in enumerate(self.place):
-            out += place[found[:, i], missed[:, i]] * self.strides[i]
-        return out
+    @property
+    def up(self) -> np.ndarray:
+        """How many of each kind are up in each state."""
+        return self.at[0]
+
+    def _key(self, kind: int, counts: np.ndarray) -> np.ndarray:
+        base = int(self.counts[kind]) + 1
+        return base ** np.arange(len(counts), dtype=np.int64) @ counts
+
+    def _digit(self, kind: int) -> np.ndarray:
+        """The kind's digit of each state."""
+        state = np.arange(self.size, dtype=np.int64)
+        return state // self.strides[kind] % len(self._options[kind])
+
+    def _placed(self, kind: int, counts: np.ndarray) -> np.ndarray:
+        """What states with so many of a kind at each level of the ladder
+        (rows) have in their index for it."""
+        digit = np.searchsorted(self._keys[kind], self._key(kind, counts))
+        return digit * self.strides[kind]
+
+    def index(self, at: np.ndarray) -> np.ndarray:
+        """The index of the states with these counts (see ``at``)."""
+        return sum(
+            (self._placed(i, at[1:, :, i]) for i in range(len(self.kinds))),
+            np.zeros(at.shape[1], dtype=np.int64),
+        )
 
     # -- where its states go -------------------------------------------------
 
@@ -356,49 +385,69 @@ class Kinds:
                     ways = ways * of_kind[:, h]
                 yield np.array(hit), ways
 
-    def struck(self, hit: np.ndarray, rate, level: int):
-        """The moves that ``strikes`` gives to ``level``: their sources,
-        targets and rates."""
+    def struck(self, hit: np.ndarray, rate, level: int) -> Arrows:
+        """The moves that ``strikes`` gives to ``level``, with their rates."""
         some = np.flatnonzero(rate)
-        found, missed = self.found[some], self.missed[some]
-        if level == FOUND:
-            found = found + hit
-        else:
-            missed = missed + hit
-        return some, self.index(found, missed), rate[some]
+        at = self.at[:, some]
+        at[0] -= hit
+        at[self.code[level]] += hit
+        return Arrows(some, self.index(at), rate[some])
 
-    def put(self, kind: int, found: Any, missed: Any) -> np.ndarray:
-        """The state that each state goes to with so many members of ``kind``
-        ``found`` and ``missed``, the others up."""
-        to = self.found.copy(), self.missed.copy()
-        to[0][:, kind], to[1][:, kind] = found, missed
-        return self.index(*to)
+    def one(self, kind: int, old: int, new: int) -> Arrows:
+        """One member of ``kind`` gone from the level ``old`` to ``new``, in
+        the states that have any there, with how many they have."""
+        number = self.at[self.code[old], :, kind]
+        some = np.flatnonzero(number)
+        at = self.at[:, some, kind]
+        at[self.code[old]] -= 1
+        at[self.code[new]] += 1
+        return Arrows(some, self._with(kind, some, at), number[some])
 
-    @functools.cached_property
-    def _tests(self) -> List[Tuple[np.ndarray, np.ndarray]]:
-        """Where a test of each kind's members, and a full one, takes each
-        state."""
-        return [
-            (self.put(i, 0, self.missed[:, i]), self.put(i, 0, 0))
-            for i in range(len(self.kinds))
-        ]
+    def every(self, kind: int, rules: Dict[int, Ways]) -> Arrows:
+        """Every member of ``kind`` gone by the ``rules`` (``{level: ways}``),
+        each by one of its level's ways, by its chance, whichever the others
+        go by; those at other levels stay."""
+        source = np.arange(self.size)
+        share = np.ones(self.size)
+        rules = {old: ways for old, ways in rules.items() if old in self.code}
+        before = self.at[:, :, kind]
+        after = before.copy()
+        after[[self.code[old] for old in rules]] = 0
+        for old, ways in rules.items():
+            left = before[self.code[old], source]
+            ways = [way for way in ways if way[0] > 0.0]
+            for chance, new in ways[:-1]:
+                # So many of those left take this way, from none to all.
+                row = np.repeat(np.arange(len(left)), left + 1)
+                some = np.arange(len(row)) - np.repeat(
+                    np.cumsum(left + 1) - left - 1, left + 1
+                )
+                share = share[row] * _chosen(left[row], some) * chance**some
+                source, after, left = source[row], after[:, row], left[row]
+                after[self.code[new]] += some
+                left = left - some
+            chance, new = ways[-1]
+            share = share * chance**left
+            after[self.code[new]] += left
+        return Arrows(source, self._with(kind, source, after), share)
 
-    def tested_at(self, v: np.ndarray, test) -> np.ndarray:
-        """``v``, the states' chances, after a member's ``test``
-        (``_ccf_chain.ProofTest``), which finds the failures that are to be
-        ``found``, and the others too if it is a full one. That of a kind's
-        first member is that of them all."""
-        if test.member not in self.first:
-            return v
-        to = self._tests[self.first[test.member]][bool(test.full)]
-        return np.bincount(to, weights=v, minlength=self.size)
+    def _with(self, kind: int, state, at: np.ndarray) -> np.ndarray:
+        """The index of each ``state`` with the counts ``at`` (rows, the
+        levels) of ``kind``."""
+        now = self._placed(kind, self.at[1:, state, kind])
+        return state - now + self._placed(kind, at[1:])
+
+    def put(self, kind: int, level: int) -> Arrows:
+        """Every member of ``kind`` put at ``level``."""
+        return self.every(kind, {old: [(1.0, level)] for old in self.code})
 
     def started(self, up: Sequence[float]) -> np.ndarray:
         """Each state's chance where each member ``i`` is up with the chance
         ``up[i]``, and found down otherwise, independently of the others."""
-        out = np.where(self.missed.any(axis=1), 0.0, 1.0)
+        found = self.at[self.code[FOUND]]
+        out = np.where((self.up + found == self.counts).all(axis=1), 1.0, 0.0)
         for member, kind in self.first.items():
-            down = self.found[:, kind]
+            down = found[:, kind]
             size = self.counts[kind]
             out *= _chosen(np.full(len(down), size), down)
             out *= (1.0 - up[member]) ** down * up[member] ** (size - down)
@@ -411,18 +460,25 @@ class Kinds:
         ``finer`` kinds, each of some members of one of these: any so many of a
         kind at a level are as likely as any other."""
         of = {i: k for k, kind in enumerate(self.kinds) for i in kind}
-        owner = [of[kind[0]] for kind in finer.kinds]
-        found, missed = np.zeros((2, finer.size, len(self.kinds)), np.int64)
+        at = np.zeros((len(self.at), finer.size, len(self.kinds)), np.int64)
         share = np.ones(finer.size)
-        for j, k in enumerate(owner):
-            found[:, k] += finer.found[:, j]
-            missed[:, k] += finer.missed[:, j]
-            share *= _ways(
-                finer.counts[j], finer.found[:, j], finer.missed[:, j]
-            )
-        for k, count in enumerate(self.counts):
-            share /= _ways(count, found[:, k], missed[:, k])
-        return values[:, self.index(found, missed)] * share
+        for j, kind in enumerate(finer.kinds):
+            at[:, :, of[kind[0]]] += finer.at[:, :, j]
+            share *= _ways(finer.at[:, :, j])
+        for k in range(len(self.kinds)):
+            share /= _ways(at[:, :, k])
+        return values[:, self.index(at)] * share
+
+    def parted(self, sets) -> "Kinds":
+        """The same with the members (by their positions) in each of ``sets``
+        told apart from the others."""
+        kinds: List[List[int]] = []
+        for kind in self.kinds:
+            parts: Dict[tuple, List[int]] = {}
+            for i in kind:
+                parts.setdefault(tuple(i in s for s in sets), []).append(i)
+            kinds += parts.values()
+        return Kinds(self.members, kinds, self.ladder)
 
     @functools.cached_property
     def _down(self) -> Tuple[np.ndarray, int]:
@@ -430,14 +486,14 @@ class Kinds:
         ``told_apart``), and how many of these there are."""
         sizes = self.counts + 1
         strides = np.concatenate([[1], np.cumprod(sizes)[:-1]])
-        return (self.found + self.missed) @ strides, int(np.prod(sizes))
+        return (self.counts - self.up) @ strides, int(np.prod(sizes))
 
     def read(self, values: np.ndarray) -> States:
         """The members' joint states at each time (rows), from the
         probabilities ``values`` of these."""
         if self.copies is not None:
             return self._nodes(values)
-        if self.levels > 2:
+        if len(self.ladder) > 1:
             values = summed(values, *self._down)
         if len(self.kinds) == 1 < len(self.members):
             return NumbersDown(self.members, values)
@@ -455,8 +511,22 @@ class Kinds:
         )
 
 
-def _ways(count, found: np.ndarray, missed: np.ndarray) -> np.ndarray:
-    """In how many ways so many of ``count`` members are at each level."""
-    return _chosen(np.full(len(found), count), found) * _chosen(
-        count - found, missed
-    )
+def _counts(size: int, levels: int) -> np.ndarray:
+    """Every way to have up to ``size`` members at so many ``levels`` (a row
+    each), the last level's number rising the slowest."""
+    if levels == 1:
+        return np.arange(size + 1, dtype=np.int64)[:, None]
+    parts = []
+    for last in range(size + 1):
+        others = _counts(size - last, levels - 1)
+        parts.append(np.insert(others, levels - 1, last, axis=1))
+    return np.concatenate(parts)
+
+
+def _ways(at: np.ndarray) -> np.ndarray:
+    """In how many ways members are so many at each level (rows)."""
+    left = np.cumsum(at, axis=0)
+    out = np.ones(at.shape[1])
+    for number, among in zip(at, left):
+        out *= _chosen(among, number)
+    return out

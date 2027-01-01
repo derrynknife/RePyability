@@ -80,7 +80,7 @@ _AS_SHOCKS = (
 
 def _ccf_rates(
     rbd, group
-) -> Tuple["_ccf_chain.Rates", Optional["_ccf_chain.Rates"]]:
+) -> Tuple["_ccf_states.Rates", Optional["_ccf_states.Rates"]]:
     """A common-cause group's members' failure rate, and their repair
     rate (None for hidden failures, found by tests), for its chain
     (see ``_ccf_chain``); for a ``Shocks`` group, whose shocks add to
@@ -424,24 +424,61 @@ def _kinds(group, *of_each) -> List[List[int]]:
     return list(kinds.values())
 
 
-def _tests_of_each(group, tests) -> List[tuple]:
-    """When each of the group's members is tested, and how fully."""
+def _tests_of_each(group, tests, timings) -> List[tuple]:
+    """When each of the group's members is tested, how fully, and how long its
+    tests and repairs take (``timings``): as the first member whose do so as
+    long."""
+    timings = timings or [_ccf_chain.Timing()] * len(group.members)
     return [
-        tuple((t.time, t.full) for t in tests if t.member == i)
+        (
+            tuple((t.time, t.full) for t in tests if t.member == i),
+            next(
+                j
+                for j, other in enumerate(timings)
+                if all(map(_as_long, other, timings[i]))
+            ),
+        )
         for i in range(len(group.members))
     ]
+
+
+def _as_long(a: "_ccf_chain.Duration", b: "_ccf_chain.Duration") -> bool:
+    """Whether two durations are the same."""
+    from .non_repairable_rbd import NonRepairableRBD
+
+    alike = a.model is b.model or (
+        None not in (a.model, b.model)
+        and NonRepairableRBD._same_model(a.model, b.model)
+    )
+    return alike and a._replace(model=None) == b._replace(model=None)
+
+
+def _starts_of_each(group, begun) -> List[tuple]:
+    """Where each of the members of a group whose failures are hidden starts
+    (see ``_ccf_chain.Start``). Those down alike, for as long, are alike; one
+    that may be up or down is not like another, each being so on its own."""
+    known = begun.known or (0.0,) * len(group.members)
+    out = []
+    for i in range(len(group.members)):
+        left = begun.lefts.get(i)
+        if left is None:
+            out.append((known[i], None))
+        else:
+            out.append((i,) if begun.up[i] > 0.0 else (known[i], left[1:]))
+    return out
 
 
 def _all_alike(rbd, group) -> bool:
     """Whether the members of a common-cause group are all alike, so that how
     many of them are down is all there is to know (``_group_states`` then
     gives ``_ccf_states.NumbersDown``)."""
-    if _tied_chain.is_tied(group) or _ccf_timings(rbd, group) is not None:
-        return False  # (each member's state is followed)
+    if _tied_chain.is_tied(group):
+        return False
     life, repair = _ccf_rates(rbd, group)
     of_each: Any = repair
     if repair is None:
-        of_each = _tests_of_each(group, _group_tests(rbd, group)[0])
+        tests, _ = _group_tests(rbd, group)
+        of_each = _tests_of_each(group, tests, _ccf_timings(rbd, group))
     return len(_kinds(group, life, of_each)) == 1
 
 
@@ -465,7 +502,7 @@ def _group_states(rbd, group, times: np.ndarray, counts=None):
     # it.
     kept = [i for i in given if counts is None or counts[i] > 0]
     if not kept:
-        return _ccf_chain.GroupStates(
+        return _ccf_states.GroupStates(
             (), np.zeros((1, 0), dtype=bool), np.ones((len(times), 1))
         )
     members = [group.members[i] for i in kept]
@@ -508,7 +545,7 @@ def _group_states(rbd, group, times: np.ndarray, counts=None):
         times,
         copies,
         timings,
-        _kinds(group, life, _tests_of_each(group, tests)),
+        _kinds(group, life, _tests_of_each(group, tests, timings)),
     )
 
 
@@ -692,6 +729,7 @@ def _groups_over_time(rbd, states: Optional[dict] = None) -> list:
             )
             continue
         tests, period = _group_tests(rbd, group, states)
+        timings = _ccf_timings(rbd, group)
         out.append(
             _ccf_chain.OverTime.hidden(
                 group.model,
@@ -700,13 +738,13 @@ def _groups_over_time(rbd, states: Optional[dict] = None) -> list:
                 rbd._inspection[group.members[0]].coverage,
                 tests,
                 period,
-                _ccf_timings(rbd, group),
+                timings,
                 start,
                 kinds=_kinds(
                     group,
                     life,
-                    _tests_of_each(group, tests),
-                    begun.known or 0.0,
+                    _tests_of_each(group, tests, timings),
+                    _starts_of_each(group, begun),
                 ),
             )
         )

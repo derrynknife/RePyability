@@ -2432,6 +2432,54 @@ def causes_and_tests_of_other_lengths(rng):
 
 
 @drawn(HOW)
+def groups_soon_after_their_tests(rng):
+    """Two or three units that a common cause may fail together, found by
+    tests in no time or in stages, and mended in stages: how fast the
+    availability then changes, and by whose failures and repairs; and how
+    likely the system is to be down."""
+    step, mean = an_odd_step(rng), float(rng.uniform(300, 1500))
+    every = max(60, int(mean * 10 ** rng.uniform(-0.7, 0.2) / step))
+    share, size = float(rng.uniform(0.02, 0.5)), int(rng.integers(2, 4))
+    stages, time = int(rng.integers(2, 4)), None
+    if size == 2 and rng.random() < 0.5:
+        time = Stages(((1.0, 2, 2 / (every * step / 100)),))
+    repair = Stages(((1.0, stages, stages / (every * step / 30)),))
+    names, edges, votes = repairable.SHAPES[
+        (
+            rng.choice(["series", "parallel"])
+            if size == 2
+            else rng.choice(["two of three", "pair and one"])
+        )
+    ]
+    firsts = dict.fromkeys(names, every)
+    if rng.random() < 0.3:
+        firsts["a"] = int(rng.integers(every // 4, every))
+
+    def unit(rate, first):
+        return Unit(steady(rate), repair, tested=(every, first, time, 1.0, 1))
+
+    group = Struck(
+        {n: unit((1 - share) / mean, first) for n, first in firsts.items()},
+        ((share / mean, tuple(names)),),
+        {n: unit(1 / mean, first) for n, first in firsts.items()},
+    )
+    diagram = Diagram(
+        [group],
+        edges,
+        votes,
+        step=step,
+        options={"ccf_groups": [CCFGroup(names, BetaFactor(share))]},
+    )
+    soon = every * rng.integers(1, 4, 4) + rng.integers(1, every // 10, 4)
+    times = and_a_date(np.r_[soon, rng.integers(1, 3 * every)], every)
+    for answer in rates_of_change(diagram, times):
+        # (How far it jumps at a test is told for units that are independent.)
+        if not answer.result.endswith("jumps"):
+            yield answer
+    yield from shared.compared(diagram, times, tells=False)
+
+
+@drawn(HOW)
 def pairs_of_every_arrangement(rng):
     """A unit and its spare, cold or warm, one crew or a crew each, a switch
     that is sure or not, their lives and repairs in stages: in the long run,

@@ -800,9 +800,9 @@ def test_a_group_settles_at_either_end_of_the_range(n, interval, repair):
 def test_a_group_is_not_followed_for_ever(monkeypatch):
     # Should every period go on moving each state by a share of itself, the
     # group is as near its long run as it comes: near enough, or refused.
-    advance, lost = _ccf_chain._Timed._advance, 1e-10
+    advance, lost = _ccf_chain._Hidden._advance, 1e-10
     monkeypatch.setattr(
-        _ccf_chain._Timed,
+        _ccf_chain._Hidden,
         "_advance",
         lambda *args: (1.0 - lost) * advance(*args),
     )
