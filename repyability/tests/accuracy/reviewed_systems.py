@@ -762,15 +762,25 @@ def large_groups(rng):
             (1 - c * q) ** n for c, n in zip(each[1:], causes[1:])
         )
 
-    def exactly(n, x):
-        """The chance that just ``n`` lines work."""
-        return math.comb(size, n) * mpmath.fsum(
-            (-1) ** j * math.comb(size - n, j) * last(n + j, x) ** groups
-            for j in range(size - n + 1)
+    def exactly(n, x, lines=size):
+        """The chance that just ``n`` of so many lines work."""
+        return math.comb(lines, n) * mpmath.fsum(
+            (-1) ** j * math.comb(lines - n, j) * last(n + j, x) ** groups
+            for j in range(lines - n + 1)
         )
 
     def fails(x):
         return mpmath.fsum(exactly(n, x) for n in range(k))
+
+    def given_failed(x):
+        """The chance that it has failed where a given part has: a cause may
+        have failed that one, and others with it. But the causes that shocks
+        are are parts of the diagram, and the part has failed on its own."""
+        if outside:
+            return mpmath.fsum(exactly(n, x, size - 1) for n in range(k))
+        return mpmath.fsum(
+            exactly(n, x) * (size - n) / size for n in range(k)
+        ) / (1 - last(1, x))
 
     names = [[f"{x}{i}" for i in range(size)] for x in "ab"[:groups]]
     lines = [*zip(*names)]
@@ -793,12 +803,8 @@ def large_groups(rng):
         right = [fails(at) for at in x]
         works = floats(1 - chance for chance in right)
         density = floats(at * mpmath.diff(fails, at) for at in x)
-        # Given that one has failed: so many of those that have.
         raised = floats(
-            mpmath.fsum(exactly(n, at) * (size - n) / size for n in range(k))
-            / (1 - last(1, at))
-            / chance
-            for at, chance in zip(x, right)
+            given_failed(at) / chance for at, chance in zip(x, right)
         )
         right = floats(right)
     for said, each_of in asked.items():

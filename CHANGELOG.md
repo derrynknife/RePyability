@@ -73,6 +73,9 @@ release between minors that only adds (0.19.1).
   few are needed: nine took 5 GB or ran out of memory. Ten take a second or
   two. So do ten that are drawn in more than one place, as in a ring of which
   some neighbours are needed, which was refused as too meshed.
+- A diagram's risk achievement worths took as long as working the diagram out
+  once for each component. They take one pass now: two seconds for the 1,033
+  components of ten parts that shocks fail, where they took minutes.
 - A core given to its minimal path sets, as one with few of them is, could
   likewise take all the memory where the sets are long, or fail with a
   `RecursionError`. Past 25 million steps, about a gigabyte
