@@ -39,13 +39,17 @@ They are found in three steps (``exponentials``).
   is left (as a share of the mean) are then within the tolerance of the
   whole's: by twice the sum of the singular values left out (K. Glover, *All
   optimal Hankel-norm approximations of linear multivariable systems*,
-  International Journal of Control 39(6), 1984, 1115-1193).
+  International Journal of Control 39(6), 1984, 1115-1193). They come of the
+  roots of two integrals over all time, each found as a root and never squared
+  (``_root``), so that the lesser directions are the time's own too, and move
+  as little as it does where a slope moves it.
 - **Their eigenvalues** are the rates, and what begins and what is left
   along each make its share. Those of a time that passes through alike
   stages, as a Gamma time does, would all but coincide, and shares without
   bound would cancel. So what ends begins again with a chance of a small
   share of the tolerance (in a time as much shorter that the mean is the
-  same), which sets them apart.
+  same), which sets them apart. Their mean is then made the time's own, to the
+  last digits: in the long run it is the mean that counts for most.
 
 What a chain works out are integrals of these against what else happens,
 which come out far closer than the tolerance: a polynomial of degree ``p``
@@ -65,8 +69,18 @@ it, or never (``_slowed``).
 
 import functools
 import math
+import weakref
 from functools import partial
-from typing import Callable, List, NamedTuple, Optional, Tuple, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    cast,
+)
 
 import numpy as np
 
@@ -92,6 +106,14 @@ MAX_POINTS = 1500
 #: How many pieces of the ages before it, for each part, a rise is within at
 #: least: a sharp one, and another.
 _SHARP, _BLUNT = 16, 4
+#: How close the pieces are to a time that exponentials are made of, as a share
+#: of the tolerance: what they are off by has directions of its own, and with
+#: this few of those are among the ones that matter. (Closer still, and a bend
+#: in the time, which the pieces round off, takes more.)
+_CLOSER = 3e-2
+#: The same for a slope: of directions that are as large as what the pieces are
+#: off by, others are kept as the time moves.
+_SMOOTH = 3e-4
 #: The chance that what ends begins again, as a share of the tolerance.
 _AGAIN = 0.1
 #: In how many parts the ages up to a ``last`` one are looked at; the most
@@ -103,9 +125,13 @@ _PAST = 10.0
 #: The least of a direction that is more than rounding, as a share of the
 #: first.
 _TOLD = 1e-12
-#: While a slope is taken: the power of its chance of having ended that a time
-#: a little further off has, and how many exponentials more are kept.
-_NEAR, _MORE = 1.1, 2
+#: The power of its cumulative hazard that a time near to another has, which
+#: says what the slopes of the other take (less than 1, so that its pieces go
+#: on for as long).
+_NEAR = 0.9
+#: How many directions more may be kept for a slope, to cut them where the next
+#: is far smaller than the last.
+_MORE = 6
 
 
 class Exponentials(NamedTuple):
@@ -123,8 +149,9 @@ class Time(NamedTuple):
     bend; the share that never ends; its ``rate`` if it is exponential; a
     ``typical`` length; the ``least`` that can be told of what is left at
     an age, which rounds what is added to it; its density ``dense(x)`` (None
-    where it is not asked for); and what it ``was`` before a slope moved it a
-    little (None where none has)."""
+    where it is not asked for); what it ``was`` before a slope moved it a
+    little (None where none has); and the exponentials ``found`` of it, kept
+    for as long as its model lives (None: not kept)."""
 
     over: Callable[[np.ndarray], np.ndarray]
     left: Callable[[np.ndarray], np.ndarray]
@@ -135,6 +162,23 @@ class Time(NamedTuple):
     least: float = 0.0
     dense: Optional[Callable[[np.ndarray], np.ndarray]] = None
     was: Optional["Time"] = None
+    found: Optional[Dict[Any, Any]] = None
+
+
+#: What has been found of each model's time, by its age, while the model
+#: lives: one diagram asks for it at each level, and those that a slope, an
+#: interval or a draw builds around the same model again.
+_FOUND: "weakref.WeakKeyDictionary[Any, Dict[float, dict]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _found_of(model, age: float) -> Optional[dict]:
+    """What has been found of a ``model`` of this ``age``, to add to."""
+    try:
+        return _FOUND.setdefault(model, {}).setdefault(age, {})
+    except TypeError:  # not weakly referenced
+        return None
 
 
 def at_rate(rate: float) -> Time:
@@ -186,6 +230,7 @@ def time_of(model, age: float = 0.0) -> Time:
         float(np.spacing(age)) if age > 0.0 else 0.0,
         lambda x: density_from(model, age, age + x, age == 0.0),
         was,
+        _found_of(model, age),
     )
 
 
@@ -210,6 +255,7 @@ def begun(model) -> Tuple[Time, float]:
             dense=lambda x: dense(x) / (1.0 - more),
             never=min(whole.never / (1.0 - more), 1.0),
             was=was,
+            found=whole.found and whole.found.setdefault("begun", {}),
         ),
         dead + (1.0 - dead) * more,
     )
@@ -362,41 +408,93 @@ def _passing(
     return start, matrix, ends
 
 
+_TOO_WIDE = (
+    "The shortest of a component's lives (or repairs) are too short beside "
+    "its longest to follow both"
+)
+
+
+def _root(upper: np.ndarray, put_in: np.ndarray) -> np.ndarray:
+    """The ``z``, upper triangular, by which ``z* z`` is the integral over all
+    time of ``e* e``, ``e = put_in @ exp(upper t)``, for an ``upper``
+    triangular matrix: found a row at a time with nothing squared, as the
+    integral would have only half the digits of its lesser directions (S. J.
+    Hammarling, *Numerical solution of the stable, non-negative definite
+    Lyapunov equation*, IMA Journal of Numerical Analysis 2(3), 1982,
+    303-323)."""
+    from scipy import linalg
+
+    upper, left = upper.copy(order="F"), put_in.copy()
+    root, rates = np.zeros_like(upper), np.diag(upper).copy()
+    if rates.real.max() >= 0.0:
+        raise Unaffordable(_TOO_WIDE)
+    for k, rate in enumerate(rates):
+        # The next row, and what it leaves to those after it.
+        size = np.linalg.norm(left[:, k])
+        if size == 0.0:
+            continue
+        root[k, k] = here = size / math.sqrt(-2.0 * rate.real)
+        if k + 1 == len(rates):
+            break
+        later = slice(k + 1, None)
+        along = left[:, k] / here
+        row = here * upper[k, later] + along.conj() @ left[:, later]
+        np.fill_diagonal(upper[later, later], rates[later] + rate.conjugate())
+        root[k, later] = linalg.solve_triangular(
+            upper[later, later], -row, trans="T", check_finite=False
+        )
+        left[:, later] -= np.outer(along, root[k, later])
+    return root
+
+
+def _roots(
+    start: np.ndarray, matrix: np.ndarray, seen: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Square roots ``z`` (each ``z @ z.T``) of what the points of ``matrix``
+    come to have held over all time, by what begins at ``start``, and of what
+    is ``seen`` of what is at each from then on."""
+    from scipy import linalg
+
+    upper, turned = linalg.schur(matrix, output="complex")
+    come_to = turned @ _root(upper, start[None] @ turned).conj().T
+    # (Turned about, as what is seen goes back from the end.)
+    back = upper[::-1, ::-1].conj().T
+    looked_at = turned[:, ::-1] @ (
+        _root(back, (turned[:, ::-1].conj().T @ seen).conj().T).conj().T
+    )
+
+    def real(z):
+        # (``z @ z*`` is real, as all that it is the integral of is.)
+        both = np.hstack([z.real, z.imag])
+        return cast(np.ndarray, np.linalg.qr(both.T, mode="r")).T
+
+    return real(come_to), real(looked_at)
+
+
 def _directions(
     start: np.ndarray,
     matrix: np.ndarray,
     seen: np.ndarray,
     tol: float,
     kept: int = 0,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """``(into, out)``: what takes to the directions of ``matrix`` that
-    matter (the first so many ``kept``, if given), and back, for what begins
-    at ``start`` and what is ``seen`` of it (columns): see the module's
-    notes."""
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(into, out, sizes)``: what takes to the directions of ``matrix``
+    that matter (the first so many ``kept``, if given), and back, for what
+    begins at ``start`` and what is ``seen`` of it (columns), and how much
+    each direction of them all matters: see the module's notes."""
     from scipy import linalg
 
-    come_to = linalg.solve_continuous_lyapunov(
-        matrix.T, -np.outer(start, start)
-    )
-    looked_at = linalg.solve_continuous_lyapunov(matrix, -seen @ seen.T)
-
-    def root(gramian):
-        values, vectors = linalg.eigh(0.5 * (gramian + gramian.T))
-        return vectors * np.sqrt(np.maximum(values, 0.0))
-
-    one, other = root(come_to), root(looked_at)
+    one, other = _roots(start, matrix, seen)
     u, singular, vt = linalg.svd(other.T @ one)
     without = 2.0 * (singular.sum() - np.cumsum(singular))
     told = int(np.count_nonzero(singular > _TOLD * singular[0]))
-    kept = min(kept, told) or int(np.argmax(without <= tol)) + 1
+    if kept:
+        kept = min(kept, told)
+    else:
+        kept = int(np.argmax(without <= tol)) + 1
     scale = np.sqrt(singular[:kept])
-    return (u[:, :kept] / scale).T @ other.T, one @ vt[:kept].T / scale
-
-
-_TOO_WIDE = (
-    "The shortest of a component's lives (or repairs) are too short beside "
-    "its longest to follow both"
-)
+    into, out = (u[:, :kept] / scale).T @ other.T, one @ vt[:kept].T / scale
+    return into, out, singular
 
 
 def _slowness(matrix: np.ndarray) -> np.ndarray:
@@ -407,16 +505,19 @@ def _slowness(matrix: np.ndarray) -> np.ndarray:
     return -linalg.inv(to_factorise(matrix / fast[:, None])) / fast
 
 
-def _reduced(start, matrix, ends, tol: float, kept: int = 0) -> Exponentials:
+def _reduced(
+    start, matrix, ends, tol: float, kept: int = 0
+) -> Tuple[Exponentials, np.ndarray]:
     """The exponentials of the directions of ``matrix`` that matter (see the
-    module's notes), or of so many ``kept``."""
+    module's notes), or of so many ``kept``; and how much each direction
+    matters."""
     from scipy import linalg
 
     slowness = _slowness(matrix)
     left = slowness @ ends
     mean = start @ slowness @ left
     seen = np.column_stack([ends, left / mean])
-    into, out = _directions(start, matrix, seen, tol, kept)
+    into, out, sizes = _directions(start, matrix, seen, tol, kept)
     begun, over, going = into @ start, out.T @ ends, out.T @ left
     # What ends begins again with a small chance, in as much less time.
     again = _AGAIN * tol
@@ -425,7 +526,10 @@ def _reduced(start, matrix, ends, tol: float, kept: int = 0) -> Exponentials:
     if values.real.max() >= 0.0:
         raise Unaffordable(_TOO_WIDE)
     shares = (begun @ vectors) * linalg.solve(vectors, going)
-    return Exponentials(-values, shares / shares.sum())
+    shares /= shares.sum()
+    # Its mean is the time's own, to the last digits.
+    rates = values * ((shares / values).sum().real / mean)
+    return Exponentials(rates, shares), sizes
 
 
 def _up_to(
@@ -512,7 +616,8 @@ class _Laid(NamedTuple):
     straight from those (``terms``; 0: not so) or how far past it the time
     comes (``after``); else or after that the ages that it may bend at, its
     ``typical`` length, where its pieces ``end``, their ``edges`` and
-    ``cuts``, and how many of their directions are ``kept``."""
+    ``cuts``, how many of their directions are ``kept``, and the ``sizes`` of
+    them all."""
 
     within: bool
     terms: int = 0
@@ -523,6 +628,7 @@ class _Laid(NamedTuple):
     edges: np.ndarray = np.empty(0)
     cuts: np.ndarray = np.empty(0)
     kept: int = 0
+    sizes: np.ndarray = np.empty(0)
 
     def moved(self, breaks, typical: float) -> Optional[tuple]:
         """The ``edges`` and ``cuts`` for a time that differs a little, by
@@ -558,46 +664,61 @@ def exponentials(
     if time.rate:
         return Exponentials(np.array([time.rate + 0j]), np.ones(1, complex))
     how = tol, least, count, parts, last, sharp
-    laid = None
-    if time.was is not None:
-        laid = _for_slopes(time.was._replace(rate=0.0), *how)
-    return _made(time, *how, laid)[0]
+    found = {} if time.found is None else time.found
+    key = how, time.was is None
+    if key not in found:
+        laid = None if time.was is None else _for_slopes(time.was, how)
+        found[key] = _made(time, laid, *how)[0]
+    return found[key]
 
 
-def _for_slopes(was: Time, *how) -> _Laid:
+#: How a time's exponentials are made: what ``exponentials`` is given of it.
+_How = Tuple[float, float, int, int, float, bool]
+
+
+def _for_slopes(was: Time, how: _How) -> _Laid:
     """What the exponentials of a time near to ``was`` are made on, so that
-    the slope of theirs is as close as they are: as many as follow one a
-    little further off too, and ``_MORE``. Those that ``was`` needs may have
-    next to nothing of the way it changes (an exponential life needs one,
-    and a Weibull's slope in its shape there many)."""
-    laid = _made(was, *how)[1]
-    ever = 1.0 - was.never
-    if ever <= 0.0:
-        return laid
-
-    def over(x):
-        return ever * np.minimum(was.over(x) / ever, 1.0) ** _NEAR
-
-    near = _made(was._replace(over=over), *how)[1]
-    if laid.terms:
-        return laid._replace(terms=max(laid.terms, near.terms) + _MORE)
+    the slope of theirs is as close as they are: the pieces, and the number,
+    that it needs or one a little further off, whichever needs more. One of
+    them may have next to nothing of the way it changes: an exponential life
+    takes one exponential and long pieces, and a Weibull's slope in its shape
+    there many, and short pieces soon after 0, where its rate of failing
+    changes fast. They are cut where the next direction is the smallest
+    beside the last: two that are nearly as large change places as the time
+    moves."""
+    found = {} if was.found is None else was.found
+    if ("slopes", how) in found:
+        return found["slopes", how]
+    mid = was.typical
+    near = was._replace(
+        over=lambda x: was.over(mid * (np.asarray(x) / mid) ** _NEAR),
+        breaks=mid * (np.asarray(was.breaks) / mid) ** (1.0 / _NEAR),
+    )
+    laid = max(
+        (_made(each, None, *how, _SMOOTH)[1] for each in (was, near)),
+        key=lambda each: (each.kept, each.terms),
+    )
     if laid.kept:
-        return laid._replace(kept=max(laid.kept, near.kept) + _MORE)
+        sizes = _made(was, laid, *how)[1].sizes[laid.kept - 1 :][: _MORE + 2]
+        gap = int(np.argmax(sizes[:-1] / sizes[1:])) if len(sizes) > 1 else 0
+        laid = laid._replace(kept=laid.kept + gap)
+    found["slopes", how] = laid
     return laid
 
 
 def _made(
     time: Time,
+    laid: Optional[_Laid],
     tol: float,
     least: float,
     count: int,
     parts: int,
     last: float,
     sharp: bool,
-    laid: Optional[_Laid] = None,
+    close: float = _CLOSER,
 ) -> Tuple[Exponentials, _Laid]:
     """``exponentials`` of a time that has no rate, and what they are made
-    on: that of another (``laid``), if given."""
+    on: that of another (``laid``), if given, or pieces so ``close``."""
     whole, over, breaks = 1.0 - time.never, time.over, list(time.breaks)
     typical, after = time.typical, 0.0
     within = last < typical if laid is None else laid.within
@@ -632,7 +753,7 @@ def _made(
         if breaks and over(np.array([max(breaks)]))[0] >= 1.0 - 1e-2 * tol:
             end = min(end, max(breaks))
         edges, cuts = _pieces(
-            over, breaks, end, 0.1 * tol, least, count, parts, sharp
+            over, breaks, end, close * tol, least, count, parts, sharp
         )
     if len(edges) * count > MAX_POINTS:
         raise Unaffordable(
@@ -641,7 +762,7 @@ def _made(
             f"{MAX_POINTS:,} it is followed on"
         )
     start, matrix, ends = _passing(over, edges, cuts, count)
-    found = _reduced(start, matrix, ends, tol, kept)
+    found, sizes = _reduced(start, matrix, ends, tol, kept)
     own = _Laid(
         within,
         0,
@@ -652,6 +773,7 @@ def _made(
         edges,
         cuts,
         len(found.rates),
+        sizes,
     )
     if whole == 1.0:
         return found, own
@@ -791,7 +913,7 @@ def stages(
     for _ in range(moments - 1):
         more = slowness @ seen[:, -1]
         seen = np.column_stack([seen, more / (start @ slowness @ more)])
-    into, out = _directions(start, matrix, seen, tol)
+    into, out, _ = _directions(start, matrix, seen, tol)
     passing = out.T @ matrix @ into.T
     if np.linalg.eigvals(passing).real.max() >= 0.0:
         raise Unaffordable(_TOO_WIDE)

@@ -93,7 +93,7 @@ _FIRST, _NEXT = 1e-13, 1e-12
 #: The most rounds that a step's equations are solved in, how close to, and
 #: how far off they may be left where rounding allows no closer (as shares
 #: of the chances).
-_SOLVES, _CLOSE, _SETTLED = 80, 1e-12, 1e-8
+_SOLVES, _CLOSE, _SETTLED = 200, 1e-12, 1e-8
 #: The least that the tolerance of a life that others may hurry is made.
 _HURRIED = 1e-4
 #: How many of the shortest typical run is as good as for ever.

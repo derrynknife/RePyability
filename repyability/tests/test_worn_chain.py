@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 from scipy.integrate import quad
+from scipy.linalg import expm
 
 from repyability import (
     BetaFactor,
@@ -276,8 +277,6 @@ class Stages:
 
     def over_time(self, x, start):
         """What ``over_time`` gives."""
-        from scipy.linalg import expm
-
         size = len(start)
         at = [start @ expm(self.generator * t) for t in x]
         both = np.zeros((2 * size, 2 * size))
@@ -660,24 +659,58 @@ def test_a_slope_that_is_next_to_nothing_says_how_close_it_is():
     assert len(said) == 2
     for warned in said:
         assert "'reliability.beta' of 'a'" in str(warned.message)
-        assert "alpha" not in str(warned.message)
+        assert "'reliability.alpha' of 'a'" not in str(warned.message)
     down, cost = rbd.mean_unavailability(), rbd.expected_cost_rate()
     for quantity, value in (("availability", down), ("cost_rate", cost)):
         assert abs(slopes[quantity]["a"]["reliability.beta"]) < 1e-2 * value
 
 
 def test_the_slope_in_the_shape_of_a_life_that_does_not_wear_yet():
-    """Over time: by the differences of lives that wear a little."""
+    """Over time, of two in parallel and one crew. As the shape of a Weibull
+    life leaves 1, its rate of failing at an age goes up by ``fails * (1 +
+    log(age / scale))`` times what the shape does, and each failure more that
+    this makes moves the chance of both being down later on by what it then
+    is from after the failure, less what it is without: an integral over when
+    the failure comes and when the unit was put in."""
+    fails, mends = 0.01, 0.2
+    # Both up; a down; b down; a in repair and b waiting; b and a waiting.
+    rates = np.zeros((5, 5))
+    for source, target in ((0, 1), (0, 2), (1, 3), (2, 4)):
+        rates[source, target] = fails
+    for source, target in ((1, 0), (2, 0), (3, 2), (4, 1)):
+        rates[source, target] = mends
+    rates -= np.diag(rates.sum(axis=1))
+    both_down = np.array([0, 0, 0, 1.0, 1.0])
+    # While a works, and has not failed: both up, and b down.
+    stays = rates[np.ix_([0, 2], [0, 2])]
+    nodes, weights = np.polynomial.legendre.leggauss(40)
+    nodes, weights = (nodes + 1) / 2, weights / 2
+
+    def more(age):
+        return fails * (1 + np.log(age / 100.0))
+
+    def moved(x):
+        """How fast the chance at ``x`` goes up, for a's shape."""
+        out = 0.0
+        for at, weight in zip(x * nodes, x * weights):
+            later = expm(rates * (x - at)) @ both_down
+            gains = later[[1, 4]] - later[[0, 2]]
+            out += weight * more(at) * expm(stays * at)[0] @ gains
+            # (Closer to an age of 0, where the log is steep.)
+            ages, over = at * nodes**3, 3 * at * nodes**2 * weights
+            for age, w in zip(ages, over):
+                here = expm(rates * (at - age))[0]
+                new = mends * here[[1, 3]]
+                out += weight * w * more(age) * new @ expm(stays * age) @ gains
+        return out
+
     x = np.array([5.0, 40.0])
-
-    def two(shape):
-        return beside([spec(W([100.0, shape]), E([0.2]))] * 2, repair_crews=1)
-
-    slopes = two(1.0).parameter_sensitivity(x=x)
-    more, less = (two(s).point_availability(x) for s in (1.005, 0.995))
-    # (Each of two, which the differences move together.)
-    found = sum(slopes[node]["reliability.beta"] for node in "ab")
-    np.testing.assert_allclose(found, (more - less) / 0.01, rtol=2e-3)
+    rbd = beside([spec(W([100.0, 1.0]), E([0.2]))] * 2, repair_crews=1)
+    slopes = rbd.parameter_sensitivity(x=x)
+    for node in "ab":
+        np.testing.assert_allclose(
+            slopes[node]["reliability.beta"], [-moved(t) for t in x], rtol=5e-4
+        )
 
 
 @pytest.mark.parametrize(

@@ -560,6 +560,93 @@ def test_exponential_and_erlang_times_have_their_own_phases():
     assert _phase_type.exact(G([2.5, 0.5])) is None
 
 
+@pytest.mark.parametrize("shape", [0.8, 1.0, 1.5, 2.0, 3.0])
+def test_the_mean_of_the_exponentials_moves_as_the_time_s_does(shape):
+    """A Weibull life a little more or less steep: its exponentials' mean is
+    its own, so that the slope in its shape of whatever goes by it is right.
+    (At a shape of 2, the lesser directions change places as it moves, and
+    the slope of a mean that was only close was out by 2e-5 to 4e-4.)"""
+    how = 1e-6, 1e-6, 8, 3, math.inf, False
+    was = _exponentials.time_of(W([100.0, shape]))
+    laid = _exponentials._for_slopes(was._replace(rate=0.0), how)
+    for more in (0.0, 1e-4, -1e-4, 1e-3, 1e-2):
+        life = W([100.0, shape * (1.0 + more)])
+        time = _exponentials.time_of(life)._replace(rate=0.0)
+        found = _exponentials._made(time, laid, *how)[0]
+        mean = (found.shares / found.rates).sum().real
+        assert mean == pytest.approx(float(life.mean()), rel=1e-9)
+        x = np.linspace(5.0, 250.0, 20)
+        left = np.real(np.exp(-np.outer(x, found.rates)) @ found.shares)
+        assert left == pytest.approx(np.asarray(life.sf(x)), abs=3e-6)
+
+
+def test_what_a_time_moves_by_is_what_its_exponentials_do():
+    """A log-normal repair a millionth longer: its exponentials all take that
+    much longer too, to 1e-10 of themselves. (Found by way of squares, the
+    lesser of the directions that they are made of were rounding's, other
+    ones each time.)"""
+    time = _exponentials.time_of(LN([0.563, 0.876]))
+    how = 1e-6, 1e-6, 8, 3, math.inf, False
+
+    def made(more, laid=None):
+        longer = time._replace(
+            over=lambda x: time.over(np.asarray(x) / (1.0 + more)),
+            typical=time.typical * (1.0 + more),
+        )
+        return _exponentials._made(longer, laid, *how)
+
+    x = np.array([0.1, 1.0, 2.0, 5.0, 20.0])
+
+    def left(found, x):
+        return np.real(np.exp(-np.outer(x, found.rates)) @ found.shares)
+
+    was, laid = made(0.0)
+    for more in (1e-6, -1e-6, 1e-5):
+        longer = left(made(more, laid)[0], x * (1.0 + more))
+        assert longer == pytest.approx(left(was, x), rel=0, abs=1e-12)
+
+
+@pytest.mark.parametrize("shape", [2.0, 3.0])
+def test_the_exponentials_of_a_time_near_to_stages_move_as_it_does(shape):
+    """What a discount at a rate leaves of a repair of a Gamma time, whose
+    shape moves a little from a whole one, against its slope in closed form.
+    (So many stages take so many terms, and the others are as small as the
+    step: they changed places with what the pieces of ages were off by, and
+    by a step of 1e-5 the slope was out by 1e-3.)"""
+    how = 1e-6, 1e-9, 10, 3, math.inf, True
+    was = _exponentials.time_of(G([shape, 0.5]))._replace(rate=0.0)
+    laid = _exponentials._for_slopes(was, how)
+    by = np.array([0.05, 0.15, 0.5, 1.5])
+    kept = 0.5 / (0.5 + by)
+
+    def made(other):
+        time = _exponentials.time_of(G([other, 0.5]))._replace(rate=0.0)
+        found = _exponentials._made(time, laid, *how)[0]
+        ends = found.shares / (1.0 + by[:, None] / found.rates)
+        return ends.sum(axis=1).real
+
+    for step in (1e-3, 1e-4, 1e-5):
+        slope = (made(shape + step) - made(shape - step)) / (2.0 * step)
+        assert slope == pytest.approx(kept**shape * np.log(kept), rel=1e-4)
+
+
+def test_the_roots_of_what_a_matrix_comes_to():
+    """Against the equations that their squares solve."""
+    rng = np.random.default_rng(1)
+    for size in (1, 2, 30):
+        matrix = rng.normal(size=(size, size))
+        matrix -= np.eye(size) * (np.linalg.eigvals(matrix).real.max() + 0.3)
+        start, seen = rng.normal(size=size), rng.normal(size=(size, 2))
+        for root, passing, put_in in zip(
+            _exponentials._roots(start, matrix, seen),
+            (matrix.T, matrix),
+            (np.outer(start, start), seen @ seen.T),
+        ):
+            square = root @ root.T
+            left = passing @ square + square @ passing.T + put_in
+            assert abs(left).max() < 1e-12 * abs(put_in).max() * size
+
+
 @pytest.mark.parametrize(
     "model", [W([100.0, 2.0]), LN([math.log(50.0), 0.8]), G([2.5, 0.05])]
 )

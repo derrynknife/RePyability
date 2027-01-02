@@ -72,10 +72,9 @@ from repyability.rbd._phase_type import NotSettled, Unaffordable
 #: or more (``test_each_level_is_closer``), so that it is then right to some
 #: 6e-4 of itself at worst, and mostly to 1e-4.
 RTOL = 3e-3
-#: The level that the values of a slope are worked out at. A slope may be what
-#: is left of much larger parts of it, which the steps above all have to keep;
-#: and the exponentials of a closer one have some that rounding makes.
-_SLOPED = Level(1e-5, 1e-4, 8, 3)
+#: The level that the values of a slope are worked out at: a close one, as a
+#: slope may be what is left of much larger parts of it.
+_SLOPED = Level(1e-6, 1e-4, 10, 3)
 #: The least chance (and count) that the levels have to agree on a share of.
 _LEAST = 1e-12
 #: The step that what begins is taken to the long run by, as a multiple of
