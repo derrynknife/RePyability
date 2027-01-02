@@ -30,9 +30,11 @@ In the long run the same holds for a component whose own unavailability is
 the same at every time and whatever the others do (``_constant``): the
 slope is its own, weighted by its long-run Birnbaum importance, which keeps
 the digits that a difference of the system's whole value loses to
-cancellation. Where components are coupled (repair crews, common-cause or
-maintenance groups) or the component varies over a calendar, the system is
-rebuilt and differenced.
+cancellation. Components that wait for the repair crews move the
+unavailability through the rates that drive the crews' chain, and one more
+solution of it gives the slope in every rate at once (``_Waiting``). Where
+components are coupled in another way (common-cause or maintenance groups), or
+the component varies over a calendar, the system is rebuilt and differenced.
 
 The elements of a network, a fault or event tree and a non-repairable
 diagram are taken apart in the same way: an element's importance times the
@@ -66,7 +68,7 @@ import numpy as np
 from repyability.rbd import _curves, _long_run
 from repyability.utils.checks import is_number, is_whole, number_or_nan
 
-from . import _importance_time
+from . import _crews, _importance_time
 from ._model_utils import (
     MODEL_ERRORS,
     CovariateSpec,
@@ -1313,13 +1315,15 @@ def _change(
 
 #: What a diagram keeps that a diagram rebuilt with a lever moved reuses
 #: for the components it shares (see ``_rebuilt``): the cycles and tested
-#: units keyed by their models' identities and their own schedules.
+#: units keyed by their models' identities and their own schedules, and the
+#: states of the repair crews' chains, which are the same whatever the rates.
 _REUSED = (
     "age_cycles",
     "block_cycles",
     "settled_curves",
     "tested_lives",
     "tested_units",
+    "crew_moves",
 )
 
 
@@ -1513,6 +1517,54 @@ class _Apart:
         return np.atleast_1d(part)
 
 
+class _Waiting:
+    """The slopes of the long-run unavailability in the levers of components
+    that wait for the repair crews.
+
+    Such a lever moves it through the rates that drive the crews' chain
+    alone. So its slope is how fast each of them moves with the lever, by
+    differences of the rate, times how fast the unavailability moves with the
+    rate, which one more solution of the chain gives for all of them
+    (``CrewChain.slopes``)."""
+
+    def __init__(self, rbd, asked: _Asked):
+        self.rbd, self.held = rbd, (asked.working, asked.broken)
+        self.queue = _crews._queue(rbd, *self.held)
+        up, down, _ = _long_run._long_run_unavailabilities(rbd, *self.held)
+        self.slopes = _crews._crew_chain(rbd, *self.held).slopes(
+            rbd._system_unreliability(up, down)
+        )
+
+    def slope(self, lever: _Lever, first: float) -> Optional[np.ndarray]:
+        """The slope in ``lever``; None for one that moves more than the
+        rates of the chain."""
+        beside = lever.key in self.rbd.components  # the crews' own work
+        if lever.discrete or beside and lever.key not in self.queue.nodes:
+            return None
+        rates = self.queue.driving()
+        # (That of a repair made at once is no rate.)
+        finite = np.isfinite(rates)
+        alike = self.queue.alike()
+        moved = False
+
+        def at(v):
+            nonlocal moved
+            changed = _rebuilt(self.rbd, lever, v)
+            if changed is None:
+                return None
+            if not _crews._wears(changed):
+                queue = _crews._queue(changed, *self.held)
+                if queue.alike() == alike:
+                    return queue.driving()[finite]
+            moved = True
+            return None
+
+        change = _change(at, lever, rates[finite], first)
+        if moved:
+            return None
+        return np.atleast_1d(self.slopes[finite] @ change)
+
+
 def sensitivity(
     rbd,
     *,
@@ -1584,6 +1636,14 @@ def sensitivity(
     junctions = rbd._junctions()
     parts: Optional[_Apart] = None
     own: Dict[Tuple[Hashable, str], Any] = {}
+    waiting = None
+    if (
+        "availability" in quantities
+        and not timed
+        and rbd._crews_couple()
+        and not _crews._wears(rbd)
+    ):
+        waiting = _Waiting(rbd, asked)
 
     def taken_apart(lever: _Lever, quantity: str) -> bool:
         """Whether the lever moves the ``quantity`` through its component
@@ -1656,15 +1716,20 @@ def sensitivity(
                     )
                 )
             else:
-                if system is None:
-                    system = _system_at(rbd, lever, quantities, asked)
-                change = _change(
-                    system(quantity),
-                    lever,
-                    base[quantity],
-                    first,
-                    settled=slopes_at,
-                )
+                slope = None
+                if waiting is not None and quantity == "availability":
+                    slope = waiting.slope(lever, first)
+                if slope is None:
+                    if system is None:
+                        system = _system_at(rbd, lever, quantities, asked)
+                    slope = _change(
+                        system(quantity),
+                        lever,
+                        base[quantity],
+                        first,
+                        settled=slopes_at,
+                    )
+                change = slope
             if quantity == "availability":
                 change = -change
             if unit_costs is not None:

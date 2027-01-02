@@ -671,12 +671,12 @@ class _Cache:
     second's, ``settled_curves``), its minimally repaired units' replacement
     cycles (``minimal_cycles``), its tested units' lives and cycles
     (``tested_lives``, ``tested_units``), its repair crews' chains
-    (``crew_chains``; and ``worn_chains``, those of components that wear),
-    its common-cause groups' long-run tables (``ccf_tables``, with the times
-    they are at) and its reduced diagrams without its shocks drawn
-    (``flows``). A shallow copy of the diagram shares what is made when it is
-    taken, but for what it works out again for itself
-    (``RBD._shallow_copy``)."""
+    (``crew_chains``; and ``worn_chains``, those of components that wear) and
+    their states and transitions, whatever the rates (``crew_moves``), its
+    common-cause groups' long-run tables (``ccf_tables``, with the times they
+    are at) and its reduced diagrams without its shocks drawn (``flows``). A
+    shallow copy of the diagram shares what is made when it is taken, but for
+    what it works out again for itself (``RBD._shallow_copy``)."""
 
     __slots__ = (
         "ccf_plans",
@@ -688,6 +688,7 @@ class _Cache:
         "tested_units",
         "crew_chains",
         "worn_chains",
+        "crew_moves",
         "ccf_tables",
         "flows",
     )

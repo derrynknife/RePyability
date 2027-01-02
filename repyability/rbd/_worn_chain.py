@@ -505,7 +505,7 @@ class WornChain:
             self.causes,
             ((0,) * len(self.nodes),) * count,
             calls,
-            self,
+            worn=self,
         )
         return self._chain
 

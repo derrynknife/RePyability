@@ -582,8 +582,7 @@ def _require_crewed_redundancy(rbd, trains: bool = False) -> None:
                 "worked out from the crews' Markov chain, which does not "
                 f"take {what}." + advice
             )
-    _crews._crew_chain_rates(rbd)
-    _crews._require_crew_chain(rbd)
+    _crew_allocation.require_design(rbd)
 
 
 def _redundancy_result(

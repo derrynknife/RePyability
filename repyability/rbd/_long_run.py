@@ -418,17 +418,19 @@ def _crew_chain_route(rbd) -> "AnalysisRoute":
     }
     if refusals:
         return r.refused(next(iter(refusals.values())), tuple(refusals))
-    wears = _crews._wears(rbd)
+    wears, left_out = _crews._wears(rbd), _crews.left_out(rbd)
     return r.with_nodes(
-        r.NUMERICAL if wears else r.EXACT,
+        r.NUMERICAL if wears or left_out else r.EXACT,
         (
             "The long-run distribution of the components' states and the "
             f"repair queue, {_crews.WEARING}, and the system's values "
             "averaged over them."
             if wears
             else "The long-run distribution of the Markov chain of the "
-            "components' states and the repair queue, solved exactly, and "
-            "the system's values averaged over its states."
+            "components' states and the repair queue"
+            + ("" if left_out else ", solved exactly")
+            + ", and the system's values averaged over its states."
+            + left_out
         )
         + (
             " A common-cause group's shared causes strike in the chain: "

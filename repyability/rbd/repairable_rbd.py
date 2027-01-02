@@ -4433,8 +4433,11 @@ class RepairableRBD(RBD):
         scheduled maintenance or inspection, the system is a Markov chain:
         its state is which components are under repair and which are
         waiting, in the order the crews will take them. Its long-run
-        distribution is solved exactly (for up to 15,000 states), and the
-        availability is the system's, state by state, averaged over it. A
+        distribution is solved exactly (past 200,000 states, with its longest
+        queues left out where that keeps to the accuracy standard), and
+        the availability is the system's, state by state, averaged over it.
+        Where every repair is at one rate and no job goes first, a life may
+        be of any shape: only its mean counts in the long run. A
         node held working never fails and one held broken is never
         repaired, so neither needs a crew: the chain is of the others. A
         nested ``RepairableRBD`` has crews of its own, and enters through
@@ -4474,10 +4477,11 @@ class RepairableRBD(RBD):
             model with a density or a mixture of them, repairs or tests
             that may never end, or a test that can last as long as its
             interval; or, while a component can wait for a repair crew, if
-            the Markov chain does not cover the components (a life
-            or repair that is not exponential, scheduled maintenance, an
-            inspection or a common-cause group) or would have more than
-            15,000 states: simulate it with ``availability``.
+            the Markov chain does not cover the components (a repair that is
+            not exponential, or a life, but where its mean is all that counts;
+            scheduled maintenance, or an inspection) or is too large, even
+            with its longest queues left out: simulate it with
+            ``availability``.
 
         Examples
         --------
@@ -9563,8 +9567,8 @@ class RepairableRBD(RBD):
             another component's, so there is no chain.
         NotImplementedError
             If the chain does not cover the diagram: lives or repairs
-            that are not exponential, maintenance or inspections, standby
-            groups, common-cause groups, or too many states.
+            that are not exponential (see ``mean_availability``), maintenance
+            or inspections, standby groups, or more than 200,000 states.
 
         Examples
         --------
@@ -10909,8 +10913,11 @@ class RepairableRBD(RBD):
         and over a window the same averaged on the window's quadrature
         points (but for a lever that moves its curve's breaks, an interval,
         an offset or a fixed length of time, differenced on the system).
-        With limited repair crews or common-cause groups the system itself
-        is differenced.
+        With limited repair crews, the long-run availability's slopes in all
+        the rates of the crews' Markov chain come from one more solution of
+        it, each times the slope of the rate in the lever; the cost rate's,
+        and the values over time, are differenced on the system itself, as
+        every one is with common-cause groups and no crews to wait for.
 
         In the long run, a block replacement's or a test's interval of a
         component whose schedule shares a calendar with others' (other

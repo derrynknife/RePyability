@@ -519,8 +519,9 @@ left out here.
   Kijima restorations and `restore_to` are simulated only.
 - **Repair crews with lives or repairs that are not exponential**, or with
   a delay of a component's own before it asks for one (`repair_delay`). The
-  crews' Markov chain needs exponential lives and repairs; otherwise the
-  long-run values, the allocations with crews and the spares counts
+  crews' Markov chain needs exponential lives and repairs (in the long run
+  lives of any shape where every repair is at one rate, first come, first
+  served); otherwise the long-run values, the allocations with crews and the spares counts
   refuse (the first failure is followed over time while the redundant
   part is small).
 - **Standby, load sharing and blocks of identical units that are not

@@ -202,44 +202,46 @@ def told_apart(
     """The crews' chain of the ``units``, from the ``starts``: each a chance
     and those down then."""
     chances, down = zip(*starts)
-    states, source, target, rate, whose, calls, phases, strikes, causes = (
-        crew_chain._enumerate(
-            [unit.life for unit in units],
-            [unit.job for unit in units],
-            priorities,
-            crews,
-            call_when,
-            MOST_PLACES,
-            shared,
-            starts=[(places, ()) for places in down],
-            ties=ties,
-        )
+    lives, jobs = [unit.life for unit in units], [unit.job for unit in units]
+    moves = crew_chain._enumerate(
+        lives,
+        jobs,
+        priorities,
+        crews,
+        call_when,
+        MOST_PLACES,
+        shared,
+        starts=[(places, ()) for places in down],
+        ties=ties,
     )
+    states = moves.states
     if len(states) >= MOST_PLACES:
         raise Unaffordable(
             "Its components may be up, in repair or waiting in more than "
             f"{MOST_PLACES:,} ways"
         )
-    runs = np.array(phases, dtype=np.intp).reshape(len(states), len(units))
+    runs = np.array(moves.phases, dtype=np.intp).reshape(
+        len(states), len(units)
+    )
     up = np.ones(runs.shape, dtype=bool)
     for s, (serving, queue) in enumerate(states):
         for i in serving:
             runs[s, i] += units[i].lives
         runs[s, list(queue)] = -1
         up[s, list(serving + queue)] = False
-    owner = np.array(whose, dtype=np.intp)
+    owner = moves.components
     return Told(
         runs,
         up,
         [queue for _, queue in states],
         np.array(chances),
-        np.array(source, dtype=np.intp),
-        np.array(target, dtype=np.intp),
-        np.array(rate, dtype=float),
+        moves.sources,
+        moves.targets,
+        moves.rates(crew_chain.driving(lives, jobs, shared)),
         np.where(owner < len(units), owner, -1),
-        np.array(strikes, dtype=np.intp),
-        causes,
-        np.array(calls, dtype=float),
+        moves.strikes,
+        moves.causes,
+        moves.calls,
     )
 
 

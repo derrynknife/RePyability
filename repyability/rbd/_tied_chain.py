@@ -188,8 +188,8 @@ def require(rbd, group) -> None:
 
 def _chain(rbd, group) -> Optional[_crew_chain.CrewChain]:
     """The Markov chain of tied components with exponential lives and repairs
-    and its long run, solved once and kept; None where it has too many
-    states."""
+    and its long run, solved once and kept, its states enumerated once
+    whatever their rates; None where it has too many states."""
     count = len(group.members)
     key = ("tied", group.members)
     kept = rbd._cache.kept("crew_chains")
@@ -197,6 +197,9 @@ def _chain(rbd, group) -> Optional[_crew_chain.CrewChain]:
         components = [rbd.components[member] for member in group.members]
         lives = [_constant_rate(c.reliability) for c in components]
         repairs = [_repair_rate(c.time_to_replace) for c in components]
+        moves = rbd._cache.kept("crew_moves")
+        shapes = tuple(map(_crew_chain.shape, repairs))
+        alike = (*key, group.model.key(), shapes)
         solved = _crew_chain.solve(
             group.members,
             lives,
@@ -205,7 +208,9 @@ def _chain(rbd, group) -> Optional[_crew_chain.CrewChain]:
             crews=count,
             limit=_crew_chain.MAX_STATES + 1,
             ties=group.model,
+            moves=moves.get(alike),
         )
+        moves[alike] = solved.moves
         kept[key] = None if solved.probabilities is None else solved
     return kept[key]
 

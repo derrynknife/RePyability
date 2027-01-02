@@ -347,7 +347,7 @@ def slow_over_time(rbd, held: Collection = ()) -> bool:
     """Whether the values over time take long to work out: a component but
     those ``held`` is ``followed_in_stages``, or wears and shares repair crews
     with others, or is tied to them (``_worn_chain``)."""
-    if rbd._crews_couple() and _crews._wears(rbd, held):
+    if rbd._crews_couple() and _crews._wears(rbd, held, over_time=True):
         return True
     if _ccf_groups._own_chains(rbd) and any(
         _tied_chain.built_here(rbd, group) and _tied_chain.wears(rbd, group)
@@ -685,7 +685,7 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
     )
     if refusal:
         return r.refused(refusal)
-    wears = _crews._wears(rbd)
+    wears = _crews._wears(rbd, over_time=True)
     chain = (
         "The components' states and the repair queue, followed over time "
         f"from the start, {_crews.WEARING}: "
@@ -768,6 +768,7 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
     }
     if refusals:
         return r.refused(next(iter(refusals.values())), tuple(refusals))
+    reason += _crews.left_out(rbd, over_time=True)
     return r.with_nodes(r.NUMERICAL, reason, nodes, "availabilities")
 
 
@@ -779,7 +780,10 @@ def _require_crew_over_time(
     and their common-cause groups (see ``_require_crew_chain``), and too
     many nested RBDs (see ``_crew_nested``). Return the nested RBDs, less
     those in ``forced``."""
-    _crews._require_crew_chain(rbd)
+    if kind == "capacity":
+        _crews._require_whole_chain(rbd, _crews.EACH_CAPACITY, over_time=True)
+    else:
+        _crews._require_crew_chain(rbd, over_time=True)
     return _crew_nested(rbd, forced)
 
 
@@ -2319,7 +2323,7 @@ def _crew_curve(
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     nested = _require_crew_over_time(rbd, frozenset(forced))
-    chain = _crews._crew_chain(rbd, working, broken)
+    chain = _crews._crew_chain(rbd, working, broken, states)
     uniformized = _crew_followed(
         chain,
         _crew_start(rbd, chain, states),
@@ -2458,7 +2462,7 @@ def _crew_window(
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     nested = _require_crew_over_time(rbd, frozenset(forced), "window")
-    chain = _crews._crew_chain(rbd, working, broken)
+    chain = _crews._crew_chain(rbd, working, broken, states)
     # Whether each of the chain's components is down, and the rate it fails
     # at, in each state.
     own_down = 1.0 - chain.up.astype(float)

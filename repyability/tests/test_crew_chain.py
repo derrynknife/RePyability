@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import RepairableRBD
+from repyability import CCFGroup, PerfectReliability, RepairableRBD, Shocks
 from repyability.rbd import _crew_chain
 from repyability.rbd import routes as r
 
@@ -317,23 +317,165 @@ def test_what_the_chain_does_not_cover_is_refused(change, reason):
     rbd.availability(t_simulation=50.0, mc_samples=2, seed=1)
 
 
+def in_stages(rates, repair, crews):
+    """The long run of components that fail at the end of the second of two
+    stages, each at ``rates``, and are repaired first come, first served:
+    every state (each one's stage, and the queue) followed. The chance of
+    each set of them down, and how often each fails in it."""
+    start = ((0,) * len(rates), ())
+    found, todo, moves = {start: 0}, [start], []
+    for state in todo:
+        stages, queue = state
+        to = []
+        for i, rate in enumerate(rates):
+            if i in queue:
+                continue
+            if stages[i] == 0:
+                after = stages[:i] + (1,) + stages[i + 1 :], queue
+            else:
+                after = stages[:i] + (0,) + stages[i + 1 :], queue + (i,)
+            to.append((after, rate))
+        for place in range(min(crews, len(queue))):
+            left = queue[:place] + queue[place + 1 :]
+            to.append(((stages, left), repair))
+        for after, rate in to:
+            if after not in found:
+                found[after] = len(found)
+                todo.append(after)
+            moves.append((found[state], found[after], rate))
+    balance = np.zeros((len(found), len(found)))
+    for before, after, rate in moves:
+        balance[after, before] += rate
+        balance[before, before] -= rate
+    balance[0] = 1.0
+    chance = np.linalg.solve(balance, np.eye(len(found))[0])
+    down, fails = {}, {}
+    for (stages, queue), p in zip(found, chance):
+        these = frozenset(queue)
+        down[these] = down.get(these, 0.0) + p
+        for i, rate in enumerate(rates):
+            if i not in queue and stages[i] == 1:
+                fails[these, i] = fails.get((these, i), 0.0) + p * rate
+    return down, fails
+
+
+@pytest.mark.parametrize("crews", [1, 2])
+def test_lives_that_wear_count_by_their_means_where_repairs_are_alike(crews):
+    # Four components of Gamma lives of shape 2, two of which must work.
+    rates, repair = (0.1, 0.05, 0.2, 0.02), 0.3
+    rbd = RepairableRBD(
+        [("s", i) for i in range(4)] + [(i, "v") for i in range(4)]
+        # (A junction of a probability of 1 is no component.)
+        + [("v", "t")],
+        {
+            **{
+                i: {
+                    "reliability": surv.Gamma.from_params([2, rate]),
+                    "repairability": E([repair]),
+                }
+                for i, rate in enumerate(rates)
+            },
+            "v": PerfectReliability,
+        },
+        k={"v": 2},
+        repair_crews=crews,
+    )
+    down, fails = in_stages(rates, repair, crews)
+    unavailable = sum(p for these, p in down.items() if len(these) > 2)
+    assert rbd.mean_unavailability() == pytest.approx(unavailable, rel=1e-10)
+    frequency = sum(f for (these, _), f in fails.items() if len(these) == 2)
+    assert rbd.system_failure_frequency() == pytest.approx(
+        frequency, rel=1e-10
+    )
+    up = rbd.node_availability()
+    for i in range(4):
+        own = sum(p for these, p in down.items() if i not in these)
+        assert up[i] == pytest.approx(own, rel=1e-10)
+
+
+def test_lives_that_wear_agree_with_the_simulation():
+    lives = [
+        W([100, 3.0]),
+        W([80, 0.7]),
+        L([4.0, 0.8]),
+        surv.Uniform.from_params([20, 60]),
+    ]
+    rbd = RepairableRBD(
+        [(i, i + 1) for i in range(-1, 4)],
+        {
+            i: {"reliability": life, "repairability": E([0.2])}
+            for i, life in enumerate(lives)
+        },
+        repair_crews=1,
+    )
+    run = rbd.availability(20_000.0, mc_samples=60, seed=4)
+    interval = run.mean_availability_interval(confidence=0.999)
+    assert interval.lower <= rbd.mean_availability() <= interval.upper
+
+
+@pytest.mark.parametrize(
+    "changes, options, why",
+    [
+        ({"repairability": E([0.5])}, {}, "not all at one rate"),
+        ({"priority": 1}, {}, "a priority"),
+        ({"reliability": W([50, 2], f0=0.1)}, {}, "dead on arrival"),
+        ({"reliability": W([50, 2], lfp_p=0.9)}, {}, "some units never fail"),
+        ({}, {"call_out": {"when_waiting": 1, "fee": 1.0}}, "call another"),
+        ({}, {"crew_delay": E([1.0])}, "take time to come"),
+        (
+            {},
+            {"ccf_groups": CCFGroup(["b", "c"], Shocks(0.002, 0.5))},
+            "together",
+        ),
+    ],
+)
+def test_lives_that_wear_need_repairs_of_one_kind(changes, options, why):
+    spec = {"reliability": W([50, 2]), "repairability": E([0.2])}
+    rbd = RepairableRBD(
+        [("s", n) for n in "abc"] + [(n, "t") for n in "abc"],
+        {"a": {**spec, **changes}, "b": dict(spec), "c": dict(spec)},
+        repair_crews=1,
+        **options,
+    )
+    with pytest.raises(NotImplementedError, match=why) as error:
+        rbd.mean_availability()
+    assert "exponential lives" in str(error.value)
+    route = rbd.analysis_routes()["mean_availability"]
+    assert route.route == r.REFUSED and route.reason == str(error.value)
+
+
+def test_lives_that_wear_are_not_followed_over_time():
+    spec = {"reliability": W([50, 2]), "repairability": E([0.2])}
+    rbd = RepairableRBD(
+        [("s", n) for n in "ab"] + [(n, "t") for n in "ab"],
+        {"a": dict(spec), "b": dict(spec)},
+        repair_crews=1,
+    )
+    assert rbd.analysis_routes()["mean_availability"].route == r.EXACT
+    with pytest.raises(NotImplementedError, match="over time") as error:
+        rbd.point_availability(10.0)
+    route = rbd.analysis_routes()["point_availability"]
+    assert route.route == r.REFUSED and route.reason == str(error.value)
+
+
 def test_a_chain_too_large_to_solve_is_refused():
-    # Eight units first come, first served, with two crews: the queue's
-    # order makes 54,805 states.
-    rbd = units(8, 0.1, 1.0, 2)
-    with pytest.raises(NotImplementedError, match="54,805 states"):
+    # Nine units first come, first served, with two crews: the queue's
+    # order makes 493,210 states, and the system is down with all nine down,
+    # so that none of them can be left out.
+    rbd = units(9, 0.1, 1.0, 2)
+    with pytest.raises(NotImplementedError, match="493,210 states"):
         rbd.mean_availability()
     assert rbd.analysis_routes()["mean_availability"].route == r.REFUSED
-    # With a priority each the order is fixed: 1,801 states.
+    # With a priority each the order is fixed: 4,618 states.
     ranked = RepairableRBD(
-        [("s", i) for i in range(8)] + [(i, "t") for i in range(8)],
+        [("s", i) for i in range(9)] + [(i, "t") for i in range(9)],
         {
             i: {
                 "reliability": E([0.1]),
                 "repairability": E([1.0]),
                 "priority": i,
             }
-            for i in range(8)
+            for i in range(9)
         },
         repair_crews=2,
     )

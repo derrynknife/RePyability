@@ -174,7 +174,7 @@ maintenance or hidden failures):
 | `sf`, `ff`, `Hf`, `cs`, `birnbaum_importance` and the other importance measures (`differential_importance` and `joint_importance` among them), `sf_given_state`, `structural_importance` | exact | From the node reliabilities. |
 | `df`, `hf`, `reliability_rate` | exact | Each node's Birnbaum importance times its own failure density, added up; `reliability_rate` gives each node's part. |
 | `time_to_reliability`, `bx_life`, `remaining_life` | numerical | The exact reliability, inverted by root-finding. |
-| `parameter_sensitivity` | numerical | The exact Birnbaum importance times the slope of the node's own probability in each parameter, by differences; a repairable diagram's likewise where a component stands apart from the others, else of the whole diagram's value, rebuilt with the lever moved. |
+| `parameter_sensitivity` | numerical | The exact Birnbaum importance times the slope of the node's own probability in each parameter, by differences; a repairable diagram's likewise where a component stands apart from the others, with limited repair crews from one more solution of their chain (the long-run availability's), else of the whole diagram's value, rebuilt with the lever moved. |
 | `NonRepairableRBD.barlow_proschan_importance` | numerical | Each node's Birnbaum importance, integrated against its own failures over time. |
 | `mean`, `mean_time_to_failure` | numerical | The exact reliability, integrated over time by quadrature. |
 | `random`, `mean_time_to_failure_interval` | simulated | Monte Carlo. |
@@ -236,9 +236,13 @@ The nodes can change a route:
 - **Repair crews.** Fewer `repair_crews` than components make components wait
   for each other. With exponential lives and repairs, the long-run values
   and the importance measures are then exact from a Markov chain of the
-  components' states and the repair queue (up to 15,000 states), and the
+  components' states and the repair queue (up to 200,000 states, and past
+  that with [its longest queues left
+  out](repairable.md#how-large-a-system-the-crews-may-have)), and the
   values over time numerical, the chain followed by uniformization, around
-  nested RBDs too (#162); otherwise they refuse. `allocate_redundancy`
+  nested RBDs too (#162); otherwise they refuse. (In the long run lives of any
+  shape are taken, by their means, where every repair is exponential at one
+  rate, first come, first served.) `allocate_redundancy`
   takes the queue in, exactly, from each design's chain; the allocations of
   availability targets refuse; and the simulations follow the queue, in
   Python.
