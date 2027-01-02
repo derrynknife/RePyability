@@ -470,6 +470,11 @@ class _Scale:
         return a + (b - a) / (1.0 + np.exp(-z))
 
 
+#: How near to an end of its range a repair model's restoration factor is
+#: on it, and has no variance (surpyval's).
+ON_THE_EDGE = 1e-6
+
+
 def _at_end(value: float, lower, upper) -> bool:
     """Whether a parameter is on, or past, an end of its range (None for
     no end), where it has no normal approximation."""
@@ -523,18 +528,21 @@ def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
     spec = _spec(model, label)
     try:
         covariance = covariance_of(model, label)
+    except TooFewUnits:
+        raise
     except (AttributeError, TypeError, ValueError):
         covariance = None
     if covariance is None:
         why, instead = "", "Fit it with surpyval"
+        way = _another_way(model)
         if _by_likelihood(model):
             why = (
                 " (its fit stopped at no maximum of the likelihood, or it "
                 "was saved without it)"
             )
             instead = "Fit it to more data, or with a parameter fixed"
-        elif _fitted_another_way(model):
-            why = f" (it was fitted another way, {model.method!r})"
+        elif way is not None:
+            why = f" (it was fitted another way, {way!r})"
             instead = "Fit it by maximum likelihood (how='MLE')"
         raise ValueError(
             f"{label}: 'fit' draws from the fitted model's parameter "
@@ -616,22 +624,31 @@ def _fit_draws(model, n: int, rng: np.random.Generator, label: str) -> list:
     return _covariance_draws(model, n, rng, label)
 
 
+#: What surpyval calls a fit to data that is not by maximum likelihood: by a
+#: probability plot, least squares, product of spacings or moments.
+OTHER_WAYS = ("MPP", "MSE", "MPS", "MOM")
+
+
+def _another_way(model) -> Optional[str]:
+    """Which of ``OTHER_WAYS``, that give no covariance, surpyval fitted
+    ``model`` by (a distribution's ``method``, a regression's ``how``), or
+    None."""
+    fit = fitted_object(model)
+    for name in ("method", "how"):
+        way = getattr(fit, name, None)
+        if isinstance(way, str) and way in OTHER_WAYS:
+            return way
+    return None
+
+
 def _by_likelihood(model) -> bool:
-    """Whether surpyval fitted ``model`` by maximum likelihood (its
-    ``maximum``)."""
+    """Whether surpyval fitted ``model`` by maximum likelihood. (Its
+    ``maximum`` alone does not say: from 0.37 a fit by product of spacings
+    may be ``"verified"`` too.)"""
     maximum = getattr(fitted_object(model), "maximum", None)
-    return maximum not in (None, "not applicable", "unknown")
-
-
-def _fitted_another_way(model) -> bool:
-    """Whether ``model`` is a distribution that surpyval fitted to data but
-    not by maximum likelihood (its ``method``): by least squares, spacings,
-    moments or a probability plot, which give no covariance."""
-    method = getattr(model, "method", None)
     return (
-        _is_distribution(model)
-        and not _by_likelihood(model)
-        and method not in (None, "MLE", "given parameters")
+        maximum not in (None, "not applicable", "unknown")
+        and _another_way(model) is None
     )
 
 
@@ -745,6 +762,28 @@ MODEL_CAUTION = "This model's likelihood has no finite maximum"
 #: which the draws say again too (``covariance_of``).
 COVARIANCE_CAUTION = "This .*fit is not at a maximum"
 
+#: What surpyval says of a fit with weights whose units are too few to tell
+#: the spread of its parameters, or of some, from (from 0.37): in the error
+#: of a distribution's ``covariance()``, and in the warning of a
+#: regression's, whose covariance is then ``nan`` there.
+WEIGHTS_CAUTION = "(?i).*with weights \\(w\\)"
+
+
+class TooFewUnits(ValueError):
+    """A fit with weights has too few units for its parameters' spread."""
+
+    def __init__(self, label: str):
+        super().__init__(
+            f"{label}: it was fitted with weights (w), from which surpyval "
+            "takes the spread of its parameters by how the units differ from "
+            "each other, and too few units tell of them, or of one of them "
+            "(one unit alone in its group, say). Fit it to more units, or "
+            "without the weights where they are all the same, or give a list "
+            "of models that says how far off it may be (refits to the same "
+            "few units, resampled, would be too close together)."
+        )
+
+
 #: The share of the refits that may stop at an unverified maximum before
 #: the draws say how many (as surpyval's bootstrap says them past it):
 #: any with no finite maximum or left out are always said.
@@ -801,12 +840,18 @@ def covariance_of(
     caller's line, with what to do ``instead``: not with an empty ``label``
     (``is_fit``, which only asks whether a model can be drawn), nor of an
     offset fit with no finite maximum, of which ``_warn_no_estimate`` says
-    it."""
+    it. One with too few weighted units (``WEIGHTS_CAUTION``) has none, and
+    raises ``TooFewUnits``, which says so."""
     maximum = getattr(fit, "maximum", None)
-    if maximum not in (NO_FINITE_MAXIMUM, UNVERIFIED):
-        return fit.covariance()
-    with _kept_back(COVARIANCE_CAUTION) as said:
-        covariance = fit.covariance()
+    try:
+        with _kept_back(COVARIANCE_CAUTION, WEIGHTS_CAUTION) as said:
+            covariance = fit.covariance()
+    except ValueError as error:
+        if re.match(WEIGHTS_CAUTION, str(error)):
+            raise TooFewUnits(label) from error
+        raise
+    if any(re.match(WEIGHTS_CAUTION, caution) for caution in said):
+        raise TooFewUnits(label)
     told = getattr(fit, "offset", False) and maximum == NO_FINITE_MAXIMUM
     if said and label and not told:
         warnings.warn(
@@ -1072,15 +1117,22 @@ class _Rebuilt:
         self.names = [str(name) for name in names]
         try:
             covariance = covariance_of(fit, label)
+        except TooFewUnits:
+            raise
         except (ValueError, *MODEL_ERRORS):
             covariance = None
         if covariance is None:
+            way = _another_way(fit)
+            why, instead = "built from parameters, say", "Give"
+            if way is not None:
+                why = f"it was fitted another way, {way!r}"
+                instead = "Fit it by maximum likelihood (how='MLE'), or give"
             raise ValueError(
                 f"{label}: 'fit' draws from the fitted model's parameter "
                 "covariance (surpyval's covariance(), from a "
                 f"maximum-likelihood fit), which this {_kind(fit)} does not "
-                "have (built from parameters, say). Give a list of models "
-                "instead (refits to resampled data, say)."
+                f"have ({why}). {instead} a list of models instead (refits "
+                "to resampled data, say)."
             )
         covariance = np.atleast_2d(np.asarray(covariance, dtype=float))
         params = np.ravel(np.asarray(fit.params, dtype=float))
@@ -1100,11 +1152,18 @@ class _Rebuilt:
         if covariance.shape == (k, k):
             covariance = self._held_at_ends(covariance, params)
         if covariance.shape != (k, k) or not np.all(np.isfinite(covariance)):
+            untold = [
+                name
+                for name, row in zip(self.names, covariance)
+                if not np.any(np.isfinite(row))
+            ]
+            which = f", with nothing of {', '.join(untold)}" if untold else ""
             raise ValueError(
                 f"{label}: the fitted model's parameter covariance is not a "
-                f"finite {k} x {k} matrix (a parameter on the edge of its "
-                "range, say); give a list of models instead (refits to "
-                "resampled data, say)."
+                f"finite {k} x {k} matrix{which} (a covariate that the others "
+                "determine, say, or a parameter on the edge of its range); "
+                "fit the model without it, or give a list of models instead "
+                "(refits to resampled data, say)."
             )
         self.params, self.covariance = params, covariance
         if _tried(self.rebuild, params) is None:
@@ -1119,11 +1178,20 @@ class _Rebuilt:
     ) -> np.ndarray:
         """``covariance`` with no variance for the parameters, but a
         mixture's weights, that the fit put on the edge of their range (the
-        restoration factor of a repair that leaves a unit as new, say),
-        whose row surpyval gives as ``nan`` beside others that it does not:
-        every draw keeps them, which a warning says (``_warn_held``)."""
+        restoration factor of a repair that leaves a unit as new, say; within
+        ``ON_THE_EDGE`` of it, as surpyval has it), whose row surpyval gives
+        as ``nan``: every draw keeps them, which a warning says
+        (``_warn_held``). Where it gives none of any other, nothing is held:
+        the band would leave that one's spread out."""
         held = np.all(np.isnan(covariance), axis=1)
-        if held.all() or np.any(held[len(held) - self.m :]):  # noqa: E203
+        edges = [
+            [edge for edge in ends if edge is not None]
+            for ends in self._ranges()
+        ]
+        if np.any(held[len(held) - self.m :]) or not all(  # noqa: E203
+            any(abs(params[j] - edge) < ON_THE_EDGE for edge in edges[j])
+            for j in np.flatnonzero(held)
+        ):
             return covariance
         names = [name for name, at in zip(self.names, held) if at]
         _warn_held(names, list(params[held]), self.label)
@@ -1155,6 +1223,18 @@ class _Rebuilt:
             )
         return drawn
 
+    def _ranges(self) -> list:
+        """surpyval's range of each parameter (``parameter_bounds``)."""
+        ranges = getattr(self.fit, "parameter_bounds", None)
+        if ranges is None or len(ranges) != len(self.names):
+            raise ValueError(
+                f"{self.label}: surpyval gives no range for each of its "
+                f"{_kind(self.fit)}'s parameters (parameter_bounds), which "
+                "'fit' draws them within. Give a list of models instead "
+                "(refits to resampled data, say)."
+            )
+        return list(ranges)
+
     def _bounds(self) -> list:
         """Each parameter's range, surpyval's (``parameter_bounds``, from
         0.29), but a renewal process's restoration factor in [0, 1] (as a
@@ -1162,14 +1242,7 @@ class _Rebuilt:
         process's past 1). A parameter the fit holds fixed (no variance)
         is left as it is. A fitted value on or past an end of its range
         is refused: it has no normal approximation there."""
-        ranges = getattr(self.fit, "parameter_bounds", None)
-        if ranges is None or len(ranges) != len(self.params):
-            raise ValueError(
-                f"{self.label}: surpyval gives no range for each of its "
-                f"{_kind(self.fit)}'s parameters (parameter_bounds), which "
-                "'fit' draws them within. Give a list of models instead "
-                "(refits to resampled data, say)."
-            )
+        ranges = self._ranges()
         variances = np.diag(self.covariance)
         k = len(self.params) - self.m
         out: list = []
@@ -1386,7 +1459,7 @@ def left_out(
     """The names of ``models`` whose model the uncertainty drawn when none
     is given leaves as it is, since ``"fit"`` cannot draw it (``is_fit``,
     ``_refits_fail``). Of those that surpyval fitted to data, by maximum
-    likelihood or (a distribution) another way, a warning each, naming all
+    likelihood or another way, a warning each, naming all
     that hold the fit (by their ``label``): a band without its uncertainty is
     too narrow."""
     holding: Dict[int, List[Hashable]] = {}
@@ -1395,7 +1468,7 @@ def left_out(
             holding.setdefault(id(fitted_object(model)), []).append(name)
     for names in holding.values():
         model = models[names[0]]
-        if not (_by_likelihood(model) or _fitted_another_way(model)):
+        if not _by_likelihood(model) and _another_way(model) is None:
             continue
         draws = (
             _covariance_draws if _is_distribution(model) else _rebuilt_draws

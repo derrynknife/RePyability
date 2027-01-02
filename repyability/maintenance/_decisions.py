@@ -1757,6 +1757,11 @@ def _within_interval(
     return _integrate(func, edges, rtol, "the chance of a miss")
 
 
+def _rounded(chance: float) -> float:
+    """A ``chance``, times how many roundings of itself one of its log is."""
+    return chance * max(1.0, -math.log(chance)) if chance > 0.0 else 0.0
+
+
 def _power_of_q(p: float):
     """``k -> (1 - p)^k`` as ``exp(k log1p(-p))``, so a ``p`` too small
     to change ``1 - p`` still counts, and many powers do not gather its
@@ -1824,8 +1829,9 @@ def _miss(warning, tau: float, p: float, knots=None) -> float:
             fa = float(cdf(a))
             ended = by - fa
             # One less a survival (a model without its own CDF) is good
-            # to a rounding of 1, a CDF to a rounding of its value.
-            noise = 4 * _EPS * (1.0 if own is None else by)
+            # to a rounding of 1, a CDF to one of its value, or of its log
+            # (surpyval takes the powers of a tiny ratio through the log).
+            noise = 4 * _EPS * (1.0 if own is None else _rounded(by))
             spread = _within_interval(
                 knots, lambda u: cdf(a + tau * u) - fa, a, tau, ended, noise
             )

@@ -231,7 +231,7 @@ def test_every_kind_of_life_repaired(kind):
 
 
 def test_a_model_asked_for_its_mean_before_it_changed():
-    # surpyval keeps a model's mean, which its copy does not take along.
+    # (Until 0.37 surpyval kept the first answer, SurPyval #2404.)
     life = W([100.0, 2.0])
     life.mean()
     life.params = np.array([50.0, 2.0])
@@ -744,6 +744,35 @@ def test_one_fit_at_two_nodes_is_drawn_once():
 
     # (Two fits, drawn apart, average out a little.)
     assert spread([fit, fit]) > spread([fit, copy.deepcopy(fit)])
+
+
+#: Lives for a fit, 15 of them at each of two loads.
+LIVES = 20.0 + 5.0 * np.arange(30.0)
+LOADS = np.repeat([[0.0], [1.0]], 15, axis=0)
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        lambda: surv.Weibull.fit(LIVES),
+        lambda: surv.Weibull.fit(LIVES, c=[0, 0, 1] * 10),
+        lambda: surv.Weibull.fit(LIVES, offset=True),
+        lambda: surv.Weibull.fit(LIVES, how="MPS"),
+        lambda: surv.LogNormal.fit(LIVES),
+        lambda: surv.WeibullPH.fit(LIVES, LOADS).at([1.0]),
+    ],
+)
+def test_a_fit_just_made_is_one_model(made):
+    # From 0.37 surpyval works out part of a fit (how it was found) when it
+    # is first asked for, as by a copy, which is no change of the fit: taken
+    # for one, each node of one fit had a fit of its own, drawn apart.
+    fit = made()
+    nodes = NonRepairableRBD(PAIR, {"a": fit, "b": fit}).reliabilities
+    assert nodes["a"] is nodes["b"] is own(fit)
+    repr(fit)
+    for name in ("res", "fitting_info", "optimizer", "maximum"):
+        getattr(fit, name, None)
+    assert own(fit) is nodes["a"]
 
 
 def test_nothing_changes_for_a_model_left_as_it_is():

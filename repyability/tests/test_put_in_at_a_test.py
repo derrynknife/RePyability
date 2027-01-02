@@ -250,7 +250,7 @@ def test_a_unit_dead_on_arrival_keeps_no_age():
         "duty": PLAN,
     }
     rbd = RepairableRBD(ONE, {"valve": spec})
-    source = _event_loop._own_sources(rbd)["valve"]
+    source = _event_loop._own_sources(rbd, {})["valve"]
     np.random.seed(1)
     dead = 0
     for t in np.random.default_rng(20261227).uniform(0.0, 40.0, 300):

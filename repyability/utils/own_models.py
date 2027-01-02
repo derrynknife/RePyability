@@ -22,7 +22,6 @@ import weakref
 from typing import Any, Dict, NamedTuple, Optional, TypeVar, cast
 
 import numpy as np
-from surpyval import Exponential
 
 #: A class or a function.
 _Target = TypeVar("_Target")
@@ -50,21 +49,11 @@ _LOCK = threading.RLock()
 #: user's object may hold itself.
 _LOOKED_AT: set = set()
 
-#: What a fit was fitted to, which its copy shares: no answer about its life
-#: is read from it, and it may be long.
-_SHARED = ("data", "surv_data")
-
-
-@functools.lru_cache(maxsize=None)
-def _answers() -> frozenset:
-    """The attributes in which a surpyval model keeps answers it has worked
-    out (its mean), which a change to its parameters leaves as they were
-    (SurPyval issue 2404): those that a model has once it is asked and had
-    not before. A copy goes without them."""
-    model = Exponential.from_params([1.0])
-    before = set(vars(model))
-    model.mean()
-    return frozenset(set(vars(model)) - before)
+#: What a fit was fitted to, and how it was found, which its copy shares: no
+#: answer about its life is read from them, and they may be long. (From 0.37
+#: surpyval works out the last two when they are first asked for, as a copy
+#: does, which is no change of the model.)
+_SHARED = ("data", "surv_data", "fitting_info", "res")
 
 
 def _from_surpyval(value: Any) -> bool:
@@ -210,13 +199,9 @@ def _own(model: Any) -> Any:
     vars(out).update(
         {name: _copied(value) for name, value in _public(model).items()}
     )
-    surpyvals = _from_surpyval(model)
-    if surpyvals:
-        for name in _answers():
-            vars(out).pop(name, None)
     # (An object of a user's class may keep answers in any attribute, which
     # are no change of the copy.)
-    _keep(out, values if surpyvals else None, None)
+    _keep(out, values if _from_surpyval(model) else None, None)
     _keep(model, values, out)
     return out
 

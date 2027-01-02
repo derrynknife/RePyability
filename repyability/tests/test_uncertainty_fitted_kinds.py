@@ -348,13 +348,14 @@ def test_the_first_failure_of_an_interval_is_its_upper_end():
 
 
 def lives_with_no_finite_maximum(seed=0):
-    """A Weibull fitted with an offset to 20 lives drawn at a shape of
-    1.5, on which its likelihood has no finite maximum (the offset at the
-    first life; with seed 0 or 3)."""
+    """A Weibull of shape 0.8 fitted with an offset to 20 lives drawn at a
+    shape of 1.5: its likelihood has no finite maximum (the offset at the
+    first life, whose density is then without bound). From 0.37 surpyval
+    refuses such a fit where the shape is fitted too, and fits this one."""
     x = np.random.default_rng(seed).weibull(1.5, 20) * 1000 + 200
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return surv.Weibull.fit(x, offset=True)
+        return surv.Weibull.fit(x, offset=True, fixed={"beta": 0.8})
 
 
 def test_an_offset_fit_with_no_finite_maximum_is_drawn_with_a_warning():
@@ -1286,16 +1287,16 @@ def test_an_offset_fit_needs_no_covariance(offset_fit, monkeypatch):
         assert not any("covariance" in str(w.message) for w in caught)
 
 
-def test_an_offset_fit_whose_every_refit_fails_is_left_out():
-    # Three failures, as many as the fit has parameters, and no covariance
-    # (surpyval 0.36 gives this fit none; here it is saved without it).
-    saved = surv.Weibull.fit([100.0, 200.0, 300.0], offset=True).to_dict(
-        with_data=True
-    )
-    bare = surv.from_dict(
-        {k: v for k, v in saved.items() if k not in ("covariance", "hess_inv")}
-    )
-    given = surv.Weibull.from_params(bare.params, gamma=bare.gamma)
+def test_an_offset_fit_whose_every_refit_fails_is_left_out(monkeypatch):
+    # Three failures, as many as the fit has parameters, and no covariance.
+    # (10 refits, to be quick.)
+    from repyability.rbd import uncertainty
+
+    monkeypatch.setattr(uncertainty, "BOOTSTRAP_REFITS", 10)
+    bare = surv.Gamma.fit([100.0, 200.0, 300.0], offset=True)
+    with pytest.raises(ValueError):
+        bare.covariance()
+    given = surv.Gamma.from_params(bare.params, gamma=bare.gamma)
     other = surv.Weibull.fit(np.linspace(30, 300, 30))
     # (Its shape, near 0, gives a repaired diagram no long run to compare.)
     for name in ("a diagram", "a network", "a fault tree", "the delta method"):
@@ -1326,6 +1327,104 @@ def test_a_fit_made_another_way_is_left_out_and_said(how):
         assert "'a'" in said and f"fitted another way, {how!r}" in said
         assert "Fit it by maximum likelihood (how='MLE')" in said
         assert said.endswith("it makes the band drawn by default too narrow.")
+
+
+def left_out(fitted, given, *words):
+    """Check that the band drawn by default leaves ``fitted`` out, as it
+    would ``given``, the same life from its parameters, and that one warning,
+    from here, says so with ``words``; and that by name it is refused."""
+    other = surv.Weibull.fit(np.linspace(30, 300, 30))
+    for name, spread in SPREADS.items():
+        if "repaired" in name and isinstance(fitted, RegressionNode):
+            continue  # (Such a diagram takes no RegressionNode.)
+        drawn, caught = drawn_with_warnings(lambda: spread(fitted, other))
+        whole, none = drawn_with_warnings(lambda: spread(given, other))
+        np.testing.assert_allclose(drawn, whole, rtol=1e-9)
+        assert none == []
+        (said,) = [str(w.message) for w in caught]
+        assert caught[0].filename == __file__
+        for word in ("'a'", *words, "drawn by default too narrow."):
+            assert word in said, said
+    with pytest.raises(ValueError, match=re.escape(words[0])):
+        draw_models(fitted, "fit", 5, np.random.default_rng(0), "c")
+
+
+def at(model, covariates, scale):
+    """A Weibull regression's life at ``covariates``, and the same one from
+    its parameters, its scale given."""
+    life = surv.Weibull.from_params([scale, model.params[1]])
+    node = RegressionNode(model, covariates)
+    np.testing.assert_allclose(node.sf([20.0]), life.sf([20.0]), rtol=1e-9)
+    return node, life
+
+
+@pytest.mark.parametrize("how", ["MPS", "MOM"])
+def test_a_regression_fitted_another_way_is_left_out_and_said(how):
+    # surpyval 0.37 fits a regression by these too, with no covariance.
+    full = regression()
+    data = full.data
+    model = surv.WeibullPH.fit(x=data.x, Z=data.Z, how=how)
+    alpha, beta, b = model.params
+    left_out(
+        *at(model, [1.0], alpha * np.exp(-b / beta)),
+        f"fitted another way, {how!r}",
+        "how='MLE'",
+    )
+
+
+#: Ten lives, of which one alone is in the second group.
+TEN = np.array([10.0, 20, 35, 50, 80, 15, 42, 61, 33, 28])
+GROUPS = np.array([[1.0, 0]] * 5 + [[0, 0]] * 4 + [[0, 1]])
+
+
+def test_a_coefficient_that_one_weighted_unit_fixes_is_not_held():
+    # From 0.37 surpyval gives such a coefficient no standard error (nan),
+    # where 0.36 gave one far too small. It is at no end of its range: held
+    # where it is, as a share at its end is, the band would say that it is
+    # known.
+    model = surv.WeibullPH.fit(TEN, GROUPS, w=[1.0, 2, 1, 1, 3, 1, 1, 2, 1, 1])
+    with pytest.warns(UserWarning, match="no standard error"):
+        assert np.isnan(model.covariance()[3, 3])
+    alpha, beta, _, b = model.params
+    left_out(
+        *at(model, [0.0, 1.0], alpha * np.exp(-b / beta)),
+        "fitted with weights (w)",
+        "too few units",
+    )
+
+
+def test_a_fit_of_too_few_weighted_units_is_left_out_and_said():
+    # As many units as parameters: how they differ tells no spread.
+    fitted = surv.Weibull.fit([10.0, 20.0], w=[1.0, 2.0])
+    words = "fitted with weights (w)", "too few units"
+    left_out(fitted, surv.Weibull.from_params(fitted.params), *words)
+    model = surv.WeibullPH.fit(TEN[3:6], GROUPS[3:6, :1], w=[1.0, 2.0, 1.0])
+    with pytest.raises(ValueError, match="too few units"):
+        draw_models(
+            RegressionNode(model, [1.0]),
+            "fit",
+            5,
+            np.random.default_rng(0),
+            "c",
+        )
+
+
+def test_a_covariate_that_the_others_determine_is_named():
+    # Its coefficient has no value, and so no spread: it is at no end of its
+    # range, which is what was said of it.
+    both = np.c_[GROUPS[:, 0], 2 * GROUPS[:, 0]]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = surv.WeibullPH.fit(TEN, both)
+    assert np.isnan(model.params[3])
+    with pytest.raises(ValueError, match="with nothing of coef_1"):
+        draw_models(
+            RegressionNode(model, [1.0, 2.0]),
+            "fit",
+            5,
+            np.random.default_rng(0),
+            "c",
+        )
 
 
 def test_a_fit_left_out_is_named_once_for_all_that_hold_it():

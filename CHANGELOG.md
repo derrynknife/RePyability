@@ -105,8 +105,29 @@ release between minors that only adds (0.19.1).
     was left was off by some per cent. A chain that settles too slowly, as
     where repairs take ten thousand times as long as lives, is refused. An
     importance over time that is 0 is exactly 0.
+- **surpyval 0.37 is the least RePyability runs with** (it was 0.36). What it
+  changes for the models you give: more data that have no best fit are refused
+  when they are fitted, and a model's `mean()` follows its parameters when they
+  are changed by hand. RePyability's own values of a model are as they were.
 
 ### Fixed
+- **With surpyval 0.37, blocks given one fitted model are drawn as one again.**
+  0.37 leaves part of a fit until it is first asked for, which RePyability took
+  for a change of the model: each block had a copy of its own, drawn apart from
+  the others, and so the band of the first diagram built around a new fit was too
+  narrow (by a quarter, for two pumps in series). Values without a band were
+  right.
+- `optimal_on_condition_interval` to an extremely small `target_failure_rate`
+  (1e-300, say) ends with surpyval 0.37 too, which rounds chances that small a
+  little more coarsely.
+- **A band no longer takes a parameter as known where its fit could not say how
+  well it is known.** In a regression with weights (`w`), a coefficient that one
+  unit alone tells of has no standard error (surpyval 0.37 says so, where 0.36
+  gave one that was far too small). Such a fit is now left out of a band drawn
+  by default, or refused by `"fit"`, with the reason, as is one of which too few
+  weighted units tell, and one with a covariate that the others determine. A
+  regression fitted by `how="MPS"` or `"MOM"`, which 0.37 adds, is named as left
+  out too.
 - **From today's state, what a test found of one member of a common-cause
   group says how likely the others are to have failed**, in the exact values
   and the simulation alike. A member found failed may have been struck by a
