@@ -250,14 +250,14 @@ counts weigh kinds, not how often they are used.
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 37 | 59 | 2183 | 836 | 680 | 277 | 199 | 191 |
-| `RepairableRBD` | 164 | 93 | 15252 | 2120 | 4741 | 2512 | 3542 | 2337 |
+| `RepairableRBD` | 164 | 93 | 15252 | 2120 | 4741 | 2512 | 3541 | 2338 |
 | `FaultTree` | 30 | 39 | 1170 | 272 | 254 | 71 | 409 | 164 |
 | `Network` | 20 | 51 | 1020 | 297 | 243 | 82 | 132 | 266 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 18 | 180 | 124 | 10 | 22 | 0 | 24 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 296 | 329 | 20672 | 4073 | 6077 | 3078 | 4441 | 3003 |
+| **All** | 296 | 329 | 20672 | 4073 | 6077 | 3078 | 4440 | 3004 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -276,7 +276,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 3542 cells</summary>
+<details><summary><code>RepairableRBD</code>: 3541 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -396,7 +396,6 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 2 | The first failure of components … |
 | 2 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take copies beside components whose lives depend on others |
 | 1 | Component … is renewed at several shutdowns, whose renewals the long-run methods do not follow |
-| 1 | No node has a capacity |
 | 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take a Markov component, which takes no crew and has a chain of its own |
 | 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take copies of the diagram's common-cause groups' members, which would join their groups |
 | 1 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the exact long-run values the intervals are chosen by assume |
