@@ -425,7 +425,10 @@ def _up_to(
         # What ends begins again with a small chance (see the module's notes).
         begun = sizes[:terms] * back[:terms, 0]
         passing += _AGAIN * tol * np.outer(begun, on[0])
-        rates = -np.log(np.linalg.eigvals(passing).astype(complex))
+        passed = np.linalg.eigvals(passing).astype(complex)
+        if not np.all(passed):
+            continue
+        rates = -np.log(passed)
         if np.any(np.abs(rates.imag) >= 3.14) or rates.real.min() < -_RISES:
             continue
         got = -np.expm1(np.multiply.outer(-0.5 * np.arange(len(at)), rates))

@@ -905,8 +905,9 @@ def alike_to(
 ) -> List[int]:
     """For each of ``nodes``, the first that it could change places with:
     of the same life, repair, priority and state, beside it in the structure
-    (``anywhere`` in it, for what does not ask when the system fails), and
-    which the common-cause groups and the dependencies treat alike
+    (``anywhere`` in it, where each is asked about for itself, and then not
+    one that queues before or behind it for a crew, ``_in_turn``), and which
+    the common-cause groups and the dependencies treat alike
     (``_exchanged``)."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
@@ -925,7 +926,11 @@ def alike_to(
         one, other = rbd.components[a], rbd.components[b]
         return (
             not apart & {a, b}
-            and (anywhere or (a in under and under.get(b) == under[a]))
+            and (
+                not _in_turn(rbd, a, b)
+                if anywhere
+                else a in under and under.get(b) == under[a]
+            )
             and rbd._priority.get(a, 0.0) == rbd._priority.get(b, 0.0)
             and states.get(a) == states.get(b)
             and same(one.reliability, other.reliability)
@@ -937,6 +942,23 @@ def alike_to(
     for i, node in enumerate(nodes):
         out.append(next((j for j in out if alike(nodes[j], node)), i))
     return out
+
+
+def _in_turn(rbd, a, b) -> bool:
+    """Whether the components ``a`` and ``b`` may fail at one instant, of a
+    shared cause or for want of what both need, and then ask for the repair
+    crews in turn, in the diagram's order."""
+    return rbd._crews_couple() and any(
+        {a, b} <= {*names}
+        for names in (
+            *(group.members for group in rbd.ccf_groups),
+            *(
+                needs.dependents
+                for needs in rbd.dependencies
+                if getattr(needs, "effect", None) == "fails"
+            ),
+        )
+    )
 
 
 def _exchanged(rbd, a, b) -> bool:

@@ -1,0 +1,596 @@
+"""Availability where components whose lives or repairs are of any kind share
+repair crews, fail together or wear one another (``_worn_chain``): in the long
+run against closed forms, and over time and from given states against the exact
+chain of times that are made of stages (which the solver is not told of), the
+exponential chains, and the simulation."""
+
+import itertools
+import math
+
+import numpy as np
+import pytest
+import surpyval as surv
+from scipy.integrate import quad
+
+from repyability import (
+    BetaFactor,
+    Cascade,
+    CCFGroup,
+    FunctionalDependency,
+    NodeState,
+    RepairableRBD,
+    Shocks,
+)
+from repyability.rbd import _any_lives, _crews, _first_failure, _tied_chain
+from repyability.rbd._exponentials import exponentials, time_of
+
+E = surv.Exponential.from_params
+W = surv.Weibull.from_params
+G = surv.Gamma.from_params
+LN = surv.LogNormal.from_params
+FIXED = surv.ExactEventTime.from_params
+
+#: What the accuracy standard promises.
+WITHIN = 1e-3
+
+
+def spec(life, repair, **more):
+    return {"reliability": life, "repairability": repair, **more}
+
+
+def beside(units, needed=1, **options):
+    """Units in parallel (``a``, ``b``, ...), so many of them needed."""
+    names = "abcde"[: len(units)]
+    return RepairableRBD(
+        [("s", n) for n in names] + [(n, "t") for n in names],
+        dict(zip(names, units)),
+        k={"t": needed} if needed > 1 else None,
+        **options,
+    )
+
+
+def told_apart(monkeypatch):
+    """Have no two components counted together."""
+    monkeypatch.setattr(
+        _first_failure,
+        "alike_to",
+        lambda rbd, nodes, *args, **kwargs: list(range(len(nodes))),
+    )
+
+
+def over_time(rbd, x, **given):
+    """The values over time that an analysis is made of."""
+    events = rbd.expected_events(float(x[-1]), **given)
+    return np.concatenate(
+        [
+            rbd.point_unavailability(x, **given),
+            rbd.failure_frequency(x[1:], **given),
+            [events.system_failures, *events.node_failures.values()],
+            [*events.node_downtime.values()],
+            [rbd.mission_unavailability(float(x[-1]), **given)],
+        ]
+    )
+
+
+def long_run(rbd):
+    """Those in the long run."""
+    nodes = sorted(rbd.components)
+    shares = rbd.barlow_proschan_importance()
+    return np.array(
+        [rbd.mean_unavailability(), rbd.system_failure_frequency()]
+        + [rbd.node_availability()[n] for n in nodes]
+        + [rbd.birnbaum_importance()[n] for n in nodes]
+        + [shares[n] for n in nodes]
+    )
+
+
+# -- in the long run ---------------------------------------------------------
+
+REPAIRS = {
+    "a gamma": G([2.5, 0.25]),
+    "a log-normal": LN([2.0, 0.8]),
+    "a Weibull": W([9.0, 3.0]),
+    "falling": W([5.0, 0.7]),
+}
+
+
+@pytest.mark.parametrize("repair", REPAIRS.values(), ids=REPAIRS)
+def test_one_crew_and_repairs_of_any_kind(repair):
+    """Two alike units of exponential lives in parallel, one crew. Each
+    repair starts with the other unit up and as good as new, so the cycle from
+    one start to the next is a repair ``R``, and the time to the next failure
+    of the two where the other outlasts it, as it does with chance ``L = E[
+    exp(-rate R)]``. Both are down for ``R`` less the other's life, where it
+    is longer: ``E[R] - (1 - L) / rate`` on average."""
+    rate = 0.02
+    unit = spec(E([rate]), repair)
+    mean = float(repair.mean())
+    lasts = quad(
+        lambda q: math.exp(-rate * float(repair.qf(q))), 0, 1, epsabs=1e-12
+    )[0]
+    cycle = mean + lasts / (2 * rate)
+    rbd = beside([unit, unit], repair_crews=1)
+    assert rbd.mean_unavailability() == pytest.approx(
+        (mean - (1 - lasts) / rate) / cycle, rel=WITHIN
+    )
+    # The pair fails once a cycle where the other does not outlast the repair.
+    assert rbd.system_failure_frequency() == pytest.approx(
+        (1 - lasts) / cycle, rel=WITHIN
+    )
+    assert rbd.analysis_routes()["mean_unavailability"].route == "numerical"
+
+
+def test_an_instant_repair_while_the_other_is_down_is_a_failure():
+    """``a``, which wears three times as fast while ``b`` is down, is renewed
+    at once each time it fails: the pair is then down for no time, and has
+    failed."""
+    mends = LN([2.0, 0.8])
+    rbd = beside(
+        [spec(E([0.01]), "instant"), spec(E([0.02]), mends)],
+        dependencies=[Cascade("b", ["a"], 3.0)],
+    )
+    down = float(mends.mean()) / (50 + float(mends.mean()))
+    assert rbd.mean_unavailability() == pytest.approx(0.0, abs=1e-15)
+    assert rbd.system_failure_frequency() == pytest.approx(
+        0.03 * down, rel=WITHIN
+    )
+
+
+def test_a_part_that_may_never_fail_is_one_that_does_not_in_the_end():
+    lasting = W([500.0, 1.5], lfp_p=0.7)
+    one = spec(lasting, LN([2.0, 0.8]))
+    other = spec(W([300.0, 2.0]), LN([2.0, 0.8]))
+    rbd = beside([one, other], repair_crews=1)
+    alone = beside([other]).mean_unavailability()
+    assert rbd.node_availability()["a"] == pytest.approx(1.0, abs=1e-12)
+    assert 1 - rbd.node_availability()["b"] == pytest.approx(alone, rel=WITHIN)
+    assert rbd.mean_unavailability() == pytest.approx(0.0, abs=1e-12)
+    # Held up, the other leaves it alone with the crew.
+    assert rbd.birnbaum_importance()["b"] == pytest.approx(0.0, abs=1e-12)
+
+
+# -- against every state of times made of stages -----------------------------
+
+
+class Stages:
+    """Every state of ``count`` alike units whose lives pass ``stages[0]``
+    stages at ``rates[0]`` each, and their repairs ``stages[1]`` at
+    ``rates[1]``, worked on by so many ``crews`` in the order that they fail;
+    a life goes ``faster`` for each other unit that is down, and shocks at
+    the rate ``struck`` fail all that are up. Written out here from the
+    guide's words."""
+
+    def __init__(
+        self, count, rates, stages, crews, faster=1.0, struck=0.0, needed=1
+    ):
+        self.rates, self.stages, self.crews = rates, stages, crews
+        self.count, self.needed = count, needed
+        new = (("up", 0),) * count, ()
+        index, moves, todo = {new: 0}, [], [new]
+        while todo:
+            units, queue = state = todo.pop()
+            down = sum(kind != "up" for kind, _ in units)
+            steps = []
+            for i, (kind, stage) in enumerate(units):
+                if kind == "up":
+                    rate = rates[0] * faster**down
+                    if stage + 1 < stages[0]:
+                        steps.append(
+                            (rate, self.put(units, i, "up", stage + 1), queue)
+                        )
+                    else:
+                        steps.append((rate, *self.failed(units, queue, [i])))
+                elif kind == "in repair":
+                    if stage + 1 < stages[1]:
+                        after = self.put(units, i, kind, stage + 1), queue
+                    else:
+                        after = self.put(units, i, "up", 0), queue
+                        if queue:
+                            after = (
+                                self.put(after[0], queue[0], kind, 0),
+                                queue[1:],
+                            )
+                    steps.append((rates[1], *after))
+            up = [i for i, (kind, _) in enumerate(units) if kind == "up"]
+            if struck and up:
+                steps.append((struck, *self.failed(units, queue, up)))
+            for rate, *after in steps:
+                after = tuple(after)
+                if after not in index:
+                    index[after] = len(index)
+                    todo.append(after)
+                moves.append((index[state], index[after], rate))
+        self.index = index
+        size = len(index)
+        self.generator = np.zeros((size, size))
+        self.fails = np.zeros((count + 1, size))
+        states = list(index)
+        works = np.array([self.works(units) for units, _ in states])
+        for a, b, rate in moves:
+            self.generator[a, b] += rate
+            self.generator[a, a] -= rate
+            self.fails[0, a] += rate * (works[a] and not works[b])
+            for i in range(count):
+                ups = [states[k][0][i][0] == "up" for k in (a, b)]
+                self.fails[i + 1, a] += rate * (ups == [True, False])
+        self.down = np.array(
+            [~works]
+            + [[u[i][0] != "up" for u, _ in states] for i in range(count)],
+            dtype=float,
+        )
+
+    @staticmethod
+    def put(units, i, kind, stage):
+        return units[:i] + ((kind, stage),) + units[i + 1 :]
+
+    def failed(self, units, queue, which):
+        for i in which:
+            busy = sum(kind == "in repair" for kind, _ in units)
+            if busy < self.crews:
+                units = self.put(units, i, "in repair", 0)
+            else:
+                units, queue = self.put(units, i, "waits", 0), (*queue, i)
+        return units, queue
+
+    def works(self, units):
+        return sum(kind == "up" for kind, _ in units) >= self.needed
+
+    def start(self, *units):
+        """The chances of the states where each unit starts as given:
+        ``(kind, how long it has gone on)``."""
+        out = np.zeros(len(self.index))
+        for stages in itertools.product(*map(range, [max(self.stages)] * 9)):
+            stages = stages[: self.count]
+            state = tuple(zip([kind for kind, _ in units], stages)), ()
+            if state not in self.index:
+                continue
+            chance = 1.0
+            for (kind, age), stage in zip(units, stages):
+                k = 0 if kind == "up" else 1
+                each = [
+                    (self.rates[k] * age) ** s / math.factorial(s)
+                    for s in range(self.stages[k])
+                ]
+                chance *= each[stage] / sum(each)
+            out[self.index[state]] = chance
+        return out
+
+    def long_run(self):
+        """``long_run``'s first values."""
+        size = len(self.index)
+        sums = np.vstack([self.generator.T, np.ones(size)])
+        chance = np.linalg.lstsq(sums, np.append(np.zeros(size), 1.0))[0]
+        return np.array(
+            [
+                self.down[0] @ chance,
+                self.fails[0] @ chance,
+                *(1 - self.down[1:] @ chance),
+            ]
+        )
+
+    def over_time(self, x, start):
+        """What ``over_time`` gives."""
+        from scipy.linalg import expm
+
+        size = len(start)
+        at = [start @ expm(self.generator * t) for t in x]
+        both = np.zeros((2 * size, 2 * size))
+        both[:size, :size] = self.generator
+        both[:size, size:] = np.eye(size)
+        spent = start @ expm(both * x[-1])[:size, size:]
+        return np.concatenate(
+            [
+                [self.down[0] @ each for each in at],
+                [self.fails[0] @ each for each in at[1:]],
+                self.fails @ spent,
+                self.down[1:] @ spent,
+                [self.down[0] @ spent / x[-1]],
+            ]
+        )
+
+
+def unsaid(rate, stages):
+    """A time of so many stages, as a mixture of two that are the same,
+    which does not say so."""
+    return surv.MixtureModel.from_params(
+        surv.Gamma, [[stages, rate]] * 2, [0.5, 0.5]
+    )
+
+
+COUPLED = {
+    "one crew": (2, 1, {"crews": 1}),
+    "one crew, two needed of three": (3, 2, {"crews": 1}),
+    "two crews for three": (3, 1, {"crews": 2}),
+    "a shared load": (2, 1, {"faster": 2.5}),
+    "a shared load and one crew": (2, 1, {"crews": 1, "faster": 2.5}),
+    "shocks": (2, 1, {"struck": 2e-3}),
+    "shocks and one crew": (3, 2, {"crews": 1, "struck": 2e-3}),
+}
+#: How they start: new, or each unit's state and how long it has been in it.
+STARTS = {
+    "new": None,
+    "aged": (("up", 30.0), ("up", 90.0)),
+    "one down": (("in repair", 7.0), ("up", 40.0)),
+}
+
+
+def in_stages(coupled):
+    """Lives of two stages and repairs of three, that the solver is told of
+    as times of any kind: the diagram, and every state of it."""
+    count, needed, more = COUPLED[coupled]
+    rates, stages = (0.02, 0.3), (2, 3)
+    unit = spec(unsaid(rates[0], stages[0]), unsaid(rates[1], stages[1]))
+    names = "abc"[:count]
+    options = {}
+    if "crews" in more:
+        options["repair_crews"] = more["crews"]
+    if "faster" in more:
+        options["dependencies"] = [
+            Cascade(a, [b], more["faster"])
+            for a, b in itertools.permutations(names, 2)
+        ]
+    if "struck" in more:
+        options["ccf_groups"] = [CCFGroup([*names], Shocks(more["struck"]))]
+    return beside([unit] * count, needed, **options), Stages(
+        count, rates, stages, needed=needed, **{"crews": count, **more}
+    )
+
+
+@pytest.mark.parametrize("coupled", COUPLED)
+def test_against_every_state(coupled):
+    """In the long run, over time, and from given states."""
+    rbd, chain = in_stages(coupled)
+    count, right = chain.count, chain.long_run()
+    np.testing.assert_allclose(
+        long_run(rbd)[: len(right)], right, rtol=3e-4, atol=0
+    )
+    x = np.array([0.0, 2.0, 15.0, 60.0, 150.0, 400.0])
+    for how, units in STARTS.items():
+        given = {}
+        if units is not None:
+            units = units + (("up", 0.0),) * (count - 2)
+            given["state"] = {
+                name: (
+                    NodeState(age=long)
+                    if kind == "up"
+                    else NodeState(alive=False, down_for=long)
+                )
+                for name, (kind, long) in zip("abc", units)
+            }
+        start = chain.start(*(units or (("up", 0.0),) * count))
+        np.testing.assert_allclose(
+            over_time(rbd, x, **given),
+            chain.over_time(x, start),
+            rtol=WITHIN,
+            atol=1e-12,
+            err_msg=how,
+        )
+
+
+def test_each_level_is_closer(monkeypatch):
+    """Two levels that agree say how close the second is, as each is some
+    five times as close as the one before, or more."""
+    off = []
+    for level in _any_lives.LEVELS[:3]:
+        monkeypatch.setattr(
+            _any_lives,
+            "settled",
+            lambda value, rtol, size, level=level: value(level)[0],
+        )
+        rbd, chain = in_stages("a shared load and one crew")
+        right = chain.long_run()
+        x = np.array([0.0, 2.0, 15.0, 60.0, 150.0])
+        started = chain.over_time(x, chain.start(*(("up", 0.0),) * 2))
+        off.append(
+            max(
+                np.abs(long_run(rbd)[: len(right)] / right - 1).max(),
+                np.abs((over_time(rbd, x) - started)[1:] / started[1:]).max(),
+            )
+        )
+    assert off[0] < 5e-4 and off[1] < off[0] / 5 and off[2] < off[0] / 25
+
+
+def test_a_value_is_the_same_whatever_else_is_asked():
+    """The values at a time do not turn on which others are asked for."""
+    unit = spec(W([500.0, 2.0]), LN([2.0, 0.6]))
+    asked = np.array([1e-9, 3.0, 70.0, 900.0])
+    alone = [
+        beside([unit] * 2, repair_crews=1).point_unavailability([t])[0]
+        for t in asked
+    ]
+    got = beside([unit] * 2, repair_crews=1).point_unavailability(
+        np.append(asked, [1e-3, 5e4])
+    )
+    np.testing.assert_allclose(got[:4], alone, rtol=1e-9)
+
+
+#: Exponential parts, which have an exact chain of their own.
+EXACT = {
+    "one crew": {"repair_crews": 1},
+    "one crew, in turn": {"repair_crews": 1, "ordered": True},
+    "a cascade": {"dependencies": [Cascade("a", ["b", "c"], 4.0)]},
+    "a supply that stops them": {
+        "dependencies": [FunctionalDependency("a", ["b", "c"], "stops")]
+    },
+    "a supply that fails them, one crew": {
+        "dependencies": [FunctionalDependency("a", ["b", "c"], "fails")],
+        "repair_crews": 1,
+    },
+}
+
+
+@pytest.mark.parametrize("kind", EXACT)
+def test_exponential_parts_as_by_their_own_chain(kind, monkeypatch):
+    """Parts of constant rates, followed as if they were not: in the long run
+    as their own chain has it to rounding, and over time to what the solver of
+    that follows it to."""
+    options = dict(EXACT[kind])
+    ranks = [3.0, 1.0, 2.0] if options.pop("ordered", False) else [0.0] * 3
+
+    def built():
+        units = [
+            spec(E([rate]), E([0.2]), **({"priority": rank} if rank else {}))
+            for rate, rank in zip((0.01, 0.02, 0.005), ranks)
+        ]
+        return beside(units, 2, **options)
+
+    x = np.array([0.0, 1.0, 20.0, 300.0])
+    state = {"a": NodeState(alive=False)}
+    right = [
+        long_run(built()),
+        over_time(built(), x),
+        over_time(built(), x, state=state),
+    ]
+    monkeypatch.setattr(_crews, "_wears", lambda rbd, held=(): True)
+    monkeypatch.setattr(_tied_chain, "wears", lambda rbd, group: True)
+    got = [
+        long_run(built()),
+        over_time(built(), x),
+        over_time(built(), x, state=state),
+    ]
+    np.testing.assert_allclose(got[0], right[0], rtol=1e-9)
+    for one, other in zip(got[1:], right[1:]):
+        np.testing.assert_allclose(one, other, rtol=1e-4, atol=1e-13)
+
+
+def test_parts_that_fail_together_queue_in_the_diagram_s_order():
+    """Two alike pumps that fail with their supply: the crew mends the supply,
+    then the first pump drawn, and then the second. So one is down for longer
+    than the other, by a repair for each time that the supply fails (but for
+    the few at which one is down already)."""
+    pump, failures = spec(W([400.0, 2.0]), LN([2.0, 0.6])), 0.001
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": pump, "b": pump, "supply": spec(E([failures]), LN([1.5, 0.6]))},
+        dependencies=[FunctionalDependency("supply", ["a", "b"], "fails")],
+        repair_crews=1,
+    )
+    up = rbd.node_availability()
+    repair = np.exp(2.0 + 0.6**2 / 2)
+    assert 0.85 < (up["a"] - up["b"]) / (failures * repair) < 1.0
+
+
+#: What alike parts, that are counted together, have in common.
+COUNTED = {
+    "one crew": {"repair_crews": 1},
+    "shocks": {"ccf_groups": [CCFGroup(["a", "b"], Shocks(1e-3, p=0.5))]},
+    "a split rate": {"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(0.1))]},
+    "a supply that fails them": {
+        "dependencies": [FunctionalDependency("supply", ["a", "b"], "fails")]
+    },
+}
+
+
+@pytest.mark.parametrize("kind", COUNTED)
+def test_counted_as_told_apart(kind, monkeypatch):
+    """Alike parts are counted, and the values are those of a chain that
+    tells each from the others."""
+    life = E([2e-3]) if kind == "a split rate" else W([500.0, 2.0])
+
+    def built():
+        units = dict.fromkeys("ab", spec(life, LN([2.0, 0.6])))
+        if kind.startswith("a supply"):
+            units["supply"] = spec(E([2e-3]), E([0.3]))
+        edges = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+        return RepairableRBD(edges, units, **COUNTED[kind])
+
+    x = np.array([0.0, 30.0, 300.0])
+    got = long_run(built()), over_time(built(), x)
+    told_apart(monkeypatch)
+    right = long_run(built()), over_time(built(), x)
+    for one, other in zip(got, right):
+        np.testing.assert_allclose(one, other, rtol=2e-4, atol=1e-13)
+
+
+# -- against the simulation --------------------------------------------------
+
+SIMULATED = {
+    "one crew": {"repair_crews": 1},
+    "a shared load": {
+        "dependencies": [Cascade("a", ["b"], 3.0), Cascade("b", ["a"], 3.0)]
+    },
+    "what fails them": {
+        "dependencies": [FunctionalDependency("c", ["a", "b"], "fails")]
+    },
+    "shocks": {"ccf_groups": [CCFGroup(["a", "b"], Shocks(1e-3, p=0.7))]},
+}
+
+
+@pytest.mark.parametrize("kind", SIMULATED)
+def test_the_simulation_agrees(kind):
+    """Worn parts, over a window from given states: as many failures and as
+    long down as plain simulations give, to within their noise."""
+    rbd = beside(
+        [
+            spec(W([150.0, 2.5]), LN([2.5, 0.7])),
+            spec(G([3.0, 0.02]), W([15.0, 1.5])),
+            spec(W([400.0, 1.3]), LN([1.0, 0.5])),
+        ],
+        2,
+        **SIMULATED[kind],
+    )
+    state = {"a": NodeState(age=90.0), "b": NodeState(alive=False)}
+    last, samples = 300.0, 4000
+    ran = rbd.availability(
+        last, mc_samples=samples, seed=5, state=state, control_variate=False
+    )
+    up = ran.mean_availability_interval()
+    assert 1 - rbd.mission_unavailability(last, state=state) == pytest.approx(
+        up.estimate, abs=4 * up.standard_error
+    )
+    worked = rbd.expected_events(last, state=state)
+    failures = ran.system_failures / samples
+    assert worked.system_failures == pytest.approx(
+        failures, abs=4 * math.sqrt(1.5 * failures / samples)
+    )
+
+
+# -- what is refused ---------------------------------------------------------
+
+
+def refused(rbd, match):
+    for ask in (rbd.mean_unavailability, lambda: rbd.expected_events(100.0)):
+        with pytest.raises(NotImplementedError, match=match) as error:
+            ask()
+        assert "availability()" in str(error.value)
+    assert rbd.analysis_routes()["mean_unavailability"].route == "refused"
+
+
+def test_what_the_chain_does_not_take():
+    wearing, mends = W([500.0, 2.0]), LN([2.0, 0.6])
+    dead = W([500.0, 2.0], f0=0.01)
+    refused(beside([spec(dead, mends)] * 2, repair_crews=1), "dead on arrival")
+    never = surv.LogNormal.from_params([2.0, 0.6], lfp_p=0.9)
+    refused(beside([spec(wearing, never)] * 2, repair_crews=1), "never end")
+    split = [CCFGroup(["a", "b"], BetaFactor(0.1))]
+    refused(
+        beside([spec(wearing, mends)] * 2, ccf_groups=split),
+        "needs exponential lives",
+    )
+
+
+def test_too_many_states_are_refused_at_once():
+    """Six unlike parts that wear, with one crew."""
+    units = [
+        spec(W([300.0 + 40 * i, 2.0]), LN([2.0, 0.5 + 0.01 * i]))
+        for i in range(5)
+    ]
+    refused(beside(units, 3, repair_crews=1), "60,000")
+
+
+# -- lives followed up to an age ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "law",
+    [W([1.0, 0.6]), W([1.0, 2.0]), W([1.0, 4.5]), LN([0.0, 0.8]), G([7.0, 9])],
+)
+@pytest.mark.parametrize("last", [0.02, 0.1, 0.3])
+def test_what_ends_by_an_age_far_before_the_typical_life(law, last):
+    """To a share of the small chance that it has ended by then."""
+    tol = 1e-4
+    terms = exponentials(time_of(law), tol, 0.01 * last, 8, parts=3, last=last)
+    x = last * np.array([0.1, 0.35, 0.5, 0.77, 1.0])
+    right = law.ff(x)
+    got = -np.expm1(-np.outer(x, terms.rates)) @ terms.shares
+    assert np.abs(got - right).max() < 2 * tol * right[-1]

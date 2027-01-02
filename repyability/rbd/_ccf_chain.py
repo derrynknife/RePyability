@@ -1496,12 +1496,14 @@ class OverTime:
             )
         return out
 
-    def raw(self, x) -> np.ndarray:
+    def raw(self, x, summed: bool = False) -> np.ndarray:
         """Each of the chain's states' probability (columns) at each time
-        ``x`` (rows): at a test's time, after it."""
+        ``x`` (rows), ``summed`` over time or not (see ``Moves``): at a
+        test's time, after it."""
         x = np.asarray(x, dtype=float).ravel()
         if self._calendar is None:
-            return _shares(self._chain.values(x))
+            chain = self._chain
+            return _shares(chain.paces(x) if summed else chain.values(x))
         values = np.empty((len(x), self._chain.size))
         early = x < self.settle
         values[early] = self._from_marks(x[early], *self._early)
@@ -1519,10 +1521,10 @@ class OverTime:
         times = np.asarray(times, dtype=float).ravel()
         return self._read(_shares(self._from_marks(times, *self._late)))
 
-    def states(self, x) -> States:
-        """The members' joint states at each time ``x``: at a test's time,
-        after it."""
-        return self._read(self.raw(x))
+    def states(self, x, summed: bool = False) -> States:
+        """The members' joint states at each time ``x``, ``summed`` over
+        time or not (see ``Moves``): at a test's time, after it."""
+        return self._read(self.raw(x, summed))
 
     def returning(self, x) -> Iterator[Tuple[list, np.ndarray, States]]:
         """How the members of a group whose failures are hidden go back to
@@ -1844,13 +1846,20 @@ class GroupsSystem:
         out.groups = [group.staged(times, just, back) for group in self.groups]
         return out
 
-    def at(self, values: dict, x: np.ndarray, tables=None, failures=None):
+    def at(
+        self,
+        values: dict,
+        x: np.ndarray,
+        tables=None,
+        failures=None,
+        summed: bool = False,
+    ):
         """The system at the times ``x`` (see
         ``RepairableRBD._ccf_tabled``): each node outside the groups up
         with the probability ``values[node]`` then, and down with
         ``failures[node]`` (one less, by default), and each group's
         members in their joint states then (``tables``, where given, in place
-        of their chains')."""
+        of their chains', ``summed`` over time or not, see ``Moves``)."""
         from . import _ccf_groups, _windows
 
         size = len(x)
@@ -1867,7 +1876,7 @@ class GroupsSystem:
         q = {node: 1.0 - value for node, value in p.items()}
         q.update(over(failures or {}))
         if tables is None:
-            tables = [group.states(x) for group in self.groups]
+            tables = [group.states(x, summed) for group in self.groups]
         for states in tables:
             up, down = states.each()
             p.update(zip(states.members, up.T))
@@ -1944,7 +1953,7 @@ class GroupsSystem:
         each group's causes that strike more than one member under the
         tuple of its members."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self.at(values, x, failures=failures)
+        evaluation = self.at(values, x, failures=failures, summed=summed)
         return {
             key: np.maximum(v, 0.0)
             for key, v in self._causes(evaluation, x, summed).items()
@@ -1967,7 +1976,7 @@ class GroupsSystem:
         conditioned on within the smallest module holding its members (see
         ``RepairableRBD._ccf_tabled``, #218)."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self.at(values, x, failures=failures)
+        evaluation = self.at(values, x, failures=failures, summed=summed)
         up, down = evaluation.system()
         importance = self._importance(evaluation, values, up, down)
         rate: Any = np.zeros(len(x))

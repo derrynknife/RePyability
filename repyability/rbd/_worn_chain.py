@@ -64,7 +64,7 @@ from repyability.rbd._phase_type import NotSettled, Unaffordable
 #: How close two levels have to come, as a share of each value. The value is
 #: the second's, and each level is some five times as close as the one before,
 #: or more (``test_each_level_is_closer``), so that it is then right to some
-#: 6e-4 of itself at worst, and mostly to 2e-4.
+#: 6e-4 of itself at worst, and mostly to 1e-4.
 RTOL = 3e-3
 #: The least chance (and count) that the levels have to agree on a share of.
 _LEAST = 1e-12
@@ -77,8 +77,9 @@ _SOON, _LATE, _LONGER, _SAME = 1.0, 1e18, 100.0, 1e-4
 #: Of a life that is followed for ever, a small share is ended only as closely
 #: as all are. So up to the longest typical one (``OverTime.longest``) a span
 #: of time is followed by itself, by the lives' ages up to its end, each so
-#: many times as long as the one before; for what is summed over time, from
-#: the first of so many.
+#: many times as long as the one before: so many of them, and as many more as
+#: there are from the shortest typical life to the longest. So the first ends
+#: some millionths into the shortest life.
 _SPAN, _SPANS = 8.0, 6
 #: At how many times of a span two levels have to agree, and how long before
 #: the shortest typical run the first of them is with no spans.
@@ -199,7 +200,7 @@ class Carried(Followed):
         after what happens then, and how often each move is made there in a
         unit of time."""
         self._follow(float(x.max(initial=0.0)))
-        begins = self.edges()
+        begins, later = self.edges(), x > 0.0
         which = np.searchsorted(begins, x, side="right") - 1
         chances = np.zeros((len(x), len(self.order)))
         often = np.zeros((len(x), self.counts))
@@ -210,11 +211,11 @@ class Carried(Followed):
             dense = np.ones((1 + len(self.clocks), len(on)))
             for i, time in enumerate(self.clocks):
                 assert time.dense is not None
-                dense[i + 1] = time.dense(x[on])
+                dense[i + 1, later[on]] = time.dense(x[on][later[on]])
             comes = comes * dense[self.comes[:, 2] + 1]
             for what, each in zip(self.comes[:, 0], comes):
                 often[on, what] += each
-        often[x == 0.0] = self._at_first()
+        often[~later] = self._at_first()
         return chances, often
 
     def _at_first(self) -> np.ndarray:
@@ -352,6 +353,8 @@ class WornChain:
         for key in self._keys(told):
             self.moves.setdefault(key, len(self.moves))
         self.late = OverTime(self.followed(units, told, alike))
+        #: Why the components have one (see ``of``).
+        self.why = ""
         #: The last start it was followed from.
         self.start: Optional[Tuple[list, OverTime]] = None
         self._chain: Optional[CrewChain] = None
@@ -444,7 +447,7 @@ class WornChain:
 
     def for_ever(self) -> "OverTime":
         """The chain over time from its long run, in which it stays."""
-        return Settled(self.late.runs)
+        return Settled(self.late.runs, self.why)
 
     def chain(self) -> CrewChain:
         """The chain in the long run: its states' chances, and its moves at
@@ -515,31 +518,37 @@ class OverTime:
     #: When its chances are as they will be: never, as far as is told.
     settle = math.inf
 
-    def __init__(self, runs: Runs):
+    def __init__(self, runs: Runs, why: str = ""):
         self.runs = runs
+        #: Why the components have a chain, for what cannot be worked out.
+        self.why = why
         #: How long the longest of the lives that wear takes, typically (0
         #: with none).
-        self.longest = max(
-            (
-                time.typical
-                for unit in runs.units
-                for time in unit.times[: unit.lives]
-                if not time.rate and time.typical < math.inf
-            ),
-            default=0.0,
-        )
+        lives = [
+            time.typical
+            for unit in runs.units
+            for time in unit.times[: unit.lives]
+            if not time.rate and time.typical < math.inf
+        ]
+        self.longest = max(lives, default=0.0)
+        #: How many spans there are before it.
+        self.before = _SPANS
+        if lives:
+            self.before += math.ceil(
+                math.log(self.longest / min(lives)) / math.log(_SPAN)
+            )
         self._kept: Dict[tuple, Any] = {}
 
-    def spans(self, x: np.ndarray, most: float = math.inf) -> np.ndarray:
-        """The end of the span that each of the times ``x`` is in, of at
-        ``most`` so many."""
+    def ends(self) -> np.ndarray:
+        """Where the spans end, but for the last, which does not."""
         if not self.longest:
-            return np.full(len(x), math.inf)
-        first = self.longest * _SPAN ** -float(_SPANS)
-        before = np.log(self.longest / np.where(x > 0.0, x, first))
-        before = np.minimum(np.floor(before / math.log(_SPAN) + 1e-9), most)
-        ends = self.longest * _SPAN ** -np.maximum(before, 0.0)
-        return np.where(before < 0.0, math.inf, ends)
+            return np.empty(0)
+        return self.longest * _SPAN ** -np.arange(self.before, -0.5, -1.0)
+
+    def spans(self, x: np.ndarray) -> np.ndarray:
+        """The end of the span that each of the times ``x`` is in."""
+        ends = np.append(self.ends(), math.inf)
+        return ends[np.searchsorted(ends * (1 + 1e-9), x)]
 
     def tried(self, last: float) -> np.ndarray:
         """The times of the span up to ``last`` at which two levels have to
@@ -588,8 +597,8 @@ class Settled(OverTime):
     def tried(self, last: float) -> np.ndarray:
         return np.ones(1)
 
-    def spans(self, x: np.ndarray, most: float = math.inf) -> np.ndarray:
-        return np.full(len(x), math.inf)
+    def ends(self) -> np.ndarray:
+        return np.empty(0)
 
     def _followed(self, level: Level, last: float) -> Any:
         return _Constant(super()._followed(level, last))
@@ -647,10 +656,15 @@ class Columns:
                     self._least(read, x, carried.short),
                 )
                 reached = level
-                sums = chances @ self.states + often @ self.moves
+                sums = self._sums(chances, often)
                 return sums, np.zeros(sums.shape)
 
-            _any_lives.settled(value, RTOL, lambda got: sizes)
+            try:
+                _any_lives.settled(value, RTOL, lambda got: sizes)
+            except NotSettled as error:
+                raise _unsettled(
+                    self.over.why, "states over time", error
+                ) from None
             self._levels[read, last] = reached
         return self._levels[read, last]
 
@@ -669,13 +683,27 @@ class Columns:
         ``settled`` are (see ``_level``)."""
         x = np.asarray(x, dtype=float).ravel()
         out = np.empty((len(x), self.states.shape[1]))
-        # (At a time itself however near the start, but not for an integral.)
-        spans = self.over.spans(x, math.inf if read == settled else _SPANS)
+        spans = self.over.spans(x)
         for last in np.unique(spans):
             carried = self.over.at(self._level(settled, last), last)
             chances, often = getattr(carried, read)(x[spans == last])
-            out[spans == last] = chances @ self.states + often @ self.moves
+            out[spans == last] = self._sums(chances, often)
         return out
+
+    def _sums(self, chances: np.ndarray, often: np.ndarray) -> np.ndarray:
+        """The sums of what the states and the moves count for, given the
+        chances and how often (rows). A move may come without bound at 0, of
+        a life whose density has none there, and adds nothing to what it does
+        not count for."""
+        endless = np.isinf(often)
+        sums = chances @ self.states
+        if not endless.any():
+            return sums + often @ self.moves
+        sums = sums + np.where(endless, 0.0, often) @ self.moves
+        for sign in (1.0, -1.0):
+            any_such = endless.astype(float) @ (sign * self.moves > 0.0)
+            sums[any_such > 0.0] += sign * math.inf
+        return sums
 
     def values(self, x) -> np.ndarray:
         """Each column's sum at each of the times ``x`` (rows)."""
@@ -699,8 +727,7 @@ class Columns:
         """Times between which the sums are smooth: where the steps begin,
         and the spans."""
         at = self.over.at(_any_lives.LEVELS[0]).follow(stop)
-        ends = self.over.longest * _SPAN ** -np.arange(_SPANS + 1.0)
-        at = np.union1d(at, ends)
+        at = np.union1d(at, self.over.ends())
         return at[(at > start) & (at < stop)]
 
 
@@ -829,12 +856,20 @@ def of(rbd, nodes: list, why: str, broken: Collection[Any] = ()) -> CrewChain:
     chain, if it cannot be worked out."""
     left = [node for node in nodes if node not in broken]
     try:
-        return _kept(rbd, left, frozenset(broken)).chain()
+        worn = _kept(rbd, left, frozenset(broken))
+        worn.why = why
+        return worn.chain()
     except (Unaffordable, NotSettled) as error:
-        raise NotSettled(
-            f"{why}, and its long run could not be worked out: {error} "
-            "Simulate the system with availability() or cost()."
-        ) from None
+        raise _unsettled(why, "long run", error) from None
+
+
+def _unsettled(why: str, what: str, error: Exception) -> NotSettled:
+    """That ``what`` of a chain, there as ``why`` says, could not be worked
+    out, for the ``error``."""
+    return NotSettled(
+        f"{why}, and the {what} of their chain could not be worked out: "
+        f"{error} Simulate the system with availability() or cost()."
+    )
 
 
 def started(rbd, chain: CrewChain, states: dict) -> OverTime:
@@ -847,5 +882,6 @@ def started(rbd, chain: CrewChain, states: dict) -> OverTime:
             rbd, nodes, states, worn.broken
         )
         alike = _first_failure.alike_to(rbd, nodes, states, anywhere=True)
-        worn.start = starts, OverTime(worn.followed(units, told, alike))
+        runs = worn.followed(units, told, alike)
+        worn.start = starts, OverTime(runs, worn.why)
     return worn.start[1]

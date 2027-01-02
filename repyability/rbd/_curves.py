@@ -647,8 +647,16 @@ def _over_time(
         )
         if refusal:
             return r.refused(refusal)
-        if rbd.ccf_groups:
+        worn = [_tied_chain.built_here(rbd, g) for g in rbd.ccf_groups]
+        if not all(worn):
             reason = reason + _GROUPS_OVER_TIME
+        if any(worn):
+            reason = (
+                reason + " The members of a common-cause group with lives or "
+                "repairs that are not exponential are taken jointly, from "
+                f"the chain of their states {_crews.WEARING}, followed over "
+                "time."
+            )
         if rbd._tied_groups:
             reason = (
                 reason + _tied_chain.jointly(rbd) + ", followed over time."

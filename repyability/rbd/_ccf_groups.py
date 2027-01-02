@@ -118,11 +118,11 @@ def _ccf_rates(
         life = _constant_rate(rbd.components[member].reliability)
         if life is None and shocked:
             raise NotImplementedError(
-                f"{where}: its chain needs exponential lives (a constant "
-                "failure rate), to which its shocks add, and the life of "
-                f"member {member!r} is not. Estimate the values by "
-                "simulation, with availability() or cost(), which take "
-                "members of any lives."
+                f"{where}: with failures that tests find, its chain needs "
+                "exponential lives (a constant failure rate), to which its "
+                f"shocks add, and the life of member {member!r} is not. "
+                "Estimate the values by simulation, with availability() or "
+                "cost(), which take members of any lives."
             )
         if life is None:
             raise NotImplementedError(
