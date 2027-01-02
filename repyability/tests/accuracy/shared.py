@@ -671,6 +671,32 @@ def crews_and_shocks_of_any_lives(rng):
     yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
 
 
+@drawn(HOW)
+def common_causes_and_repairs_of_any_length(rng):
+    """Two or three units of constant failure rates, some or all of which a
+    common cause can fail together, their repairs of any length, each
+    repaired at once or by few crews; in the long run and over time."""
+    names, edges, votes = a_shape(rng, 2, 3)
+    members = tuple(names[: int(rng.integers(2, len(names) + 1))])
+    rates = {name: 1 / a_mean(rng) for name in names}
+    rates |= dict.fromkeys(members, rates[members[0]])
+    model, shares = a_model(rng, members)
+    causes = [(share * rates[members[0]], struck) for share, struck in shares]
+    causes += [(rates[n], (n,)) for n in names if n not in members]
+    repairs = {
+        name: a_time(rng, 10 ** rng.uniform(-2, 0) / rates[name], 3)
+        for name in names
+    }
+    repairs |= dict.fromkeys(members, repairs[members[0]])
+    options = {"ccf_groups": [CCFGroup(list(members), model)]}
+    crews = None
+    if rng.random() < 0.3:
+        crews = options["repair_crews"] = int(rng.integers(1, len(names)))
+    units = Crewed(tuple(names), tuple(causes), repairs, crews, rates=rates)
+    diagram = Diagram([units], edges, votes, 1 / 64, options)
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
+
+
 @problem(HOW)
 def repairs_past_the_next_test():
     """A pair with a common cause, each tested every 100 hours, whose
