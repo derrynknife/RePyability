@@ -66,7 +66,7 @@ it, or never (``_slowed``).
 import functools
 import math
 from functools import partial
-from typing import Callable, List, NamedTuple, Optional, Tuple
+from typing import Callable, List, NamedTuple, Optional, Tuple, cast
 
 import numpy as np
 
@@ -179,7 +179,7 @@ def begun(model) -> Tuple[Time, float]:
     more = float(time.over(np.zeros(1))[0])
     if more == 0.0 or more >= 1.0:
         return time, dead + (1.0 - dead) * more
-    whole = time
+    whole, dense = time, cast(Callable, time.dense)
 
     def over(x):
         return np.maximum(whole.over(x) - more, 0.0) / (1.0 - more)
@@ -188,7 +188,7 @@ def begun(model) -> Tuple[Time, float]:
         time._replace(
             over=over,
             left=lambda x: whole.left(x) / (1.0 - more),
-            dense=lambda x: whole.dense(x) / (1.0 - more),
+            dense=lambda x: dense(x) / (1.0 - more),
             never=min(whole.never / (1.0 - more), 1.0),
         ),
         dead + (1.0 - dead) * more,

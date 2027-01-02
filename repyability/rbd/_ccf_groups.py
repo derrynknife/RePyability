@@ -317,7 +317,7 @@ def _own_cause(rbd, group, member) -> float:
         own = _own_rate(rbd, member)
         assert own is not None  # refused (see _ccf_rates)
         return own
-    lives = tuple(
+    lives: Any = tuple(
         _constant_rate(rbd.components[node].reliability)
         for node in group.members
     )
@@ -497,7 +497,8 @@ def _group_states(
     down while all its copies are. (``each`` of the states is asked for:
     ``_tied_chain.chain``.)"""
     if _tied_chain.built_here(rbd, group):
-        assert counts is None  # refused (see _repairable_allocation)
+        # (Copies of these are refused: see _repairable_allocation.)
+        assert counts is None or all(n == 1 for n in counts)
         found = _tied_chain.states(rbd, group, each)
         return found._replace(
             probabilities=np.repeat(found.probabilities, len(times), axis=0)

@@ -408,7 +408,7 @@ class WornChain:
 
         found = places(told, alike, lambda up: np.ones(len(up), dtype=bool))
         of = [
-            found.index[counted(told, alike, state)]
+            found.place[counted(told, alike, state)]
             for state in range(len(told.kinds))
         ]
         many = np.bincount(of, minlength=len(found.runs))
@@ -503,7 +503,7 @@ class WornChain:
         ]
         moves = [calls]
         for these in self._together(each):
-            within = down[:, these].all(axis=1)
+            within: np.ndarray = np.all(down[:, these], axis=1)
             states.append(within)
             made = fails & within[target] & ~within[source]
             moves += [made & (whose == by) for by in np.unique(whose[made])]
@@ -885,7 +885,11 @@ def _built(rbd, nodes: list, broken: frozenset) -> WornChain:
         [group for _, _, group in shared],
         rbd.repair_crews if rbd._crews_couple() else len(nodes),
         broken,
-        cuts and [[place[n] for n in cut if n in place] for cut in cuts],
+        (
+            None
+            if cuts is None
+            else [[place[n] for n in cut if n in place] for cut in cuts]
+        ),
     )
 
 

@@ -643,7 +643,8 @@ def _own_phases(rbd, nodes: list, states: dict) -> Optional[list]:
     ``_phase_type.exact``), and so has every crew's delay; None otherwise.
     A common-cause group's member fails on its own at its own cause's
     rate."""
-    own = causes(rbd, nodes)[0]
+    # (None: its own cause is its life.)
+    own = {n: r for n, r in causes(rbd, nodes)[0].items() if r is not None}
     if any(
         delay is not None and _phase_type.exact(delay) is None
         for delay in _crews._delays(rbd)

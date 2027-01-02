@@ -986,7 +986,7 @@ def _queue(
     assert rbd.repair_crews is not None  # limited crews only
     forced = {*working, *broken}
     nodes = [node for node in rates if node not in forced]
-    own = {node: rates[node][0] for node in nodes}
+    own: Dict[Any, Any] = {node: rates[node][0] for node in nodes}
     shared: List[tuple] = []
     if rbd.ccf_groups:
         own, shared = _crew_causes(rbd, nodes)
@@ -1058,8 +1058,8 @@ def _cut_chain(rbd, queue: _Queue, states: dict) -> "crew_chain.CrewChain":
     }
     most = max(*fewest.values(), queue.crews + queue.call_when)
     # A frequency may be off by all the failure rates together times what a
-    # probability may, and the components of a set that is down come back at
-    # no more than the slowest repair's rate or so.
+    # probability may, and is itself the chance that a set is down times how
+    # fast it comes back, the slowest repair's rate at least.
     rates = [rate for rate in queue.repairs if rate < math.inf]
     load = max(1.0, math.fsum(queue.failures) / min(rates))
     off = ""

@@ -951,11 +951,15 @@ _AFRESH = (
 
 def _require_quick(rbd, uncertainty) -> None:
     """Raise if a draw changes a component whose values over time take long
-    to follow (``_curves.slow_over_time``)."""
-    from . import _curves
+    to follow (``_curves.slow_over_time``), or the diagram's own are refused
+    (which is then why)."""
+    from . import _curves, routes
 
     if not _curves.slow_over_time(rbd):
         return
+    own = _curves._over_time(rbd)
+    if own.route == routes.REFUSED:
+        raise NotImplementedError(own.reason)
     together = _curves.worn_together(rbd)
     for item in sources(rbd, uncertainty)[0]:
         for node in item.members:

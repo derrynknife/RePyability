@@ -670,6 +670,27 @@ def test_what_takes_too_many_states_is_refused_and_said_beforehand(
         fresh.point_unavailability([10.0])
 
 
+def test_what_stands_beside_a_group_followed_takes_copies():
+    """Each of its copies takes off the same share; the group's own are
+    refused."""
+    unit = spec(E([0.01]), LN([2.0, 0.6]), acquisition_cost=5.0)
+    alone = spec(E([0.002]), E([0.1]), acquisition_cost=1.0)
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {"a": unit, "b": dict(unit), "c": alone},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
+        downtime_cost_rate=100.0,
+    )
+    found = rbd.allocate_redundancy(1e5, nodes=["c"], max_units=3)
+    # (Given both, whether the pair works does not turn on the copies.)
+    pair = 1.0 - rbd.mean_unavailability(working_nodes=["c"])
+    down = 1.0 - pair * (1.0 - (0.002 / 0.102) ** found.units["c"])
+    assert found.units["c"] > 1
+    assert 1.0 - found.availability == pytest.approx(down, rel=1e-9)
+    with pytest.raises(NotImplementedError, match="would join the group"):
+        rbd.allocate_redundancy(1e5, nodes=["a"], max_units=3)
+
+
 def test_draws_that_would_follow_the_parts_afresh_are_refused():
     rng = np.random.default_rng(4)
     fitted = surv.Weibull.fit(100.0 * rng.weibull(1.5, 50))

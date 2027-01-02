@@ -308,7 +308,7 @@ class Places(NamedTuple):
     runs: List[Tuple[Tuple[Kind, int], ...]]
     moves: List[Move]
     starts: Dict[int, float]
-    index: Dict[tuple, int]
+    place: Dict[tuple, int]
 
 
 def counted(told: Told, alike: Sequence[int], state: int) -> tuple:
