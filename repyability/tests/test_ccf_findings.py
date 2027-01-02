@@ -13,6 +13,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.linalg import expm
 
 from repyability import (
     MGL,
@@ -467,6 +468,41 @@ def test_a_failure_seen_beside_one_that_is_not_is_refused():
         rbd.availability(10.0, mc_samples=10, seed=0, state=state)
     state["b"] = NodeState(age=900.0, since_scheduled=30.0)
     rbd.availability(10.0, mc_samples=10, seed=0, state=state)
+
+
+@pytest.mark.parametrize(
+    "down",
+    [{"a": 7.0, "b": 3.0}, {"a": 7.0}, {}],
+    ids=["two failed", "one failed", "none"],
+)
+def test_failures_seen_as_they_come_say_nothing_of_the_others(down):
+    """Where every failure is seen as it comes, one that is up has not failed
+    since: two that failed at different times are two repairs under way, as
+    their four states written out have them."""
+    own, shared, mends = 0.9 / 500, 0.1 / 500, 1 / 20
+    plain = {"reliability": E([1 / 500]), "repairability": E([mends])}
+    model = BetaFactor(0.1, basis="rate")
+    rbd = grouped(model, {"a": plain, "b": dict(plain)})
+    # None down, a, b, and both.
+    moves = np.array(
+        [
+            [0.0, own, own, shared],
+            [mends, 0.0, 0.0, own + shared],
+            [mends, 0.0, 0.0, own + shared],
+            [0.0, mends, mends, 0.0],
+        ]
+    )
+    np.fill_diagonal(moves, -moves.sum(axis=1))
+    state = {
+        member: NodeState(alive=False, down_for=ago)
+        for member, ago in down.items()
+    }
+    at = ("a" in down) + 2 * ("b" in down)
+    x = np.array([0.0, 5.0, 30.0, 200.0])
+    right = [expm(moves * t)[at, 3] for t in x]
+    given = rbd.point_unavailability(x, state=state)
+    np.testing.assert_allclose(given, right, rtol=1e-9, atol=1e-15)
+    rbd.simulate_timelines(10.0, mc_samples=10, seed=0, state=state)
 
 
 @pytest.mark.parametrize("starts", [0.0, 0.5, 1.0])
