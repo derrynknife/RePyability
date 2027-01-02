@@ -304,6 +304,8 @@ def compare_replacement_options(
         )
     rate = checks.finite(discount_rate, "discount_rate")
     horizon = due_in + every
+    # A life that is not worked out says so itself, before its state does.
+    part.reliability.sf(horizon)
     from repyability.maintenance._skip import _warn_discounted_away
 
     _warn_discounted_away(part, rate, [horizon])
