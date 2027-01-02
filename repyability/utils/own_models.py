@@ -49,9 +49,11 @@ _LOCK = threading.RLock()
 #: user's object may hold itself.
 _LOOKED_AT: set = set()
 
-#: What a fit was fitted to, which its copy shares: no answer about its life
-#: is read from it, and it may be long.
-_SHARED = ("data", "surv_data")
+#: What a fit was fitted to, and how it was found, which its copy shares: no
+#: answer about its life is read from them, and they may be long. (From 0.37
+#: surpyval works out the last two when they are first asked for, as a copy
+#: does, which is no change of the model.)
+_SHARED = ("data", "surv_data", "fitting_info", "res")
 
 
 def _from_surpyval(value: Any) -> bool:
