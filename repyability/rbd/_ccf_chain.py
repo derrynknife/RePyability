@@ -798,22 +798,53 @@ class _Hidden:
         v[0] = 1.0
         return v
 
-    def started(self, known: Sequence[float]) -> np.ndarray:
-        """The states at 0 from the members' states (#106): each member
-        ``i`` known to be up ``known[i]`` before 0 (when it was last
-        tested and found working, or put into service). Each cause strikes
-        the members up since they were known up, alike, as from 0 on: from
-        every member up at the earliest, the members are put up as they
-        come to be known up, the causes followed between (what a member's
-        level was before it was known up does not change the others': a
-        cause strikes each up member whatever the others' levels are)."""
+    def started(
+        self, pasts: Sequence["Past"], own: Optional[Sequence[float]] = None
+    ) -> np.ndarray:
+        """The states at 0 from what is known of each member before then
+        (#106): every member up at the earliest time that one was last known
+        to be up, the causes followed from there, and at each time at which
+        something became known of a member, only the states that agree with
+        it kept: up where it was still found working, and failed where it was
+        found so. So what was found of one member says how likely a cause has
+        struck the others. One put into service on the way is up then,
+        whatever its place held before.
+
+        ``own`` is for a chain of the shared causes alone: how likely each
+        member is to have failed by its own between when it was last known up
+        and when it was found failed (by position). Raise if the causes give
+        what is known no chance."""
+        known = [
+            (time, step, member)
+            for member in self.place
+            for step, time in enumerate(pasts[member])
+            if time is not None
+        ]
         v = self.start()
-        now = -max(list(known) + [0.0])
-        for member in sorted(self.place, key=lambda i: -known[i]):
-            v = self._spread(v, np.array([-known[member] - now]), ())[0]
-            now = -known[member]
-            v = self.space.put(self.place[member], UP).moved(v)
-        return self._spread(v, np.array([-now]), ())[0]
+        now = max(pasts[member].known for member in self.place)
+        for time, step, member in sorted(known, key=lambda k: (-k[0], k[1])):
+            if time > now:
+                continue
+            v = self._spread(v, np.array([now - time]), ())[0]
+            now = time
+            up = self.space.up[:, self.place[member]]
+            if step == 0:
+                v = self.space.put(self.place[member], UP).moved(v)
+            elif step == 1:
+                v = np.where(up == self.space.counts[self.place[member]], v, 0)
+            else:
+                v = v * (0.0 if own is None else own[member]) ** up
+            if not v.sum() > 0.0:
+                raise ValueError(
+                    f"The states of common-cause group {list(self.members)} "
+                    "cannot all be right: its causes give no chance to what "
+                    "they say together (one member found failed, by a cause "
+                    "that fails another too, which has worked since before "
+                    "then). Check each member's age, since_scheduled and "
+                    "down_for."
+                )
+            v = v / v.sum()
+        return self._spread(v, np.array([now]), ())[0]
 
     def down_at_start(
         self, v: np.ndarray, member: int, level: int, up: float
@@ -1266,18 +1297,30 @@ def hidden(
     return group.long_run(times)
 
 
+class Past(NamedTuple):
+    """What is known before 0 of a member of a group (#106), each as how long
+    before 0: when it was put into service, when it was last known to be up
+    (its last test found it working, or it was put in then), and, where it
+    is down, when it was found failed: some time since it was last known to be
+    up, it failed. None for one that is up, but for a failure since it was last
+    known to be, unseen."""
+
+    put_in: float = 0.0
+    known: float = 0.0
+    found: Optional[float] = None
+
+
 class Start(NamedTuple):
     """Where a group's members start (#106), for its chain over time:
     in its long run (``stationary``), or each member ``i`` up with chance
     ``up[i]`` (1 or 0, but for one that may fail to start, see
     ``_starts``), independently of the others, and otherwise down at 0, in
-    a repair. One up was known to be ``known[i]`` before 0 (when last
-    tested and found working, or put into service: it may have failed
-    since, unseen). One down is in a repair at a rate where its failures
-    are revealed, and in the repair under way ``lefts[i]`` where they are
-    hidden."""
+    a repair. ``pasts`` says what is known of each before 0 (see ``Past``),
+    where one may have failed unseen. One down is in a repair at a rate where
+    its failures are revealed, and in the repair under way ``lefts[i]`` where
+    they are hidden."""
 
-    known: Tuple[float, ...] = ()
+    pasts: Tuple[Past, ...] = ()
     up: Tuple[float, ...] = ()
     lefts: Dict[int, Left] = {}
     stationary: bool = False
@@ -1389,8 +1432,8 @@ class OverTime:
         v = chain.start()
         if start is not None and start.stationary:
             v = out._until_it_repeats(v, early=False)
-        elif start is not None:
-            v = chain.started(start.known)
+        elif start is not None and start.pasts:
+            v = chain.started(start.pasts)
         for member, left in lefts.items():
             up = start.up[member]  # type: ignore[union-attr]
             v = chain.down_at_start(v, member, left.level, up)

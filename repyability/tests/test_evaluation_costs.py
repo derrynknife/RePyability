@@ -274,18 +274,21 @@ def two_out_of_three():
     )
 
 
-def test_a_chain_s_kept_steps_give_what_its_series_gives():
+def test_a_chain_s_kept_steps_give_what_its_series_gives(monkeypatch):
     rbd = two_out_of_three()
     group = rbd.ccf_groups[0]
     times, _ = _long_run._long_run_grid(rbd)
     kept = _ccf_groups._group_states(rbd, group, times).probabilities
-    # The same chain with each step's series summed for the vector alone.
-    original = _ccf_chain._Hidden.evolve
-    try:
-        _ccf_chain._Hidden.evolve = _ccf_chain._Hidden._uniformized
-        again = _ccf_groups._group_states(rbd, group, times).probabilities
-    finally:
-        _ccf_chain._Hidden.evolve = original
+
+    def stepped(chain, v, whole, step, rates):
+        """A chain's whole steps, each one's series summed for the vector
+        alone."""
+        for _ in range(whole):
+            v = _ccf_chain._series(v, step, np.array([chain.at_once]))[0]
+        return v
+
+    monkeypatch.setattr(_ccf_chain._Hidden, "_on", stepped)
+    again = _ccf_groups._group_states(rbd, group, times).probabilities
     np.testing.assert_allclose(kept, again, rtol=1e-11, atol=1e-15)
 
 

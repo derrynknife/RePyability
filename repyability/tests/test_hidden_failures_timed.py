@@ -1021,7 +1021,8 @@ def test_soon_after_a_guaranteed_life_can_first_end(shape, starts, takes):
     )
     age, back, state = 0.0, 0.0, None
     if starts == "of an age":
-        age, state = 40.0, {"c": NodeState(age=40.0)}
+        age = 40.0
+        state = {"c": NodeState(age=age, since_scheduled=0.0)}
     elif starts == "in a repair":
         back, state = 5.0, {"c": NodeState(alive=False, down_for=2.0)}
     # The tests it goes through before then keep it off line, not ageing.
@@ -1127,7 +1128,8 @@ def test_a_guaranteed_life_that_ends_after_tests_of_varying_times(
         )[0]
 
     rbd = _guaranteed(shape, sure, interval, tests, takes, age)
-    state = {"a": NodeState(age=age)} if age else None
+    now = NodeState(age=age, since_scheduled=0.0)
+    state = {"a": now} if age else None
     x, within = sure + after, {"rtol": 1e-4, "atol": 1e-16}
     failed = np.array([over(y) for y in after])
     down = failed + under_way.sf(x - gone * interval)

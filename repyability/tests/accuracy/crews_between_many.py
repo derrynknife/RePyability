@@ -97,7 +97,7 @@ def repairs_of_one_rate(rng):
     each part's life."""
     count, crews = int(rng.integers(8, 13)), int(rng.integers(1, 5))
     means = 1000 * np.exp(rng.uniform(-1, 1, count))
-    repair = 1000 * 10 ** rng.uniform(-4, -1.5)
+    repair = 1000 * 10 ** rng.uniform(-4, -2)
     shapes = np.where(rng.random(count) < 0.5, 1, rng.uniform(0.6, 4, count))
     components = {
         i: {
@@ -161,7 +161,9 @@ def repairs_of_one_rate(rng):
     yield Answer(
         SAID + "parameter_sensitivity",
         lambda: [
-            rbd.parameter_sensitivity()[i]["reliability.alpha"] for i in parts
+            slopes["reliability.alpha"]
+            for i, slopes in rbd.parameter_sensitivity().items()
+            if i in parts
         ],
         (both - down * own) / scales,
         size=(both + down * own) / scales,
@@ -216,10 +218,13 @@ def parts_of_two_kinds(rng):
     crews between them, which repair one kind faster than the other: the long
     run, and from new over time."""
     many = int(rng.integers(5, 10)), int(rng.integers(3, 4))
-    needed = tuple(each - int(rng.integers(3)) for each in many)
     crews = int(rng.integers(1, 4))
+    # (A dozen parts and one crew, where it takes three of them to be down,
+    # are refused: too many would have to be followed down at once.)
+    spares = rng.integers(min(crews, 2) + 1, size=2)
+    needed = tuple(each - int(n) for each, n in zip(many, spares))
     means = 1000 * np.exp(rng.uniform(-1, 1, 2))
-    repairs = 1000 * 10 ** rng.uniform(-4, -1.5, 2)
+    repairs = 1000 * 10 ** rng.uniform(-4, -2, 2)
     rates = tuple(zip(1 / means, 1 / repairs))
     kinds = [range(many[0]), range(many[0], sum(many))]
     of = [kind for kind in (0, 1) for _ in kinds[kind]]

@@ -440,7 +440,7 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | Minimal repair | ✗ | ✗ | N | N; ✗ `expected_cost_rate` | N; ✗ 10 of 11 | ✗ | S; ✗ `mean_availability_uncertainty`, `expected_cost_rate_uncertainty` | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
 | Minimal repair, repairs that take time | ✗ | ✗ | N | N; ✗ `expected_cost_rate` | N; ✗ 10 of 11 | ✗ | S; ✗ `mean_availability_uncertainty`, `expected_cost_rate_uncertainty` | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
 | Limited repair crews | N | N | N | N | N | N | S | ✗ | – | ✗ | – | S |
-| Limited repair crews, repairs at one rate | E | E | N | E N | E N | E N | S | E; ✗ `availability_allocation` | – | ✗ | E N | S |
+| Limited repair crews, lives that wear, repairs at one rate | E | E | N | E N | E N | E N | S | E; ✗ `availability_allocation` | – | ✗ | E N | S |
 | Limited repair crews, asked for after a delay | ✗ | ✗ | ✗ | ✗ `expected_npv` | ✗ | ✗ | ✗ `mean_availability_uncertainty`, `expected_npv_uncertainty` | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
 | Repair crews with a delay before they start | E | E | N | E N | E N | E N | S | ✗ | – | ✗ | – | S |
 | Repair crews that work shifts | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ `optimal_replacement_intervals` | ✗ | ✗ | S |

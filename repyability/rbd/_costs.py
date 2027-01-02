@@ -194,13 +194,14 @@ def _node_actions(
     """A component's corrective and preventive actions per unit time,
     in the long run (``availability`` its long-run availability), with the
     nodes ``working`` and ``broken`` held."""
-    if rbd._crews_couple() and not _crews._markov(rbd, node):
-        # (A Markov component takes no crew: its own chain's, below.)
+    if rbd._crews_couple() and node in _crews._crew_served(rbd):
+        # (A Markov component or a nested RBD takes no crew: its own
+        # frequencies, below.)
         rate = _crews._crew_failure_rate(rbd, node)
         if rate is None:
             return _crews._crew_failures(rbd, node, working, broken), 0.0
         # Waiting for a crew, as while repaired, it cannot fail: it fails at
-        # its constant rate while it is up.
+        # its rate while it is up.
         return rate * availability, 0.0
     if node in rbd._standby:
         # Each of its units' failures is a repair.
@@ -221,7 +222,6 @@ def node_action_rates(
 ) -> Dict[Hashable, NodeActionRates]:
     """See ``RepairableRBD.node_action_rates``."""
     from repyability.rbd import _ccf_groups
-    from repyability.rbd.repairable_rbd import RepairableRBD
 
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     _shutdowns.require_exact(rbd)
@@ -242,18 +242,14 @@ def node_action_rates(
             )
         )
     out: Dict[Hashable, NodeActionRates] = {}
-    for node, component in rbd.components.items():
+    for node in rbd.components:
         if node in working or node in broken:
             # Held, it never changes state: no actions.
             out[node] = NodeActionRates(0.0, 0.0)
             continue
-        if coupled and isinstance(component, RepairableRBD):
-            # A nested RBD has crews of its own: its own frequencies.
-            failures, maintained, _ = _long_run._node_frequencies(rbd, node)
-        else:
-            failures, maintained = _node_actions(
-                rbd, node, availability[node], working, broken
-            )
+        failures, maintained = _node_actions(
+            rbd, node, availability[node], working, broken
+        )
         out[node] = NodeActionRates(float(failures), float(maintained))
     return out
 

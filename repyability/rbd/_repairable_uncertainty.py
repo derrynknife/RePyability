@@ -49,6 +49,7 @@ from typing import (
 import numpy as np
 
 from repyability.rbd._bayesian_life import PosteriorPredictive
+from repyability.rbd._overrides import refuse_in_draws
 from repyability.rbd.results import (
     NPVUncertainty,
     UncertaintyImportance,
@@ -101,6 +102,14 @@ QUANTITIES = (
     "point_availability",
     "mission_availability",
     "expected_cost_rate",
+)
+#: What to do about a state whose unit has a model of its own (see
+#: ``_overrides.refuse_in_draws``).
+OWN_MODEL = (
+    "Leave it out of the state, which then gives its age alone: the draws are "
+    "of the node's own life. For the range that the unit's model gives, work "
+    "the value itself out from this state (without the draws), once for each "
+    "of a number of models drawn from its fit."
 )
 #: The quantities' other names: ``parameter_sensitivity``'s (#232).
 QUANTITY_NAMES = {"cost_rate": "expected_cost_rate"}
@@ -740,6 +749,7 @@ def check(rbd, of: str, x, state) -> None:
                 "x is required: the times (or the missions' lengths) at "
                 "which the availability is uncertain."
             )
+        refuse_in_draws(state, OWN_MODEL)
         return
     if x is not None:
         raise ValueError(f"x is not taken for of={of!r}, a long-run value.")
@@ -1342,6 +1352,7 @@ def _npv_uncertainty(
             "shares must be True or False (whether to split the NPV's "
             f"variance among the inputs); got {shares!r}."
         )
+    refuse_in_draws(valued["state"], OWN_MODEL)
     _require_quick(rbd, uncertainty)
     # The diagram's own value first: what it refuses, every draw would.
     nominal = rbd.expected_npv(horizon, **valued)

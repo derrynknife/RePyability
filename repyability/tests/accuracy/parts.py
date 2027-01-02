@@ -30,6 +30,7 @@ from typing import (
     Union,
 )
 
+import numpy as np
 import surpyval as surv
 
 from repyability import (
@@ -609,7 +610,10 @@ class Struck(Shared):
     for all of them.
 
     ``known`` says how long before 0 each unit was last known to be up,
-    if not at 0 itself, and ``down`` which units are under repair at 0.
+    if not at 0 itself, and ``down`` which units are under repair at 0;
+    with ``known``, ``served`` how long before 0 each was put into service
+    (if not when it was last known to be up), and ``found`` when each of
+    those down was found to have failed.
 
     A state is each unit's, in order."""
 
@@ -619,6 +623,8 @@ class Struck(Shared):
     given: Dict[Hashable, Unit]
     known: Dict[Hashable, float] = field(default_factory=dict)
     down: Tuple[Hashable, ...] = ()
+    served: Dict[Hashable, float] = field(default_factory=dict)
+    found: Dict[Hashable, float] = field(default_factory=dict)
 
     @property
     def names(self):
@@ -642,8 +648,9 @@ class Struck(Shared):
     def _since_known(self):
         """The states at 0 of units that may have failed since they were
         last known to be up: every unit up at the earliest of those times,
-        the causes followed to 0, and each unit up again when it was next
-        known to be."""
+        the causes followed to 0, each unit new when it was put into service,
+        and of all that may have been, what was found kept: the unit up when
+        it was last known to be, and failed when it was found so."""
         names = list(self.units)
         new = tuple(self.units[name].new()[0][1] for name in names)
 
@@ -661,14 +668,30 @@ class Struck(Shared):
             ],
             tasks={name: known(name) for name in names},
         )
-        row, now = chain.start, max(self.known.values())
-        for name in sorted(names, key=lambda n: -self.known.get(n, 0.0)):
-            until = self.known.get(name, 0.0)
+        up = {
+            name: np.array([name in self.up(state) for state in chain.states])
+            for name in names
+        }
+        first = now = max(self.known.values())
+        seen = []
+        for name in names:
+            last = self.known.get(name, 0.0)
+            seen.append((min(self.served.get(name, last), first), 0, name))
+            seen.append((last, 1, name))
+            if name in self.found:
+                seen.append((self.found[name], 2, name))
+        row = chain.start
+        for until, what, name in sorted(seen, key=lambda s: (-s[0], s[1])):
             if now > until:
                 row = row @ exponential(chain.rates, now - until)
-            row, now = row @ chain.tasks[name], until
+            now = until
+            if what == 0:
+                row = row @ chain.tasks[name]
+            else:
+                row = row * (up[name] if what == 1 else ~up[name])
         if now > 0:
             row = row @ exponential(chain.rates, now)
+        row = row / math.fsum(row)
         found: Dict[Any, float] = {}
         for state, chance in zip(chain.states, row):
             for each in itertools.product(

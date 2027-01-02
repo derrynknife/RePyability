@@ -318,14 +318,17 @@ STATE = {
 def test_a_state_against_the_simulation(repair):
     # a in a repair under way for 3, its calendar 5 past its last test; b
     # known up 60 ago, at its last test: the simulation draws what is
-    # left of a's repair, b's own cause's life from 60 ago, and when the
-    # shared cause last struck.
+    # left of a's repair, b's own cause's life from 60 ago, and whether the
+    # shared cause has struck it since.
     rbd = timed_pair(repair)
     T = 300.0
     exact = rbd.mission_availability(T, state=STATE)
-    # At 0 only b can be up, if nothing has struck it since its test.
+    # At 0 only b can be up, if nothing has struck it since its test: so a,
+    # which worked 5 ago and had failed 3 ago, did so by its own cause (b is
+    # struck by the shared one, at 0.3 of the rate).
+    own = np.expm1(-1.4e-3 * 2.0) / np.expm1(-2e-3 * 2.0)
     assert rbd.point_availability(0.0, state=STATE) == pytest.approx(
-        np.exp(-2e-3 * 60.0), rel=1e-12
+        np.exp(-2e-3 * 60.0) * own, rel=1e-12
     )
     result = rbd.availability(
         T,
@@ -411,7 +414,7 @@ def test_what_a_state_cannot_be():
     down = {"a": NodeState(alive=False, down_for=1.0)}
     with pytest.raises(ValueError, match="always over"):
         rbd.point_availability(1.0, state=down)
-    own = {"a": NodeState(age=1.0, model=E([0.02]))}
+    own = {"a": NodeState(age=1.0, since_scheduled=0.0, model=E([0.02]))}
     with pytest.raises(NotImplementedError, match="life of its own"):
         rbd.point_availability(1.0, state=own)
     with pytest.raises(NotImplementedError, match="life of its own"):

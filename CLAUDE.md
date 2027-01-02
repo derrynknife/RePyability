@@ -881,12 +881,17 @@ and tested against).
   member's own chance of being in its test or repair exact at the knots,
   the knots halved until a constant rate follows it within each piece
   (`_refined`); it needs each test and repair over by the next test (but
-  for `TAIL`). A group started from its members' states (`_Hidden.started`,
-  `_ccf_groups._group_start`) follows the causes from when each member was
-  last known up (`_ccf_groups._known_up`), as the simulation draws its own
-  cause's life from then and each shared cause's last strike before 0
-  (`_event_loop._past_strikes`, the `CAUSE_START` stream): a change to one
-  goes into the other; `test_ccf_general.py` checks them. The long run is
+  for `TAIL`). What is known of a group's members before 0 is said in one
+  place (`_ccf_groups._past`: put into service, last known up, found failed),
+  and a group started from their states is the causes followed from the
+  earliest time one was last known up, keeping at each test what agrees with
+  its finding (`_Hidden.started`): what was found of one says how likely the
+  others have failed. The simulation draws each member's own cause's life
+  from when it was last known up, and which members the shared causes have
+  struck from the same function on a chain of those causes alone
+  (`_ccf_groups._struck_before`, one draw a group of the `CAUSE_START`
+  stream). `test_ccf_findings.py` checks both against the causes counted out,
+  and `test_ccf_general.py` what follows from there. The long run is
   the period between tests repeated until its largest relative change stops
   falling (`OverTime._until_it_repeats`): settled if that is under 1e-9, and
   refused by name if it is not, never a period taken as the last. The step

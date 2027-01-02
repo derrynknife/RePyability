@@ -754,7 +754,7 @@ def tested_with_common_causes(rng):
         rates = own = {name: 1 / a_mean(rng) for name in members}
         model, shared = shocks(rng, members, 1 / mean)
         causes = [*((0.0, (name,)) for name in members), *shared]
-    units, given, state, known = {}, {}, {}, {}
+    units, given, state, known, served = {}, {}, {}, {}, {}
     for i, name in enumerate(members):
         first = every * (i + 1) // len(members) if staggered else every
         since = 0
@@ -763,7 +763,7 @@ def tested_with_common_causes(rng):
             first = every - since
             age = float(since if rng.random() < 0.6 else rng.integers(every))
             state[name] = NodeState(age=age, since_scheduled=float(since))
-            known[name] = min(age, float(since))
+            known[name], served[name] = min(age, float(since)), age
         if timing == "fixed":
             tested = (every, first, max(1, int(length or 0)), found, full)
             if length is None:
@@ -785,7 +785,9 @@ def tested_with_common_causes(rng):
             given[name] = dataclasses.replace(
                 given[name], tested=(every, every, *given[name].tested[2:])
             )
-    group = Struck(units, tuple(causes[len(members) :]), given, known)
+    group = Struck(
+        units, tuple(causes[len(members) :]), given, known, served=served
+    )
     plain = [Alone(n, a_plain_unit(rng)) for n in names if n not in members]
     diagram = Diagram(
         [group, *plain],
@@ -804,6 +806,87 @@ def common_causes_tested(rng):
     diagram, times, length = tested_with_common_causes(rng)
     new = diagram.state is None
     yield from compared(diagram, times, long_run=new, tells=not length)
+
+
+@drawn(HOW)
+def common_causes_found(rng):
+    """Two or three units whose failures are hidden until a test finds them,
+    and which a common cause can fail together, one or two of them now under
+    repair as a test found them failed, and the others long in service or put
+    in since: how likely those are to have failed as well, and what follows."""
+    names, edges, votes = a_shape(rng, 2, 3)
+    mean = a_mean(rng)
+    every = max(20, int(mean * 10 ** rng.uniform(-1, 0.5)))
+    # (Over by the next test, as the package asks for a unit's own events; or
+    # longer, where its repair may be under way for longer than that.)
+    slow = rng.random() < 0.5
+    repair = steady(
+        1 / (every * 10 ** rng.uniform(*((-0.7, 0.3) if slow else (-3, -1.6))))
+    )
+    if rng.random() < 0.7:
+        model, shares = a_model(rng, names)
+        rates = dict.fromkeys(names, 1 / mean)
+        causes = [(share / mean, struck) for share, struck in shares]
+        own = {name: shares[i][0] / mean for i, name in enumerate(names)}
+    else:
+        rates = own = {name: 1 / a_mean(rng) for name in names}
+        model, shared = shocks(rng, names, 1 / mean)
+        causes = [*((0.0, (name,)) for name in names), *shared]
+    failed = list(rng.permutation(len(names)))[: int(rng.integers(1, 3))]
+    units, given, state = {}, {}, {}
+    known, served, found = {}, {}, {}
+    for i, name in enumerate(names):
+        since = float(rng.integers(every))
+        # Long in service, or put in since about its last test.
+        long = rng.random() < 0.7
+        age = float(3 * every if long else rng.integers(1, every))
+        if i in failed:
+            # Found by its last test, or between two; by its last test but
+            # one, where its repair has missed the last.
+            by = rng.choice(["test", "between", *(["before"] if slow else [])])
+            down_for = {
+                "test": since,
+                "between": since * float(rng.integers(4)) / 4,
+                "before": since + every,
+            }[by]
+            last = since if by == "between" else down_for + every
+            if by == "between" and down_for == since:
+                last = since + every
+            age = float(3 * every if long else down_for + 1 + rng.integers(20))
+            state[name] = NodeState(
+                age=age,
+                alive=False,
+                down_for=down_for,
+                since_scheduled=since,
+            )
+            found[name] = down_for
+        else:
+            last = since
+            state[name] = NodeState(age=age, since_scheduled=since)
+        known[name], served[name] = min(age, last), age
+        tested = (every, every - int(since), None, 1.0, 1)
+        units[name] = Unit(steady(own[name]), repair, tested=tested)
+        given[name] = Unit(
+            steady(rates[name]), repair, tested=(every, every, None, 1.0, 1)
+        )
+    group = Struck(
+        units,
+        tuple(causes[len(names) :]),
+        given,
+        known,
+        tuple(found),
+        served,
+        found,
+    )
+    diagram = Diagram(
+        [group],
+        edges,
+        votes,
+        options={"ccf_groups": [CCFGroup(list(names), model)]},
+        state=state,
+    )
+    times = drawn_times(rng, on_dates(mean, every), 1)
+    yield from compared(diagram, times, long_run=False, tells=True)
 
 
 @drawn(HOW)

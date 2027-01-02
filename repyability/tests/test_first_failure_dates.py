@@ -444,7 +444,7 @@ STATES = {
     },
     "from a date that is due": {
         "a": NodeState(age=300.0, since_scheduled=500.0),
-        "b": NodeState(start_probability=0.3, since_scheduled=100.0),
+        "b": NodeState(age=0.0, start_probability=0.3, since_scheduled=100.0),
     },
 }
 

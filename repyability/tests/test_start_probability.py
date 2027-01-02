@@ -103,6 +103,14 @@ def sure(one) -> NodeState:
 
 def fails(one) -> NodeState:
     """The state a component is in if it does not start."""
+    return replace(one, start_probability=0.0)
+
+
+def given_down(one) -> NodeState:
+    """Down from 0, its repair just begun, as one that does not start is. (But
+    a hidden failure that a state gives was found, which says how likely the
+    others of a common-cause group are to have failed unseen: see
+    ``test_ccf_findings.py``.)"""
     return NodeState(alive=False, since_scheduled=one.since_scheduled)
 
 
@@ -239,7 +247,7 @@ def hidden():
     )
     return rbd, {
         "a": NodeState(age=250.0, since_scheduled=30.0, start_probability=0.9),
-        "b": NodeState(age=40.0, start_probability=0.85),
+        "b": NodeState(age=40.0, since_scheduled=40.0, start_probability=0.85),
     }
 
 
@@ -529,7 +537,7 @@ def test_one_sure_not_to_start_is_down(kind):
     see ``test_the_state``.)"""
     rbd, state = KINDS[kind]()
     never = changed(state, lambda s: replace(s, start_probability=0.0))
-    down = changed(state, fails)
+    down = changed(state, given_down)
     for call in (
         lambda s: rbd.point_unavailability(TIMES, state=s),
         lambda s: rbd.expected_events(T, state=s),
@@ -802,7 +810,7 @@ def test_a_simulation_is_the_one_from_the_states_it_drew(kind):
     # One sure not to start is down.
     never = changed(state, lambda s: replace(s, start_probability=0.0))
     down = rbd.simulate_timelines(
-        T, mc_samples=n, seed=11, state=changed(state, fails)
+        T, mc_samples=n, seed=11, state=changed(state, given_down)
     )
     run = rbd.simulate_timelines(T, mc_samples=n, seed=11, state=never)
     assert run.system == down.system
@@ -818,7 +826,8 @@ def test_who_starts_is_drawn_by_the_chances():
     run = rbd.simulate_timelines(T, mc_samples=n, seed=3, state=state)
     up = np.array([run.components[name].up for name in state])
     for chance, one in joint(state):
-        drawn = np.all(up.T == [s.alive for s in one.values()], axis=1).mean()
+        starts = [s.start_probability > 0.0 for s in one.values()]
+        drawn = np.all(up.T == starts, axis=1).mean()
         spread = math.sqrt(chance * (1.0 - chance) / n)
         assert abs(drawn - chance) < 4.0 * spread
     k = int(np.argmin(up[0]))

@@ -11406,7 +11406,9 @@ class RepairableRBD(RBD):
             ``"random"`` (the default) or ``"sobol"`` (see
             ``mean_availability_uncertainty``).
         state : dict or str, optional
-            The components' current states, as for ``point_availability``.
+            The components' current states, as for ``point_availability``,
+            but none that gives a unit a model of its own, which the draws
+            would take as certain.
 
         Returns
         -------
@@ -11461,7 +11463,8 @@ class RepairableRBD(RBD):
             ``"random"`` (the default) or ``"sobol"``.
         state : dict or str, optional
             The components' current states, as for
-            ``mission_availability``.
+            ``mission_availability``, but none that gives a unit a model of
+            its own, which the draws would take as certain.
 
         Returns
         -------
@@ -11586,7 +11589,8 @@ class RepairableRBD(RBD):
         method : str, optional
             As for ``expected_npv``.
         state : dict or str, optional
-            As for ``expected_npv``.
+            As for ``expected_npv``, but none that gives a unit a model of
+            its own, which the draws would take as certain.
         retire_at : float, optional
             As for ``expected_npv``.
         salvage : float or dict, optional
@@ -11738,7 +11742,9 @@ class RepairableRBD(RBD):
             With ``method="delta"``, ``parameter_sensitivity``'s first
             step.
         state : dict or str, optional
-            For the values over time, the components' current states.
+            For the values over time, the components' current states; none
+            that gives a unit a model of its own, which would be taken as
+            certain.
 
         Returns
         -------

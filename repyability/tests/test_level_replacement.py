@@ -380,7 +380,7 @@ def test_a_level_at_y0_is_a_new_unit(name):
             t, state={"a": NodeState(level=y0, since_scheduled=40.0)}
         ),
         rbd.point_availability(
-            t, state={"a": NodeState(since_scheduled=40.0)}
+            t, state={"a": NodeState(age=0.0, since_scheduled=40.0)}
         ),
         atol=1e-12,
     )
@@ -414,7 +414,7 @@ def test_the_long_run_state_repeats_the_long_run(name):
 STATES = {
     "level": NodeState(level=20.0, since_scheduled=40.0),
     "close to the level": NodeState(level=30.0, since_scheduled=40.0),
-    "new on its phase": NodeState(since_scheduled=40.0),
+    "new on its phase": NodeState(age=0.0, since_scheduled=40.0),
     "in a repair": NodeState(alive=False, down_for=1.0, since_scheduled=40.0),
     "in a replacement": NodeState(
         alive=False, maintenance=True, down_for=1.0, since_scheduled=10.0

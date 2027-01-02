@@ -171,7 +171,7 @@ def test_a_block_renewed_at_a_shut_in_no_time_is_block_replacement():
     x = np.array([10.0, 50.0, 130.0, 777.0])
     # The first renewal at 30, then every 100: block replacement whose
     # last renewal was 70 before 0, of a unit new at 0.
-    state = {"a": NodeState(since_scheduled=70.0)}
+    state = {"a": NodeState(age=0.0, since_scheduled=70.0)}
     np.testing.assert_allclose(
         at_shut.point_availability(x),
         block.point_availability(x, state=state),
@@ -870,7 +870,7 @@ def test_a_state_leaves_the_calendar_of_a_task_at_a_shut_to_the_shut():
     rbd = one(spec={"preventive": {"shutdown": "line"}})
     with pytest.raises(ValueError, match="since_scheduled"):
         rbd.point_availability(
-            10.0, state={"a": NodeState(since_scheduled=5.0)}
+            10.0, state={"a": NodeState(age=5.0, since_scheduled=5.0)}
         )
     # The shut's calendar is from now: the next shut at its offset.
     value = rbd.point_availability(

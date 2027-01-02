@@ -913,15 +913,17 @@ class _Queue(NamedTuple):
         return not (self.shared or self.ties or self.delayed())
 
     def alike(self) -> tuple:
-        """What decides the chain's states: all but the rates."""
+        """What decides the chain's states: neither the rates nor, but where
+        lives depend on each other, which the nodes are (so that the chains
+        with one or another of them held, for the importances, have theirs
+        enumerated once)."""
         return (
             self.crews,
             self.call_when,
-            tuple(self.nodes),
             tuple(map(crew_chain.shape, self.repairs)),
             tuple(self.priorities),
             tuple((struck, group) for struck, _, group in self.shared),
-            None if self.ties is None else self.ties.key(),
+            self.ties and (tuple(self.nodes), self.ties.key()),
         )
 
     def driving(self) -> np.ndarray:
@@ -930,9 +932,9 @@ class _Queue(NamedTuple):
 
     def key(self, most: int) -> Tuple[tuple, tuple]:
         """What the chain is kept under, with at most ``most`` down: what
-        decides its states, and its rates."""
-        rates = tuple(self.failures), tuple(self.repairs), tuple(self.shared)
-        return (self.alike(), most), rates
+        decides its states, and its nodes and their rates."""
+        own = tuple(self.nodes), tuple(self.failures), tuple(self.repairs)
+        return (self.alike(), most), (*own, tuple(self.shared))
 
     def states(self, cache, most: int = 0) -> int:
         """How many states the chain has, with at most ``most`` components
@@ -1040,7 +1042,8 @@ def _cut_chain(rbd, queue: _Queue, states: dict) -> "crew_chain.CrewChain":
 
     if not queue.plain():
         refuse("")
-    kept, key = rbd._cache.kept("crew_moves"), ("most", queue.alike())
+    kept = rbd._cache.kept("crew_moves")
+    key = "most", tuple(queue.nodes), queue.alike()
     if is_nudging() and key in kept:
         # A slope is taken with what is left out the same throughout.
         return queue.solved(rbd._cache, kept[key])

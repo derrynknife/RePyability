@@ -557,9 +557,12 @@ class System:
 
     @property
     def state(self) -> Optional[dict]:
-        """The start, for ``state=``: None from new."""
+        """The start, for ``state=``: None from new. (One that is tested has
+        just been, and next is after an interval.)"""
         ages = {
-            name: NodeState(age=unit.age)
+            name: NodeState(
+                age=unit.age, since_scheduled=0.0 if unit.tested else None
+            )
             for name, unit in self.units.items()
             if unit.age
         }

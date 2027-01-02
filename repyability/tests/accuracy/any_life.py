@@ -423,7 +423,8 @@ def tested_as_a_guarantee_ends(rng):
             }
         },
     )
-    state = {"a": NodeState(age=age)} if age else None
+    now = NodeState(age=age, since_scheduled=0.0)
+    state = {"a": now} if age else None
     soon = (every * (before + 1) - sure) * 10 ** rng.uniform(-3, 0, 4)
     tests = stats.gamma(k * before, scale=takes / k)
     failed, rate = np.transpose([after_tests(law, tests, y) for y in soon])
@@ -462,11 +463,11 @@ def _chance_down(works, names, chances):
 
 class _Tested:
     """A unit of ``life`` tested at ``tests`` (rising, the first after 0),
-    in service at 0 at ``age``, and renewed in no time by the test that
-    finds it failed."""
+    in service at 0 at ``age``, last known to work ``known`` before 0, and
+    renewed in no time by the test that finds it failed."""
 
-    def __init__(self, life, tests, age=0.0):
-        self.life, self.age = life, age
+    def __init__(self, life, tests, age=0.0, known=0.0):
+        self.life, self.age, self.known = life, age, known
         self.times = np.r_[0.0, tests]
         # The chance that each test puts in a new unit: one put in before
         # it, failed since the test before.
@@ -481,7 +482,9 @@ class _Tested:
         has failed by ``t``."""
         by = _failed(self.life, t - self.times[:j])
         if j and self.age:
-            before, now = _failed(self.life, self.age + np.r_[0.0, t])
+            before, now = _failed(self.life, self.age + np.r_[-self.known, t])
+            if self.known == self.age:
+                before = 0.0  # (Put in since its last test, perhaps dead.)
             by[0] = (now - before) / (1 - before)
         return by
 
@@ -532,21 +535,22 @@ def tested_systems(rng):
     aged = rng.random() < 0.4
     for name, life in lives.items():
         age = float(1000 * rng.uniform(0.1, 1.5)) if aged else 0.0
-        state[name] = NodeState(age=age)
+        since = every - first[name]
+        state[name] = NodeState(age=age, since_scheduled=since)
         tests = np.arange(first[name], end, every)
-        units[name] = _Tested(life, tests, age)
+        units[name] = _Tested(life, tests, age, min(age, since))
     nodes |= {vote: PerfectReliability for vote in votes}
     rbd = RepairableRBD(edges, nodes, k=votes)
 
-    # Between tests the system only fails; and a unit put in at a test may
-    # be dead on arrival.
+    # Between tests the system only fails; and a unit put in at a test (or
+    # new at 0) may be dead on arrival.
     stops = np.unique(np.concatenate([u.times for u in units.values()]))
     failures = 0.0
     for a, b in zip(stops, np.r_[stops[1:], end]):
         at = {n: u.down(a) for n, u in units.items()}
         failures += chance_down(
             {n: u.down(b, before=True) for n, u in units.items()}
-        ) - (chance_down(at) if a else 0.0)
+        ) - (chance_down(at) if a or aged else 0.0)
         for name, unit in units.items():
             if a and a in unit.times:
                 put = unit.put[np.searchsorted(unit.times, a)]
