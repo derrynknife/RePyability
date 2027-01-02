@@ -405,6 +405,24 @@ and tested against).
   wears is taken by its mean where `_crews._by_their_means` allows it, in the
   long run alone. `test_sweeps.py` and `test_crews_longest_queues.py` check
   these against whole chains and closed forms.
+- **Parts that wear and affect one another have one chain, the first
+  failure's, carried on through the system's failures** (`_worn_chain`, on
+  `_any_lives`): components that share crews (`WornChain.of`, a `CrewChain` of
+  the long run to all that asks for one) and those tied together or struck
+  together (`_tied_chain.built_here`). An analysis never asks it for a rate: it
+  gives what each state counts for and what each move counts for (`Columns`),
+  and a member fails as often as the moves that fail it are made
+  (`_ccf_chain.Moves`). A value is the second of the first two levels that
+  agree to `RTOL`; over a sum, `paces` takes the level that the sum needs. The
+  long run is judged by the chances that the members of a minimal cut set are
+  down together, and state by state only for what asks for each (`each=True`).
+  What is refused before anything is solved is in `require`; what does not
+  settle is a `NotSettled`, and every such route says `may_refuse`
+  (`_curves.worn_together`). What simulates by default does not take it over
+  time (`slow_over_time`). `test_worn_chain.py` checks it against chains
+  written out, integrals and the simulation, and the accuracy problems
+  `parts_that_wear_and_need_others` and `crews_and_shocks_of_any_lives` against
+  every state followed.
 - **The repair crews' Markov chain (`repyability/rbd/_crew_chain.py`)
   copies the simulation's queue (`_events._Crews`)**: which waiting job a free crew
   takes, and how instant jobs pass through, and when a call-out crew
