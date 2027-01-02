@@ -510,8 +510,6 @@ def test_the_route_says_the_expected_values_need_no_simulation():
     for name in ("availability", "cost"):
         assert "mission_availability, expected_events" in own[name].reason
         assert "by default a run's means are theirs" in (own[name].reason)
-    # Weibull lives sharing a crew have no exact values over a window.
-    assert (
-        "mission_availability"
-        not in crewed().analysis_routes()["availability"].reason
-    )
+    # Weibull lives sharing a crew have theirs worked out when asked for.
+    reason = crewed().analysis_routes()["availability"].reason
+    assert "a run's means are not these" in reason
