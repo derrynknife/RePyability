@@ -450,18 +450,46 @@ def test_it_needs_crews():
         pair(None, call_out={"when_waiting": 1, "delay": -2.0})
 
 
-def test_what_the_chain_has_no_stages_for_is_refused_and_simulated():
-    for delay in (4.0, surv.LogNormal.from_params([1.0, 0.5]), G([2.5, 1.0])):
-        rbd = pair(delay)
-        routes = rbd.analysis_routes()
-        for method in ("mean_availability", "first_failure_sf"):
-            assert routes[method].route != r.EXACT
-        with pytest.raises(NotImplementedError, match="crew_delay in stages"):
-            rbd.mean_availability()
-        assert routes["availability"].route == r.SIMULATED
-    own = pair(None, call_out={"when_waiting": 1, "delay": 4.0})
-    with pytest.raises(NotImplementedError, match="call_out's 'delay'"):
-        own.mean_availability()
+@pytest.mark.parametrize("per", ["job", "call", "call-out"])
+def test_a_delay_of_any_kind_is_followed(per):
+    """Three stages, as a time that does not say so, against the chain that
+    has them; and a repair that is exponential, whose crew takes a fixed time
+    to come, against the cycle of a pair by hand."""
+    unsaid = surv.MixtureModel.from_params(
+        surv.Gamma, [[3.0, 0.5]] * 2, [0.5, 0.5]
+    )
+
+    def of(delay):
+        if per == "call-out":
+            return pair(None, call_out={"when_waiting": 1, "delay": delay})
+        return pair({"time": delay, "per": per})
+
+    rbd, right = of(unsaid), of(G([3.0, 0.5]))
+    routes = rbd.analysis_routes()
+    for method in ("mean_availability", "first_failure_sf"):
+        assert routes[method].route == r.NUMERICAL
+    for method, *args in (
+        ("mean_unavailability",),
+        ("system_failure_frequency",),
+        ("mission_unavailability", 200.0),
+        ("point_unavailability", [5.0, 60.0]),
+    ):
+        np.testing.assert_allclose(
+            getattr(rbd, method)(*args),
+            getattr(right, method)(*args),
+            rtol=3e-4,
+        )
+    # From one repair's start to the next, one unit is good as new and the
+    # other down for the delay ``d`` and the repair.
+    d, fails, mends = 4.0, 0.01, 0.1
+    lasts = np.exp(-fails * d) * mends / (mends + fails)
+    down = d + 1 / mends
+    assert pair(d).mean_unavailability() == pytest.approx(
+        (down - (1 - lasts) / fails) / (down + lasts / (2 * fails)), rel=1e-3
+    )
+
+
+def test_an_allocation_takes_a_delay_it_has_stages_for():
     # A redundancy allocation's chain has no delay in it.
     priced = RepairableRBD(
         series("a"),

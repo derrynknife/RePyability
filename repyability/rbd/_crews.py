@@ -488,17 +488,24 @@ def _crew_chain_nodes(rbd) -> list:
 
 def _wears(rbd, held: Collection[Hashable] = ()) -> bool:
     """Whether a life or a repair that the crews' chain follows, of a
-    component that is not ``held``, is not exponential, so that how far it has
-    gone is followed too (``_worn_chain``). (A standby group's units, which it
-    does not follow, are none.)"""
+    component that is not ``held``, is not exponential, or a delay of the crews
+    that come to them has no stages, so that how far it has gone is followed
+    too (``_worn_chain``). (A standby group's units, which it does not follow,
+    are none.)"""
     served = [
-        rbd.components.get(n) for n in _crew_served(rbd) if n not in held
+        rbd.components[node]
+        for node in _crew_served(rbd)
+        if node in rbd.components and node not in held
     ]
-    return any(
+    if any(
         _constant_rate(component.reliability) is None
         or _repair_rate(component.time_to_replace) is None
         for component in served
-        if component is not None
+    ):
+        return True
+    return bool(served) and any(
+        delay is not None and _phase_type.exact(delay) is None
+        for delay in _delays(rbd)
     )
 
 
