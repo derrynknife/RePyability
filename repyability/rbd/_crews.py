@@ -1007,18 +1007,20 @@ def _crew_chain(
     working: Collection[Hashable] = (),
     broken: Collection[Hashable] = (),
     states: Optional[dict] = None,
+    each: bool = False,
 ) -> "crew_chain.CrewChain":
     """The Markov chain of the components the repair crews work on, and
     its long-run distribution (see ``_crew_chain.py``), leaving out the
     nodes held ``working`` or ``broken`` (see ``_queue``). With the
     components' ``states`` at 0, it is to be followed over time from
     there. Where a life or a repair is not exponential, see
-    ``_worn_chain``."""
+    ``_worn_chain``: ``each`` of its states' chances is then as close as
+    those that the system turns on."""
     over_time = states is not None
     _require_covered(rbd, over_time)
     if _wears(rbd, over_time=over_time):
         nodes = [n for n in _crew_chain_nodes(rbd) if n not in working]
-        return _worn().of(rbd, nodes, _can_wait(rbd), broken)
+        return _worn().of(rbd, nodes, _can_wait(rbd), broken, each)
     queue = _queue(rbd, working, broken)
     if queue.states(rbd._cache) <= crew_chain.MOST_STATES:
         return queue.solved(rbd._cache)
@@ -1102,12 +1104,22 @@ class _Cut(NamedTuple):
     beside: float
 
 
-def _cuts(rbd, queue: _Queue) -> Optional[List[_Cut]]:
-    """The diagram's minimal cut sets (and of itself each component of the
-    ``queue`` that is in none); None where there are more than
-    ``_MOST_CUT_SETS``, or the diagram is too meshed to list them. One held
-    is no matter: what is asked is how the system does with it down."""
+def _cut_sets(rbd) -> Optional[List[frozenset]]:
+    """The diagram's minimal cut sets, and of itself each component that the
+    crews work on that is in none; None where there are more than
+    ``_MOST_CUT_SETS``, or the diagram is too meshed to list them."""
     if rbd._too_meshed() or rbd.count_minimal_cut_sets() > _MOST_CUT_SETS:
+        return None
+    sets = list(map(frozenset, rbd.get_min_cut_sets()))
+    alone = {*_crew_served(rbd)}.difference(*sets)
+    return sets + [frozenset([node]) for node in alone]
+
+
+def _cuts(rbd, queue: _Queue) -> Optional[List[_Cut]]:
+    """The ``_cut_sets`` beside the ``queue``. One held is no matter: what is
+    asked is how the system does with it down."""
+    sets = _cut_sets(rbd)
+    if sets is None:
         return None
     # (Repaired at once, a component is never found down.)
     place = {
@@ -1120,10 +1132,6 @@ def _cuts(rbd, queue: _Queue) -> Optional[List[_Cut]]:
         for node, component in rbd.components.items()
         if node not in _crew_served(rbd)
     }
-    sets = list(map(frozenset, rbd.get_min_cut_sets()))
-    sets += [
-        frozenset([node]) for node in set(place) - frozenset().union(*sets)
-    ]
     return [
         _Cut(
             members,
@@ -1172,18 +1180,19 @@ def _rarest(chain, cuts: List[_Cut]) -> float:
 
 
 def _chain_probabilities(
-    rbd, working_nodes, broken_nodes
+    rbd, working_nodes, broken_nodes, each: bool = False
 ) -> Tuple[dict, np.ndarray]:
     """With limited repair crews, every node's availability in each
     state of their Markov chain (1 or 0 for the components the crews
     work on and those held working or broken, and a nested RBD's own
     long-run availability, as it has crews of its own), and the states'
-    long-run probabilities: the long-run values are then averages over
-    the states, as over the times of ``_long_run_grid``."""
+    long-run probabilities (``each`` of them as close: see ``_crew_chain``):
+    the long-run values are then averages over the states, as over the times
+    of ``_long_run_grid``."""
     working_nodes = set(working_nodes or ())
     broken_nodes = set(broken_nodes or ())
     rbd._validate_node_overrides(working_nodes, broken_nodes)
-    chain = _crew_chain(rbd, working_nodes, broken_nodes)
+    chain = _crew_chain(rbd, working_nodes, broken_nodes, each=each)
     size = len(chain.probabilities)
     out: dict = {
         node: chain.up[:, k].astype(float)
@@ -1243,8 +1252,10 @@ def crew_states(
     """See ``RepairableRBD.crew_states``."""
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     _require_each_state(rbd)
-    availability, probabilities = _chain_probabilities(rbd, working, broken)
-    chain = _crew_chain(rbd, working, broken)
+    availability, probabilities = _chain_probabilities(
+        rbd, working, broken, each=True
+    )
+    chain = _crew_chain(rbd, working, broken, each=True)
     return CrewStates(
         availability,
         probabilities,

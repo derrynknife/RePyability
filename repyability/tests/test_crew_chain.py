@@ -10,7 +10,7 @@ import pytest
 import surpyval as surv
 
 from repyability import CCFGroup, PerfectReliability, RepairableRBD, Shocks
-from repyability.rbd import _crew_chain
+from repyability.rbd import _crew_chain, _crews
 from repyability.rbd import routes as r
 
 E, W, L = (
@@ -413,49 +413,77 @@ def test_lives_that_wear_agree_with_the_simulation():
     assert interval.lower <= rbd.mean_availability() <= interval.upper
 
 
+def two_that_wear(changes=None, **options):
+    """Two alike units of Weibull lives in parallel, with one crew (the first
+    of them with ``changes``)."""
+    spec = {"reliability": W([50, 2]), "repairability": E([0.2])}
+    return RepairableRBD(
+        [("s", n) for n in "ab"] + [(n, "t") for n in "ab"],
+        {"a": {**spec, **(changes or {})}, "b": dict(spec)},
+        repair_crews=1,
+        **options,
+    )
+
+
 @pytest.mark.parametrize(
     "changes, options, why",
     [
         ({"repairability": E([0.5])}, {}, "not all at one rate"),
         ({"priority": 1}, {}, "a priority"),
-        ({"reliability": W([50, 2], f0=0.1)}, {}, "dead on arrival"),
         ({"reliability": W([50, 2], lfp_p=0.9)}, {}, "some units never fail"),
         ({}, {"call_out": {"when_waiting": 1, "fee": 1.0}}, "call another"),
         ({}, {"crew_delay": E([1.0])}, "take time to come"),
         (
             {},
-            {"ccf_groups": CCFGroup(["b", "c"], Shocks(0.002, 0.5))},
+            {"ccf_groups": CCFGroup(["a", "b"], Shocks(0.002, 0.5))},
             "together",
         ),
     ],
 )
-def test_lives_that_wear_need_repairs_of_one_kind(changes, options, why):
-    spec = {"reliability": W([50, 2]), "repairability": E([0.2])}
-    rbd = RepairableRBD(
-        [("s", n) for n in "abc"] + [(n, "t") for n in "abc"],
-        {"a": {**spec, **changes}, "b": dict(spec), "c": dict(spec)},
-        repair_crews=1,
-        **options,
-    )
-    with pytest.raises(NotImplementedError, match=why) as error:
+def test_lives_whose_means_are_not_enough_are_followed(changes, options, why):
+    # (test_worn_chain.py holds the values to chains written out.)
+    rbd = two_that_wear(changes, **options)
+    assert why in _crews._more_than_means(rbd, [None, None])
+    route = rbd.analysis_routes()["mean_availability"]
+    assert route.route == r.NUMERICAL and _crews.WEARING in route.reason
+    assert 0.95 < rbd.mean_availability() <= 1.0
+
+
+def test_lives_that_wear_with_units_dead_on_arrival_are_refused():
+    rbd = two_that_wear({"reliability": W([50, 2], f0=0.1)})
+    with pytest.raises(NotImplementedError, match="dead on arrival") as error:
         rbd.mean_availability()
-    assert "exponential lives" in str(error.value)
     route = rbd.analysis_routes()["mean_availability"]
     assert route.route == r.REFUSED and route.reason == str(error.value)
 
 
-def test_lives_that_wear_are_not_followed_over_time():
-    spec = {"reliability": W([50, 2]), "repairability": E([0.2])}
-    rbd = RepairableRBD(
-        [("s", n) for n in "ab"] + [(n, "t") for n in "ab"],
-        {"a": dict(spec), "b": dict(spec)},
-        repair_crews=1,
-    )
-    assert rbd.analysis_routes()["mean_availability"].route == r.EXACT
-    with pytest.raises(NotImplementedError, match="over time") as error:
-        rbd.point_availability(10.0)
-    route = rbd.analysis_routes()["point_availability"]
-    assert route.route == r.REFUSED and route.reason == str(error.value)
+def test_the_means_give_what_following_the_lives_does(monkeypatch):
+    def asked():
+        rbd = two_that_wear()
+        return (
+            rbd.analysis_routes()["mean_availability"].route,
+            rbd.mean_unavailability(),
+            rbd.system_failure_frequency(),
+        )
+
+    route, *by_means = asked()
+    monkeypatch.setattr(_crews, "_more_than_means", lambda *args: "said so")
+    other, *followed = asked()
+    assert (route, other) == (r.EXACT, r.NUMERICAL)
+    assert followed == pytest.approx(by_means, rel=2e-4)
+    assert followed != by_means
+
+
+def test_lives_that_wear_are_followed_over_time():
+    # Their means give the long run alone.
+    rbd = two_that_wear()
+    routes = rbd.analysis_routes()
+    assert routes["mean_availability"].route == r.EXACT
+    assert routes["point_availability"].route == r.NUMERICAL
+    down = rbd.point_unavailability([10.0, 5_000.0])
+    # (Two Weibull lives by 10, of chance 0.0392 each, mostly repaired.)
+    assert 0.0 < down[0] < 0.0392**2
+    assert down[1] == pytest.approx(rbd.mean_unavailability(), rel=1e-3)
 
 
 def test_a_chain_too_large_to_solve_is_refused():

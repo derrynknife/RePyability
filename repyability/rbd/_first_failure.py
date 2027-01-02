@@ -1709,6 +1709,7 @@ def _settled(
         rtol,
         size,
         factored.levels,
+        " (a looser rtol takes them)",
     )
 
 

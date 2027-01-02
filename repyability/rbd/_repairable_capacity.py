@@ -338,7 +338,7 @@ def _long_run_nodes(
     if rbd._crews_couple() or not rbd._joint_groups:
         return (
             *_long_run._long_run_unavailabilities(
-                rbd, working_nodes, broken_nodes
+                rbd, working_nodes, broken_nodes, each=True
             ),
             [],
         )

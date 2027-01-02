@@ -1336,13 +1336,14 @@ def settled(
     rtol: float,
     size: Callable[[np.ndarray], np.ndarray],
     levels: Sequence[Any] = LEVELS,
+    advice: str = "",
 ) -> np.ndarray:
     """The values that ``value`` gives at one of the ``levels`` after
     another, with about how far off each is known to be: each from the first
     at which that is within half of ``rtol * size(values)`` and that agrees
     on it with the level before to within the whole, but for what that one is
     known to be off by. Raise ``NotSettled`` where none does, or a level is
-    too large to work out."""
+    too large to work out, with what its caller may do (``advice``)."""
     out = before = known = np.empty(0)
     left = np.empty(0, dtype=bool)
     short, reached = "", "it could take none"
@@ -1366,8 +1367,7 @@ def settled(
                 return out
             reached = (
                 f"the last two it could take agree to {apart[left].max():.1e} "
-                f"of their size, short of rtol={rtol:g} (a looser rtol takes "
-                "them)"
+                f"of their size, not to {rtol:g}{advice}"
                 if told[left].all()
                 else "so small a chance of lasting so long comes of a few "
                 "long lives, which they do not follow closely enough"

@@ -26,10 +26,14 @@ over those that changing them round would make of it, which are all as
 likely.
 
 Each value is worked out at one of ``_any_lives.LEVELS`` after another, until
-two agree on it to ``RTOL`` of itself.
+two agree on it to ``RTOL`` of itself. Of the long run, which is kept whole,
+these are the chances that components are down together and how often that
+comes about (``WornChain.chain``).
 """
 
 import math
+from collections import Counter
+from itertools import product
 from typing import (
     Any,
     Callable,
@@ -328,7 +332,9 @@ class WornChain:
     (``_first_failure.told_apart``, ``for_ever``), for the ``nodes`` they
     are, whose common-cause groups are ``groups`` many, those ``alike`` to an
     earlier one counted with it. ``crews`` is how many there are without the
-    one called out."""
+    one called out, and ``vital`` the nodes (their places) that have to be
+    down together for anything to come of it: the system's minimal cut sets,
+    say; None where that may be any of them."""
 
     def __init__(
         self,
@@ -339,9 +345,11 @@ class WornChain:
         group_of: Sequence[int],
         crews: int,
         broken: frozenset,
+        vital: Optional[Sequence[Collection[int]]] = None,
     ):
         self.nodes, self.crews, self.broken = nodes, crews, broken
-        self.told, self.units = told, units
+        self.told, self.units, self.alike = told, units, alike
+        self.vital = vital
         #: The common-cause group of each shared cause.
         self.group_of = list(group_of)
         self.groups = 1 + max(group_of, default=-1)
@@ -357,7 +365,7 @@ class WornChain:
         self.why = ""
         #: The last start it was followed from.
         self.start: Optional[Tuple[list, OverTime]] = None
-        self._chain: Optional[CrewChain] = None
+        self._chains: Dict[bool, CrewChain] = {}
 
     def _keys(self, told: Told) -> List[tuple]:
         """Each move with every component told apart, as the chain's own: from
@@ -449,38 +457,103 @@ class WornChain:
         """The chain over time from its long run, in which it stays."""
         return Settled(self.late.runs, self.why)
 
-    def chain(self) -> CrewChain:
-        """The chain in the long run: its states' chances, and its moves at
-        the rates they have then."""
-        if self._chain is not None:
-            return self._chain
-        short = 1.0
+    def _together(self, each: bool) -> List[List[int]]:
+        """The components (places) that may be down together in all that is
+        asked of the long run: those of a ``vital`` set and of its parts, or
+        any of them (``each``). Of those that are alike, which ones is no
+        matter, and it is the first."""
+        kinds: Dict[int, List[int]] = {}
+        for place, kind in enumerate(self.alike):
+            kinds.setdefault(kind, []).append(place)
+        every = [range(len(self.nodes))]
+        found = {
+            many
+            for places in (every if each or self.vital is None else self.vital)
+            for many in product(
+                *(
+                    [(kind, n) for n in range(number + 1)]
+                    for kind, number in sorted(
+                        Counter(self.alike[i] for i in places).items()
+                    )
+                )
+            )
+        }
+        return [
+            [i for kind, n in many for i in kinds[kind][:n]]
+            for many in sorted(found)
+            if any(n for _, n in many)
+        ]
 
-        def value(level: Level) -> Tuple[np.ndarray, np.ndarray]:
-            nonlocal short
-            carried = self.late.at(level)
-            short = carried.short
-            chances, often = carried.for_ever()
-            states, moves = self.late.runs.shares
-            out = np.concatenate([chances @ states, often @ moves])
-            return out, np.zeros(out.shape)
-
-        count = len(self.index)
-
-        def least() -> np.ndarray:
-            made = np.full(len(self.moves), _LEAST / short)
-            return np.concatenate([np.full(count, _LEAST), made])
-
-        got = _any_lives.settled(
-            value, RTOL, lambda got: np.maximum(np.abs(got), least())
+    def _asked(self, each: bool) -> Tuple[np.ndarray, np.ndarray]:
+        """What the long run is asked for, by what each of its states, and
+        each of its moves, counts for in it (rows; and a column for each value
+        of the one and of the other): the chance that components are down
+        ``_together``, and how often each component, or shared cause, makes
+        that so; that the call-out crew is there, and how often it is called;
+        and the chance of ``each`` state."""
+        source, target, whose, calls = self._made()
+        down = ~self.up()
+        fails = np.array([move[3] is not None for move in self.moves])
+        states = [
+            np.array([len(serving) > self.crews for serving, _ in self.index])
+        ]
+        moves = [calls]
+        for these in self._together(each):
+            within = down[:, these].all(axis=1)
+            states.append(within)
+            made = fails & within[target] & ~within[source]
+            moves += [made & (whose == by) for by in np.unique(whose[made])]
+        if each:
+            states += list(np.eye(len(self.index)))
+        return (
+            np.stack(states, axis=1).astype(float),
+            np.stack(moves, axis=1).astype(float),
         )
-        probabilities, often = got[:count], got[count:]
-        probabilities = np.maximum(probabilities, 0.0)
-        probabilities /= probabilities.sum()
+
+    def _made(self) -> Tuple[np.ndarray, ...]:
+        """Of each move, from and to which state it is, whose it is and how
+        many times it calls the call-out crew (see ``_keys``)."""
         source, target, whose, calls = (
             np.array([move[k] for move in self.moves], dtype=kind)
             for k, kind in ((0, int), (1, int), (2, int), (4, float))
         )
+        return source, target, whose, calls
+
+    def chain(self, each: bool = True) -> CrewChain:
+        """The chain in the long run: its states' chances, and its moves at
+        the rates they have then, of a level which the one before agrees with
+        on all that the system turns on, or on ``each`` of the chances."""
+        each = each or self.vital is None
+        if each not in self._chains:
+            self._chains[each] = self._settled(each)
+        return self._chains[each]
+
+    def _settled(self, each: bool) -> CrewChain:
+        """See ``chain``."""
+        of_states, of_moves = self._asked(each)
+        probabilities = often = sizes = np.empty(0)
+
+        def value(level: Level) -> Tuple[np.ndarray, np.ndarray]:
+            nonlocal probabilities, often, sizes
+            carried = self.late.at(level)
+            chances, made = carried.for_ever()
+            states, moves = self.late.runs.shares
+            probabilities, often = chances @ states, made @ moves
+            sums = probabilities @ of_states, often @ of_moves
+            sizes = np.concatenate(
+                [
+                    np.maximum(np.abs(sums[0]), _LEAST),
+                    np.maximum(np.abs(sums[1]), _LEAST / carried.short),
+                ]
+            )
+            out = np.concatenate(sums)
+            return out, np.zeros(out.shape)
+
+        _any_lives.settled(value, RTOL, lambda got: sizes)
+        count = len(self.index)
+        probabilities = np.maximum(probabilities, 0.0)
+        probabilities /= probabilities.sum()
+        source, target, whose, calls = self._made()
         causes = [move[3] for move in self.moves]
         # (Those that fail on their own come first among the causes.)
         place = {cause: k for k, cause in reversed([*enumerate(self.causes)])}
@@ -490,7 +563,7 @@ class WornChain:
         rates = np.where(np.isfinite(rates), rates, 0.0)
         states = tuple(self.index)
         up = self.up()
-        self._chain = CrewChain(
+        return CrewChain(
             self.nodes,
             up,
             probabilities,
@@ -507,7 +580,6 @@ class WornChain:
             calls,
             worn=self,
         )
-        return self._chain
 
 
 class OverTime:
@@ -785,6 +857,8 @@ def _built(rbd, nodes: list, broken: frozenset) -> WornChain:
         rbd, nodes, {}, broken, for_ever=True
     )
     _, shared = _first_failure.causes(rbd, nodes)
+    cuts = _crews._cut_sets(rbd) if rbd._crews_couple() else None
+    place = {node: k for k, node in enumerate(nodes)}
     return WornChain(
         tuple(nodes),
         units,
@@ -793,6 +867,7 @@ def _built(rbd, nodes: list, broken: frozenset) -> WornChain:
         [group for _, _, group in shared],
         rbd.repair_crews if rbd._crews_couple() else len(nodes),
         broken,
+        cuts and [[place[n] for n in cut if n in place] for cut in cuts],
     )
 
 
@@ -843,16 +918,23 @@ def require(rbd, nodes: list, refuse: Callable[[str], None]) -> None:
         refuse(f"{error}, with lives or repairs that are not exponential")
 
 
-def of(rbd, nodes: list, why: str, broken: Collection[Any] = ()) -> CrewChain:
+def of(
+    rbd,
+    nodes: list,
+    why: str,
+    broken: Collection[Any] = (),
+    each: bool = True,
+) -> CrewChain:
     """The chain of the ``nodes``, whose lives or repairs are not all
     exponential (``require``), in the long run, with those ``broken`` held
-    down (and left out). Raise ``NotSettled``, saying ``why`` they have a
-    chain, if it cannot be worked out."""
+    down (and left out), close on ``each`` of its states' chances or on what
+    the system turns on (``WornChain.chain``). Raise ``NotSettled``, saying
+    ``why`` they have a chain, if it cannot be worked out."""
     left = [node for node in nodes if node not in broken]
     try:
         worn = _kept(rbd, left, frozenset(broken))
         worn.why = why
-        return worn.chain()
+        return worn.chain(each)
     except (Unaffordable, NotSettled) as error:
         raise _unsettled(why, "long run", error) from None
 
@@ -862,19 +944,24 @@ def _unsettled(why: str, what: str, error: Exception) -> NotSettled:
     out, for the ``error``."""
     return NotSettled(
         f"{why}, and the {what} of their chain could not be worked out: "
-        f"{error} Simulate the system with availability() or cost()."
+        f"{str(error).rstrip('.')}. Simulate the system with availability() "
+        "or cost()."
     )
 
 
 def started(rbd, chain: CrewChain, states: dict) -> OverTime:
     """The ``chain`` over time, from its components' ``states``. Raise
-    ``KeyError`` if it never comes to them."""
+    ``KeyError`` if it never comes to them, and ``NotSettled`` if it cannot be
+    followed."""
     worn, nodes = chain.worn, list(chain.nodes)
     starts = [states.get(node) for node in nodes]
     if worn.start is None or worn.start[0] != starts:
-        units, told = _first_failure.told_apart(
-            rbd, nodes, states, worn.broken
-        )
+        try:
+            units, told = _first_failure.told_apart(
+                rbd, nodes, states, worn.broken
+            )
+        except Unaffordable as error:
+            raise _unsettled(worn.why, "states over time", error) from None
         alike = _first_failure.alike_to(rbd, nodes, states, anywhere=True)
         runs = worn.followed(units, told, alike)
         worn.start = starts, OverTime(runs, worn.why)

@@ -1302,20 +1302,21 @@ def _node_at(rbd, node, times: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def _long_run_unavailabilities(
-    rbd, working_nodes, broken_nodes
+    rbd, working_nodes, broken_nodes, each: bool = False
 ) -> Tuple[dict, dict, np.ndarray]:
     """``_long_run_probabilities``, with every node's unavailability
     too (at each time of ``_long_run_grid``, or in each state of the
     repair crews' Markov chain), each worked out in its own right, so
-    that the system's unavailability keeps a small one's precision."""
+    that the system's unavailability keeps a small one's precision.
+    (``each`` of the chain's states is asked for: ``_crews._crew_chain``.)"""
     probabilities, failures, weights, _ = _long_run_points(
-        rbd, working_nodes, broken_nodes
+        rbd, working_nodes, broken_nodes, each
     )
     return probabilities, failures, weights
 
 
 def _long_run_points(
-    rbd, working_nodes, broken_nodes
+    rbd, working_nodes, broken_nodes, each: bool = False
 ) -> Tuple[dict, dict, np.ndarray, Optional[np.ndarray]]:
     """``_long_run_unavailabilities``, and each point's time's position
     in ``_long_run_grid``, or None in the states of the repair crews'
@@ -1323,11 +1324,11 @@ def _long_run_points(
     time and a combination of their states.)"""
     if rbd._crews_couple():
         probabilities, weights = _crews._chain_probabilities(
-            rbd, working_nodes, broken_nodes
+            rbd, working_nodes, broken_nodes, each
         )
         forced = set(working_nodes or ()) | set(broken_nodes or ())
         chain = _crews._crew_chain(
-            rbd, working_nodes or (), broken_nodes or ()
+            rbd, working_nodes or (), broken_nodes or (), each=each
         )
         # In each state a node in the chain, or held working or broken,
         # is up or down for certain: one less it is exact.
