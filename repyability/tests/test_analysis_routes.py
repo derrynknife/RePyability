@@ -1708,8 +1708,12 @@ def test_the_readme_says_what_is_simulated():
                     "mean_availability",
                     "birnbaum_importance",
                     "point_availability",
-                    "expected_cost",
                 )
+            ),
+            (
+                repairable["common cause, log-normal repairs"],
+                "expected_cost",
+                "numerical",
             ),
             (repairable["shocks, tested"], "availability", "simulated"),
             (repairable["shocks, tested"], "point_availability", "refused"),
