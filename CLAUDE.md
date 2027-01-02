@@ -391,6 +391,20 @@ and tested against).
   updated. The layout (`first_rows`, `block_width`, `BLOCK_DRAWS`,
   `MAX_WIDTH`, a chunk's rows) only affects speed: `test_streams.py`
   checks it changes nothing.
+- **The crews' chain is enumerated once and solved by sweeps**
+  (`_crew_chain.Moves`, `_sweeps.Sweeps`): which transitions there are turns
+  on no rate, so a diagram with a rate moved takes them over
+  (`_sensitivity`'s `_REUSED`), and no probability is a difference. Past
+  `MOST_STATES` its longest queues are left out (`_crews._cut_chain`): what
+  that may put a probability off by is `CrewChain.missed` (the argument is in
+  `_crew_chain`'s text), held to `_MAY_MISS` of the rarest event that a value
+  turns on (`_crews._rarest`), times how far a start other than the long run
+  is from it. What asks for each state by itself (`crew_states`, a capacity)
+  calls `_require_whole_chain`. The long-run slopes in every rate come from
+  one more solution (`CrewChain.slopes`, `_sensitivity._Waiting`). A life that
+  wears is taken by its mean where `_crews._by_their_means` allows it, in the
+  long run alone. `test_sweeps.py` and `test_crews_longest_queues.py` check
+  these against whole chains and closed forms.
 - **The repair crews' Markov chain (`repyability/rbd/_crew_chain.py`)
   copies the simulation's queue (`_events._Crews`)**: which waiting job a free crew
   takes, and how instant jobs pass through, and when a call-out crew

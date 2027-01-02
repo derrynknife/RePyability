@@ -812,6 +812,10 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
         ),
         ("Limited repair crews", "one repair crew"),
         (
+            "Limited repair crews, repairs at one rate",
+            "one repair crew, lives that wear",
+        ),
+        (
             "Limited repair crews, asked for after a delay",
             "a delay before a limited crew",
         ),

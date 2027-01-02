@@ -140,7 +140,10 @@ With independent components it is the component's own chance of having failed
 slope of a chance of one in a billion keeps its digits
 ([Accuracy](../accuracy.md) says what a slope is measured against). Of several
 times asked for together, one whose small chance is lost beside the later ones
-is worked out again without them.
+is worked out again without them. With limited repair crews, one more solution
+of the crews' Markov chain gives the slope of the long-run availability in
+every rate of it at once, so that it takes no longer for many components than
+for one.
 
 Some slopes do not exist. The valves still in their first life are replaced
 at 80 days, all at once, and any change of the interval moves that day past

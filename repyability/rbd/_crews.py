@@ -45,16 +45,20 @@ from repyability.rbd import (
 from repyability.rbd._common import (
     _constant_rate,
     _repair_rate,
+    _safe_mean,
 )
+from repyability.rbd._covariate_schedule import is_scheduled
 from repyability.rbd._events import (
     _Unit,
 )
-from repyability.rbd._model_utils import is_nudging
+from repyability.rbd._from_zero import _NEGLIGIBLE
+from repyability.rbd._model_utils import is_nudging, never_fails
 from repyability.rbd._phase_type import Phases
 from repyability.rbd.ccf import Shocks
 from repyability.rbd.dependencies import Ties
 from repyability.rbd.results import CrewJob, CrewStates
 from repyability.rbd.routes import Refused
+from repyability.utils.vectors import WITHIN
 
 #: How far off a chain that leaves out its longest queues may put any
 #: probability, as a share of that of the rarest event a value of the system
@@ -444,9 +448,10 @@ def _no_crew_chain(rbd, why: str) -> NoReturn:
 def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
     """The failure and repair rates (``inf`` for an instant repair) of
     the components the repair crews work on, for their Markov chain
-    (see ``_crew_chain.py``). Raise if the chain does not cover them:
-    scheduled maintenance or inspection, or a life or repair time that is
-    not exponential."""
+    (see ``_crew_chain.py``): of a life that is not exponential, one over its
+    mean, where that is all the long run turns on (see ``_by_their_means``).
+    Raise if the chain does not cover them: scheduled maintenance or
+    inspection, or a life or repair time that is not exponential."""
     assert rbd.repair_crews is not None  # limited crews only
     if rbd.crew_hours is not None:
         _no_crew_chain(
@@ -461,6 +466,7 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
             f"{node!r} is",
         )
     rates: Dict[Any, Tuple[float, float]] = {}
+    wears: List[Hashable] = []
     for node in _crew_served(rbd):
         component = rbd.components[node]
         if node in rbd._preventive:
@@ -489,11 +495,8 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
             )
         life = _constant_rate(component.reliability)
         if life is None:
-            _no_crew_chain(
-                rbd,
-                "it needs exponential lives (a constant failure rate), "
-                f"and the life of component {node!r} is not one",
-            )
+            wears.append(node)
+            life = _mean_rate(component.reliability)
         repair = _repair_rate(component.time_to_replace)
         if repair is None:
             _no_crew_chain(
@@ -502,9 +505,76 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
                 f"and the repair times of component {node!r} are not",
             )
         rates[node] = (life, repair)
+    if wears:
+        _by_their_means(rbd, wears[0], rates)
     # (Which raises where the chain has no place for a delay.)
     _with_delays(rbd, [repair for _, repair in rates.values()])
     return rates
+
+
+def _mean_rate(life) -> float:
+    """How often a unit of this ``life``, as good as new after each repair,
+    fails while it is up: one over its mean. 0 where that says too little of
+    it: where the mean has no end, as some units never fail say, or units are
+    dead on arrival, or how long one lives turns on the date it is put in (a
+    ``ClockLife``)."""
+    mean = _safe_mean(life)
+    if not 0.0 < mean < math.inf or is_scheduled(life) or never_fails(life):
+        return 0.0
+    dead, by_then = np.ravel(life.ff(np.array([0.0, mean])))
+    return 0.0 if dead > _NEGLIGIBLE * by_then else 1.0 / mean
+
+
+def _by_their_means(rbd, node, rates: Dict[Any, Tuple[float, float]]) -> None:
+    """Raise unless the crews' chain, of these ``rates``, has the long run of
+    its components though the life of ``node`` is not exponential: unless it
+    turns on the means of their lives alone.
+
+    So it does where every repair is exponential, at one rate whatever it is
+    of, and the jobs are taken first come, first served (F. Baskett, K. M.
+    Chandy, R. R. Muntz and F. G. Palacios, "Open, closed, and mixed networks
+    of queues with different classes of customers", Journal of the ACM 22(2),
+    1975: the components go round between a place where each stays for its
+    life, and none waits, and the crews). The units at work are then as far
+    into their lives as they would each be by themselves, whatever the queue,
+    so that each fails at one over its mean life in every state."""
+    repairs = [repair for _, repair in rates.values()]
+    if not all(failure for failure, _ in rates.values()):
+        why = (
+            "a life here has no finite mean (some units never fail, say), or "
+            "units dead on arrival, or turns on the date"
+        )
+    elif max(repairs) > min(repairs) * WITHIN or math.inf in repairs:
+        why = "the repairs here are not all at one rate"
+    elif len({rbd._priority.get(each, 0.0) for each in rates}) > 1:
+        why = "some jobs here go first (a priority)"
+    elif rbd._call_out is not None or rbd._crew_delay is not None:
+        why = "the crews here take time to come, or call another out"
+    elif rbd._joint_groups:
+        why = "the components here fail together, or need each other"
+    else:
+        return
+    _no_crew_chain(
+        rbd,
+        "it needs exponential lives (a constant failure rate), and the life "
+        f"of component {node!r} is not one. (In the long run a life that "
+        "wears is taken by its mean alone where every repair is exponential, "
+        "all at one rate, first come, first served: "
+        f"{why}.)",
+    )
+
+
+def _require_constant_rates(rbd) -> None:
+    """Raise if the life of a component that the crews work on is not
+    exponential, for what the chain is followed over time for."""
+    for node in _crew_served(rbd):
+        if _constant_rate(rbd.components[node].reliability) is None:
+            _no_crew_chain(
+                rbd,
+                "over time it needs exponential lives (a constant failure "
+                f"rate), and the life of component {node!r} is not one (only "
+                "the long run is worked out)",
+            )
 
 
 def _delays(rbd) -> Tuple[Any, Any, Any]:
@@ -887,9 +957,9 @@ def _cut_chain(rbd, queue: _Queue, states: dict) -> "crew_chain.CrewChain":
             return chain
         off = (
             f"following at most {most} components down at once, the most it "
-            f"can, may put a probability off by {missed:.1e}, too much "
-            f"beside a chance of {rarest:.1e} that a minimal cut set is down "
-            "(the likeliest of its least critical component's)"
+            f"can, may put a probability off by {min(missed, 1.0):.1e}, too "
+            f"much beside a chance of {rarest:.1e} that a minimal cut set is "
+            "down (the likeliest of its least critical component's)"
         )
         most += 1
     refuse(
