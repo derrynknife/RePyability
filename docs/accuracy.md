@@ -102,7 +102,9 @@ the long run, of:
 
 - units that may have to wait for a repair crew, that one cause can fail
   together or that depend on each other, where a life or a repair is not
-  exponential;
+  exponential (in the long run, units that wait for a crew may have any life
+  where every repair is at one rate), and nine or more that share a crew and
+  are often down together;
 - standby units whose lives or repairs are not exponential, where there are
   too many of them (mostly four or more), some are dead on arrival or a life
   is of a fixed length, unless they are a pair of which one is needed;
@@ -180,7 +182,8 @@ too. These are the places where it looks less, as a separate right answer takes
 too long to work out there:
 
 - **Large systems.** Most drawn systems have up to eight parts. Two problems
-  draw 30 to 60, all independent of each other.
+  draw 30 to 60, all independent of each other, and two draw 8 to 12 that share
+  repair crews.
 - **Units that depend on each other.** Units that wait for a repair crew, share
   a load or stand by for each other mostly have constant failure rates.
 - **Repaired systems of parts that wear out sharply or fail very unevenly.** In
