@@ -485,7 +485,7 @@ def _crew_rates(
     one's Birnbaum importance over the chain times its own rate, as for
     independent components, and their jumps are split likewise."""
     nested = _curves._require_crew_over_time(rbd, frozenset(working | broken))
-    chain = _crews._crew_chain(rbd, working, broken)
+    chain = _crews._crew_chain(rbd, working, broken, states)
     # (A column for each component, then one for each common-cause
     # group's shared causes: see _crew_chain.CrewChain.split.)
     keys = _curves._cause_keys(rbd, chain)

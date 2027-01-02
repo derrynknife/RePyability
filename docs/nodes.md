@@ -136,6 +136,8 @@ tree, a network and a phased mission have an `analysis_routes()` of their own.
 | Parts loaded by others' failures (`Cascade`), that wear | **Simulated** | **Simulated** | Numerical | Only the first failure has a numerical method |
 | **Crews and spares** | | | | |
 | Fewer crews than jobs, exponential lives and repairs | Exact | Numerical | Numerical | A Markov chain of the parts and the queue |
+| Fewer crews than jobs, more than 200,000 states (nine parts or more) | Numerical | Numerical | **Simulated** | The same chain without its longest queues, where that leaves next to nothing out; else simulated |
+| Fewer crews than jobs, parts that wear, repairs all at one rate | Exact | **Simulated** | Numerical | In the long run only the mean of each life counts |
 | Fewer crews than jobs, parts that wear | **Simulated** | **Simulated** | Numerical | Only the first failure has a numerical method |
 | Crews that take time to come | Exact | Numerical | Numerical | The same chain, with the delay in it |
 | Fewer crews than jobs, asked for only after a delay | **Simulated** | **Simulated** | **Simulated** | No exact or numerical method yet |

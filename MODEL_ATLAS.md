@@ -250,14 +250,14 @@ counts weigh kinds, not how often they are used.
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 37 | 59 | 2183 | 836 | 680 | 277 | 199 | 191 |
-| `RepairableRBD` | 162 | 93 | 15066 | 2060 | 4686 | 2475 | 3529 | 2316 |
+| `RepairableRBD` | 164 | 93 | 15252 | 2120 | 4741 | 2512 | 3542 | 2337 |
 | `FaultTree` | 30 | 39 | 1170 | 272 | 254 | 71 | 409 | 164 |
 | `Network` | 20 | 51 | 1020 | 297 | 243 | 82 | 132 | 266 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 18 | 180 | 124 | 10 | 22 | 0 | 24 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 294 | 329 | 20486 | 4013 | 6022 | 3041 | 4428 | 2982 |
+| **All** | 296 | 329 | 20672 | 4073 | 6077 | 3078 | 4441 | 3003 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -276,12 +276,12 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 3529 cells</summary>
+<details><summary><code>RepairableRBD</code>: 3542 cells</summary>
 
 | Cells | Reason |
 |---|---|
 | 272 | This diagram has shutdowns, which … does not take in yet |
-| 266 | With n repair crew for n components, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
+| 260 | With n repair crew for n components, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
 | 246 | Component … draws on a shelf of spares, whose waits for a spare the exact methods do not take |
 | 218 | Component … is repaired imperfectly, so a repair does not renew it |
 | 190 | Common-cause group … |
@@ -301,21 +301,21 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 49 | Component … is restored only partly by its preventive maintenance, and its repairs do not renew it either |
 | 45 | Component … |
 | 40 | The repair cost of component … is charged at events the simulated histories do not record |
+| 40 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares' demand assumes |
 | 38 | Component … is called on at set times on the diagram's clock, so it has no reliability, mean life or long run of its own |
 | 38 | Component … is called on by a demand plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
 | 38 | Component … runs on a covariate path on the diagram's clock, so it has no reliability or mean life of its own |
 | 38 | Component … wears out and is called on at set times on the diagram's clock, so it has no reliability, mean life or long run of its own |
 | 38 | Component … wears out and is called on by a demand plan that changes over time on the diagram's clock, so it has no reliability, mean life or long run of its own |
-| 36 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares' demand assumes |
 | 34 | Component … is repaired imperfectly, and the age a Kijima II repair leaves it does not follow from the time it has run |
 | 32 | Component … is replaced at the times of a plan, which ends, so the diagram has no long run with it |
+| 32 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the allocations of availability targets assume |
 | 31 | Component … is a block of identical units, whose exact long-run values come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle |
 | 28 | Component … is restored only partly by its preventive maintenance, and its tasks are done at a shutdown |
 | 28 | This StandbyModel has no exact or numerical mean life |
-| 28 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the allocations of availability targets assume |
 | 27 | Component … is upgraded at n, so the diagram has no long run with it |
+| 27 | … takes each part waited for as a system down, at the diagram's downtime_cost_rate, and this diagram can do without some of its parts |
 | 25 | Component … is upgraded at n, counted from n, which the rest from today is not valued with yet |
-| 25 | … takes each part waited for as a system down, at the diagram's downtime_cost_rate, and this diagram can do without some of its parts |
 | 24 | Component … is a standby group |
 | 24 | This StandbyModel has no exact or numerical reliability |
 | 22 | The preventive cost of component … is charged at events the simulated histories do not record |
@@ -324,15 +324,15 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 20 | The exact values, beside tests or planned replacements, do not cover an upgrade, which component … has |
 | 19 | Component … is a nested RBD |
 | 19 | Component … is replaced, or inspected, on a calendar |
+| 19 | Component … may have to wait for a repair crew |
 | 18 | Component … is in common-cause group …, whose shocks fail it too, at a rate of their own, so its own life does not give its failures |
-| 18 | Component … may have to wait for a repair crew |
 | 18 | The exact values do not cover imperfect repair, which component … has |
 | 17 | Component … is a block of identical units, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 17 | Component … is repaired imperfectly, and its fitted model's repairs are followed only by the simulation, failure by failure |
+| 17 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares counts assume |
+| 17 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the stock levels assume |
 | 16 | Component … is tied to others by dependencies, whose states decide when it can fail |
 | 16 | This diagram has shutdowns, which stepping a simulation event by event does not take in yet |
-| 15 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares counts assume |
-| 15 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the stock levels assume |
 | 13 | Component … has planned replacements that take no time, which leave no mark in its log |
 | 13 | Component … is in a common-cause group, whose values from a current state are not worked out |
 | 13 | Component … is restored only partly by its maintenance |
@@ -340,7 +340,6 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 12 | Maintenance group … has a set-up cost, charged at each of its stops, which a history of its components' events does not tell apart |
 | 12 | The exact values, beside tests or planned replacements, do not cover maintenance groups, which stop their members together |
 | 11 | Component … is a standby pair whose lives or repairs are not exponential |
-| 11 | With n repair crew for n components and their copies, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
 | 10 | Component … is replaced on a calendar policy, at times that depend on when each unit was put in |
 | 10 | Component … is replaced on condition, at inspections on a calendar that do not renew it |
 | 10 | Component … is restored only partly by its preventive maintenance, and its tasks fall on the calendar, whenever it was last put right, with which its replacements are not counted |
@@ -348,6 +347,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 10 | Node … take their capacity from their models, which the simulation does not follow |
 | 10 | The exact values, beside tests or planned replacements, do not cover maintenance that restores a unit partly, which component … has |
 | 10 | The inspection cost of component … is charged at events the simulated histories do not record |
+| 10 | With n repair crew for n components and their copies, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
 | 9 | Component … is a block of identical units, whose units' failures depend on each other |
 | 9 | Component … is a load-sharing group, whose units' failures depend on each other |
 | 8 | A maintenance group's set-up cost is charged at events the simulated histories do not record |
@@ -380,10 +380,12 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 3 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take the crews' delay before they start |
 | 2 | A structure that is not a series does not follow a life with a share of units dead on arrival, as component … has |
 | 2 | Component draws on a shelf of spares, whose waits for a spare the exact methods do not take |
+| 2 | Component n may have to wait for a repair crew |
 | 2 | Component … degrades through stages, and its log does not say which it is in |
 | 2 | Component … has a repair_delay before it asks for one of the limited repair crews, which stepping a simulation event by event does not draw apart from the repair |
 | 2 | Component … is replaced on a calendar policy, whose state its log does not give |
 | 2 | Component … is replaced on condition, by what each of its inspections finds, which a history of events does not follow |
+| 2 | Its Markov chain has more than the n states it is solved for |
 | 2 | No importance measure can be worked out here |
 | 2 | The exact values cover a common-cause group only of members with exponential lives and repair times, which those of member … of group … are not |
 | 2 | The exact values do not cover a delay before a repair asks for one of the limited crews, which component … has |
@@ -394,6 +396,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 2 | The first failure of components … |
 | 2 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take copies beside components whose lives depend on others |
 | 1 | Component … is renewed at several shutdowns, whose renewals the long-run methods do not follow |
+| 1 | No node has a capacity |
 | 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take a Markov component, which takes no crew and has a chain of its own |
 | 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take copies of the diagram's common-cause groups' members, which would join their groups |
 | 1 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the exact long-run values the intervals are chosen by assume |
@@ -519,8 +522,9 @@ left out here.
   Kijima restorations and `restore_to` are simulated only.
 - **Repair crews with lives or repairs that are not exponential**, or with
   a delay of a component's own before it asks for one (`repair_delay`). The
-  crews' Markov chain needs exponential lives and repairs; otherwise the
-  long-run values, the allocations with crews and the spares counts
+  crews' Markov chain needs exponential lives and repairs (in the long run
+  lives of any shape where every repair is at one rate, first come, first
+  served); otherwise the long-run values, the allocations with crews and the spares counts
   refuse (the first failure is followed over time while the redundant
   part is small).
 - **Standby, load sharing and blocks of identical units that are not

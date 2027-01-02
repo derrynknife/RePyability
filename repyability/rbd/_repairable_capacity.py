@@ -184,10 +184,19 @@ def _capacity_refusal(rbd) -> Optional[Tuple[str, tuple]]:
         )
         if message:
             return message, (node,)
-    message = r.refusal(rbd._require_capacity) or r.refusal(
-        partial(_require_counted, rbd)
+    message = (
+        r.refusal(rbd._require_capacity)
+        or r.refusal(partial(_require_each, rbd))
+        or r.refusal(partial(_require_counted, rbd))
     )
     return (message, ()) if message else None
+
+
+def _require_each(rbd) -> None:
+    """Raise if the repair crews' chain leaves out its longest queues, and
+    with them the rarest capacities."""
+    if rbd._crews_couple():
+        _crews._require_whole_chain(rbd, _crews.EACH_CAPACITY)
 
 
 def _require_counted(rbd) -> None:
@@ -248,7 +257,9 @@ def _crew_capacity_over(
     RBDs (#162): see ``_CrewCapacity``."""
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
-    nested = _curves._require_crew_over_time(rbd, frozenset(forced))
+    nested = _curves._require_crew_over_time(
+        rbd, frozenset(forced), "capacity"
+    )
     chain = _crews._crew_chain(rbd, working, broken)
     curves = {
         node: _curves._beside_crews(
@@ -321,6 +332,8 @@ def capacity_distribution(
             working_nodes,
             broken_nodes,
         )
+    rbd._require_capacity()
+    _require_each(rbd)
     levels, rows = rbd._capacity_arrays(
         arrays,
         size,

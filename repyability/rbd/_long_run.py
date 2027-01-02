@@ -400,11 +400,14 @@ def _crew_chain_route(rbd) -> "AnalysisRoute":
     }
     if refusals:
         return r.refused(next(iter(refusals.values())), tuple(refusals))
+    left_out = _crews.left_out(rbd)
     return r.with_nodes(
-        r.EXACT,
+        r.NUMERICAL if left_out else r.EXACT,
         "The long-run distribution of the Markov chain of the "
-        "components' states and the repair queue, solved exactly, and "
-        "the system's values averaged over its states."
+        "components' states and the repair queue"
+        + ("" if left_out else ", solved exactly")
+        + ", and the system's values averaged over its states."
+        + left_out
         + (
             " A common-cause group's shared causes strike in the chain: "
             "the members up fail at once and join the queue in the "

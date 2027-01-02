@@ -377,7 +377,8 @@ def test_lives_the_chain_refuses_with_a_crew_for_every_copy():
     def pair(crews):
         return RepairableRBD(
             [("s", "a"), ("a", "b"), ("b", "t")],
-            {"a": worn, "b": worn},
+            # (Repaired at two rates: at one, their means would do.)
+            {"a": worn, "b": {**worn, "repairability": E([0.2])}},
             repair_crews=crews,
             downtime_cost_rate=5.0,
         )
@@ -408,6 +409,23 @@ def test_lives_the_chain_refuses_with_a_crew_for_every_copy():
     assert group.allocate_redundancy(HORIZON, max_units=1).units == {"g": 1}
     with pytest.raises(NotImplementedError, match="standby group"):
         group.allocate_redundancy(HORIZON, max_units=2)
+
+
+def test_lives_that_wear_are_bought_by_their_means():
+    # Repaired at one rate, first come, first served, as exponential ones.
+    def best(*lives):
+        spec = {"repairability": E([0.1]), "acquisition_cost": 10.0}
+        return RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")],
+            {n: {"reliability": life, **spec} for n, life in zip("ab", lives)},
+            repair_crews=1,
+            downtime_cost_rate=5.0,
+        ).allocate_redundancy(HORIZON, max_units=4)
+
+    lives = W([100.0, 2.0]), W([40.0, 0.8])
+    worn, plain = best(*lives), best(*(E([1 / m.mean()]) for m in lives))
+    assert worn.units == plain.units != {"a": 1, "b": 1}
+    assert worn.total_cost == pytest.approx(plain.total_cost, rel=1e-10)
 
 
 def test_one_more_standby_unit_may_wait_for_a_crew():
@@ -493,7 +511,7 @@ def test_what_the_chain_of_copies_does_not_take_refuses():
                 "repairability": E([0.1]),
                 "acquisition_cost": 10.0,
             },
-            "b": unit(0.01, 0.1, 10.0),
+            "b": unit(0.01, 0.2, 10.0),
         },
         repair_crews=1,
         downtime_cost_rate=5.0,

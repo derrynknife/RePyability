@@ -224,28 +224,39 @@ def test_a_lever_goes_through_json():
 
 
 def test_with_levers_rebuilds_as_the_sensitivities_do():
-    # With one repair crew for two components the system is differenced:
+    # With a cause that two components share the system is differenced:
     # rebuilt at each side of each lever, as with_levers rebuilds it, the
     # slope taken from those values as every slope is (_slopes).
     rbd = RepairableRBD(
-        PAIR, {"a": constant(), "b": constant()}, repair_crews=1
+        PAIR,
+        {"a": constant(), "b": constant()},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
     )
     step = 1e-5
     reported = rbd.parameter_sensitivity(rel_step=step)
-    for lever in rbd.levers():
-        if lever.discrete:
-            more = rbd.with_levers({lever: lever.value + 1})
-            change = rbd.mean_unavailability() - more.mean_unavailability()
-        else:
+    levers = rbd.levers()
+    assert levers
+    for lever in levers:
 
-            def rebuilt(value, lever=lever):
-                moved = rbd.with_levers({lever: float(value)})
-                return np.array(moved.mean_unavailability())
+        def rebuilt(value, lever=lever):
+            moved = rbd.with_levers({lever: float(value)})
+            return np.array(moved.mean_unavailability())
 
-            change = -settled_slope(
-                rebuilt, lever.value, lever.value, rebuilt(lever.value), step
-            )
+        change = -settled_slope(
+            rebuilt, lever.value, lever.value, rebuilt(lever.value), step
+        )
         assert reported[lever.key][lever.name] == change
+
+
+def test_the_levers_of_components_that_wait_for_a_crew():
+    rbd = RepairableRBD(
+        PAIR, {"a": constant(), "b": constant()}, repair_crews=1
+    )
+    reported = rbd.parameter_sensitivity()
+    # One more crew is a diagram of its own.
+    more = rbd.with_levers({(None, "repair_crews"): 2})
+    change = rbd.mean_unavailability() - more.mean_unavailability()
+    assert reported[None]["repair_crews"] == change
     # From the five states of the two units and the crew's queue.
     assert reported["a"]["reliability.failure_rate"] == pytest.approx(
         -0.07532785340431679, rel=1e-9

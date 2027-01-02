@@ -1482,7 +1482,8 @@ birth-death chain, and the system is down when all three are.)
   them. `mean_availability`, `node_availability`,
   `system_failure_frequency`, `mean_up_time`, `mean_down_time`,
   `mean_time_between_failures`, `expected_cost_rate`, `total_cost` and
-  `capacity_distribution` solve it exactly, for up to 15,000 states. A
+  `capacity_distribution` solve it exactly. ([How large such a system may
+  be](#how-large-a-system-the-crews-may-have) is below.) A
   component held working or broken (`working_nodes`, `broken_nodes`) needs
   no crew, and the others share them. The chain takes
   [common-cause groups](common-cause.md) in too: a shared cause fails the
@@ -1514,9 +1515,15 @@ birth-death chain, and the system is down when all three are.)
   pump held down leaves the other two to share the crew, so it matters
   about twice as much as with a crew each. With a crew for each component
   they are the independent ones.
-- **What is simulated.** Other lives or repair times, scheduled maintenance
-  and inspections, and larger chains make the exact values refuse, with the
-  reason. The allocations of availability targets assume independent
+- **Lives that wear.** In the long run a life may be of any shape where every
+  repair is exponential, all at one rate, and is taken first come, first
+  served: only its mean counts then (a result of Baskett, Chandy, Muntz and
+  Palacios, 1975). Priorities, a call-out crew, a delay before the crews start
+  and common causes each need exponential lives, and so do the values over
+  time.
+- **What is simulated.** Any other lives or repair times, scheduled maintenance
+  and inspections, and chains that are too large make the exact values refuse,
+  with the reason. The allocations of availability targets assume independent
   components, so they refuse whenever a job can wait;
   `allocate_redundancy` works each design out from the chain, its copies
   queueing with the rest, wherever `max_units` lets the copies and the
@@ -1537,13 +1544,43 @@ routes["point_availability"].route    # 'numerical'
 routes["birnbaum_importance"].route   # 'exact'
 ```
 
+### How large a system the crews may have
+
 The chain's size is set by the queue. First come, first served, every order
 in which the waiting components can have failed is a state of its own: seven
-components with one crew make 13,700 states, and eight with two crews make
-54,805, too many. Priorities fix much of the order, so a priority each lets
-eight components with two crews through in 1,801 states. The chain is solved
-in well under a second for most diagrams, and in a few seconds near the
-limit.
+components with one crew make 13,700 states, eight make 109,601 and nine
+986,410. Priorities fix much of the order: with a priority each, eight
+components and two crews make 1,801 states, not 54,805. Up to 200,000 states
+are followed, in a few seconds at most.
+
+Past that the longest queues are left out, as they have next to no chance:
+however many components there are, only so many are followed down at once, and
+one that fails past them is mended at once. Ten pumps, of which nine are
+needed, and two crews:
+
+```python
+ten = range(10)
+duty = {"reliability": surv.Exponential.from_params([1 / 2000]),   # MTTF 2000 h
+        "repairability": surv.Exponential.from_params([1 / 10])}   # MTTR 10 h
+station = RepairableRBD(
+    [("s", p) for p in ten] + [(p, "vote") for p in ten] + [("vote", "t")],
+    {**{p: dict(duty) for p in ten}, "vote": PerfectReliability},
+    k={"vote": 9}, repair_crews=2)
+station.mean_unavailability()           # -> 0.001092
+station.birnbaum_importance()[0]        # -> 0.0430
+station.analysis_routes()["mean_unavailability"].route      # 'numerical'
+```
+
+How far off that can put a probability is worked out with it, and as many are
+followed down at once as it takes for that to be at most 0.05% of the chance of
+the rarest event that a value turns on. (That event is, for the component that
+matters least, all of a minimal cut set that it is in being down: of its cut
+sets, the likeliest.) What it leaves is mostly far less. The reason that
+`analysis_routes()` gives says how many are followed. Where even 200,000 states
+cannot hold it to that, the exact values refuse, and say so: a system of ten or
+more components under a heavy load (its repairs a tenth as long as its lives,
+say), or one that fails only with nearly all of them down. `crew_states` and the
+capacities, which need every state, refuse a chain of more than 200,000 states.
 
 ### Crews that take time to come
 

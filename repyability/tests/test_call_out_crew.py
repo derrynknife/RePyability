@@ -245,15 +245,15 @@ def test_the_states_are_counted_as_they_are_built():
 
 def test_too_many_states_are_refused():
     rbd = RepairableRBD(
-        parallel(6) + [("s", "g"), ("g", "t"), ("s", "h"), ("h", "t")],
+        [edge for x in "abcdefghi" for edge in (("s", x), (x, "t"))],
         {
             node: {"reliability": E([LAM]), "repairability": E([MU])}
-            for node in "abcdefgh"
+            for node in "abcdefghi"
         },
         repair_crews=1,
         call_out={"when_waiting": 7},
     )
-    with pytest.raises(NotImplementedError, match="more than the 15,000"):
+    with pytest.raises(NotImplementedError, match="more than the 200,000"):
         rbd.mean_availability()
 
 
