@@ -494,7 +494,10 @@ class WornChain:
         and the chance of ``each`` state."""
         source, target, whose, calls = self._made()
         down = ~self.up()
-        fails = np.array([move[3] is not None for move in self.moves])
+        # (Of no moves, where what is held down keeps all that there is down.)
+        fails = np.array(
+            [move[3] is not None for move in self.moves], dtype=bool
+        )
         states = [
             np.array([len(serving) > self.crews for serving, _ in self.index])
         ]
@@ -930,7 +933,11 @@ def require(rbd, nodes: list, refuse: Callable[[str], None]) -> None:
     try:
         _kept(rbd, nodes, frozenset()).late.at(_any_lives.LEVELS[1])
     except Unaffordable as error:
-        refuse(f"{error}, with lives or repairs that are not exponential")
+        said = str(error)
+        refuse(
+            f"{said[0].lower()}{said[1:]}, as how far each has gone is "
+            "followed where they are not all exponential"
+        )
 
 
 def of(
@@ -957,10 +964,11 @@ def of(
 def _unsettled(why: str, what: str, error: Exception) -> NotSettled:
     """That ``what`` of a chain, there as ``why`` says, could not be worked
     out, for the ``error``."""
+    said = str(error).rstrip(".")
     return NotSettled(
         f"{why}, and the {what} of their chain could not be worked out: "
-        f"{str(error).rstrip('.')}. Simulate the system with availability() "
-        "or cost()."
+        f"{said[0].lower()}{said[1:]}. Simulate the system with "
+        "availability() or cost()."
     )
 
 

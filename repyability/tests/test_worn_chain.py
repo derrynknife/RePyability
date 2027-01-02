@@ -21,7 +21,13 @@ from repyability import (
     RepairableRBD,
     Shocks,
 )
-from repyability.rbd import _any_lives, _crews, _first_failure, _tied_chain
+from repyability.rbd import (
+    _any_lives,
+    _crews,
+    _first_failure,
+    _tied_chain,
+    _worn_chain,
+)
 from repyability.rbd._exponentials import exponentials, time_of
 
 E = surv.Exponential.from_params
@@ -570,12 +576,26 @@ def test_what_the_chain_does_not_take():
 
 
 def test_too_many_states_are_refused_at_once():
-    """Six unlike parts that wear, with one crew."""
+    """Five unlike parts that wear, whose load the first takes."""
     units = [
         spec(W([300.0 + 40 * i, 2.0]), LN([2.0, 0.5 + 0.01 * i]))
         for i in range(5)
     ]
-    refused(beside(units, 3, repair_crews=1), "200,000")
+    load = Cascade("a", ["b", "c", "d", "e"], 2.0)
+    refused(beside(units, 3, dependencies=[load]), "200,000")
+
+
+def test_a_supply_held_down_keeps_what_needs_it_down():
+    """Nothing is then left that moves."""
+    unit = spec(W([500.0, 2.0]), LN([2.0, 0.6]))
+    rbd = beside(
+        [unit] * 3,
+        2,
+        dependencies=[FunctionalDependency("a", ["b", "c"], "fails")],
+        repair_crews=1,
+    )
+    assert rbd.mean_unavailability(broken_nodes=["a"]) == 1.0
+    assert rbd.system_failure_frequency(broken_nodes=["a"]) == 0.0
 
 
 # -- lives followed up to an age ---------------------------------------------
@@ -594,3 +614,70 @@ def test_what_ends_by_an_age_far_before_the_typical_life(law, last):
     right = law.ff(x)
     got = -np.expm1(-np.outer(x, terms.rates)) @ terms.shares
     assert np.abs(got - right).max() < 2 * tol * right[-1]
+
+
+UNLIKE = (
+    spec(W([100.0, 1.5]), LN([2.0, 0.5])),
+    spec(W([140.0, 2.5]), E([0.1])),
+    spec(E([0.008]), W([12.0, 2.0])),
+)
+
+
+def test_each_state_by_itself_agrees_with_what_the_system_turns_on():
+    rbd = beside(UNLIKE, needed=2, repair_crews=1)
+    states = rbd.crew_states()
+    up = np.array([states.node_availability[node] for node in "abc"])
+    down = states.probabilities[up.sum(axis=0) < 1.5].sum()
+    assert states.probabilities.sum() == pytest.approx(1.0, rel=1e-12)
+    assert down == pytest.approx(rbd.mean_unavailability(), rel=WITHIN)
+
+
+SUPPLY = RepairableRBD(
+    [("s", "a"), ("s", "b"), ("a", "p"), ("b", "p"), ("p", "t")],
+    {
+        "a": UNLIKE[0],
+        "b": UNLIKE[1],
+        "p": spec(W([400.0, 2.0]), E([0.2])),
+    },
+    dependencies=[FunctionalDependency("p", ["a", "b"], "fails")],
+)
+FEW = {
+    "a crew": beside(UNLIKE, repair_crews=1),
+    "a supply": SUPPLY,
+    "a load": beside(UNLIKE, dependencies=[Cascade("a", ["b", "c"], 2.0)]),
+    "shocks": beside(
+        UNLIKE, ccf_groups=[CCFGroup(["a", "b", "c"], Shocks(1e-3, 0.5))]
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", FEW)
+def test_what_takes_too_many_states_is_refused_and_said_beforehand(
+    kind, monkeypatch
+):
+    rbd = FEW[kind]
+    routes = rbd.analysis_routes()
+    for name in ("mean_unavailability", "point_unavailability"):
+        assert routes[name].route == "numerical"
+        assert "NotSettled" in routes[name].may_refuse
+    # As a few more parts would take them past it.
+    monkeypatch.setattr(_worn_chain, "_MOST_FOR_EVER", 50)
+    monkeypatch.setattr(_any_lives, "MOST_STATES", 50)
+    fresh = RepairableRBD.from_dict(rbd.to_dict())
+    with pytest.raises(NotImplementedError, match="(?i)simulat"):
+        fresh.mean_unavailability()
+    with pytest.raises(NotImplementedError, match="(?i)simulat"):
+        fresh.point_unavailability([10.0])
+
+
+def test_draws_that_would_follow_the_parts_afresh_are_refused():
+    rng = np.random.default_rng(4)
+    fitted = surv.Weibull.fit(100.0 * rng.weibull(1.5, 50))
+    lone = {"reliability": fitted, "repairability": E([0.1])}
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {"a": UNLIKE[0], "b": {**UNLIKE[1], "reliability": fitted}, "c": lone},
+        dependencies=[Cascade("a", ["b"], 2.0)],
+    )
+    with pytest.raises(NotImplementedError, match="long run"):
+        rbd.point_availability_uncertainty([100.0], n_draws=2, seed=1)
