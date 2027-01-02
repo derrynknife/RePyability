@@ -149,7 +149,7 @@ def test_the_time_in_repair_is_no_age(basis):
     }
     rbd = RepairableRBD(ONE, {"unit": spec})
     np.random.seed(1)
-    source = _event_loop._own_sources(rbd)["unit"]
+    source = _event_loop._own_sources(rbd, {})["unit"]
     plan = rbd.components["unit"].reliability
     clock = rbd._preventive["unit"].clock
     assert (clock is None) == (basis == "calendar")
