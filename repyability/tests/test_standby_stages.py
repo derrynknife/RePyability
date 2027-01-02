@@ -438,6 +438,15 @@ def test_a_value_that_does_not_settle_warns(monkeypatch):
     _standby_stages._long_run.cache_clear()
 
 
+@pytest.mark.parametrize("mu", [7.0, 8.0])
+def test_a_chance_lost_to_rounding_is_never_below_0(mu):
+    # Two more lives of hundreds of hours at the least, ended within one
+    # repair of ten: below 1e-30, which no chain of them can tell from 0.
+    rbd = group(LN([mu, 0.5]), LN([2.3, 0.5]), units=3)
+    assert 0.0 <= rbd.mean_unavailability() < 1e-17
+    assert 0.0 <= rbd.system_failure_frequency() < 1e-17
+
+
 def test_slopes_against_exponential_units():
     # A Weibull life of shape 1, moved in its scale, is an exponential one:
     # the slope is that of the exact chain.

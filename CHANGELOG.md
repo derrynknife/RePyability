@@ -49,7 +49,7 @@ release between minors that only adds (0.19.1).
 ### Changed
 - **First failures and standby groups of lives or repairs that are not
   exponential** are followed in stages that rounding no longer moves. Values
-  change by less than 1e-4 of themselves, a tenth of what they are right to.
+  change by up to about 1e-4 of themselves, a tenth of what they are right to.
 - **The shared causes of an `MGL` or `AlphaFactor` group strike independently
   by default.** Each specific set's `Q_k` is now a basic event of its own, as
   fault tree programs and the Open-PSA format take it
