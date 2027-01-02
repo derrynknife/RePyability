@@ -144,6 +144,9 @@ release between minors that only adds (0.19.1).
   the others, and so the band of the first diagram built around a new fit was too
   narrow (by a quarter, for two pumps in series). Values without a band were
   right.
+- `optimal_on_condition_interval` to an extremely small `target_failure_rate`
+  (1e-300, say) ends with surpyval 0.37 too, which rounds chances that small a
+  little more coarsely.
 - **A band no longer takes a parameter as known where its fit could not say how
   well it is known.** In a regression with weights (`w`), a coefficient that one
   unit alone tells of has no standard error (surpyval 0.37 says so, where 0.36
