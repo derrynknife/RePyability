@@ -811,13 +811,7 @@ def require(rbd, nodes: list, refuse: Callable[[str], None]) -> None:
     a share of lives that are over as they begin or of repairs that never
     end, a common-cause group that splits the failures of members that wear,
     or too many states at the second of the levels, as two have to agree."""
-    for delay in _crews._delays(rbd):
-        if delay is not None and not callable(getattr(delay, "ff", None)):
-            refuse(
-                "it follows repairs that are not exponential over time, and "
-                "how long the crews take to come has no distribution function "
-                "(ff) to take it from"
-            )
+    _crews.require_comes(rbd, refuse)
     for node in nodes:
         component = rbd.components[node]
         for what, model in (

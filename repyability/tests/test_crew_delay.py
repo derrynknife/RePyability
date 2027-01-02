@@ -489,6 +489,15 @@ def test_a_delay_of_any_kind_is_followed(per):
     )
 
 
+def test_a_crew_that_may_never_come_is_simulated():
+    rbd = pair(surv.Exponential.from_params([0.25], lfp_p=0.9))
+    with pytest.raises(NotImplementedError, match="may never come"):
+        rbd.mean_availability()
+    with pytest.raises(NotImplementedError, match="may never come"):
+        rbd.first_failure_sf(100.0)
+    assert rbd.analysis_routes()["availability"].route == r.SIMULATED
+
+
 def test_an_allocation_takes_a_delay_it_has_stages_for():
     # A redundancy allocation's chain has no delay in it.
     priced = RepairableRBD(

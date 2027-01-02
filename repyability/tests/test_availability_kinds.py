@@ -354,9 +354,9 @@ def test_the_result_says_what_each_kind_is():
         ),
         ({"spares": {"stock": 1, "lead_time": 5.0}}, {}, "shelf of spares"),
         (
-            {"reliability": W([100.0, 2.0])},
+            {"reliability": W([100.0, 2.0], f0=0.1)},
             {"repair_crews": 1},
-            "needs exponential lives",
+            "no place for a life with a share of units dead on arrival",
         ),
     ],
 )

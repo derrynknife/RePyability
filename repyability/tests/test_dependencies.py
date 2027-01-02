@@ -1016,12 +1016,14 @@ def test_copies_of_a_component_beside_a_tied_set(effect):
     "more, message",
     [
         (
-            {"a": {**UNIT, "reliability": W([100.0, 2.0])}},
-            "needs exponential lives.*life of component 'a' is not",
+            {"a": {**UNIT, "reliability": W([100.0, 2.0], f0=0.1)}},
+            "no place for a life with a share of units dead on arrival, as "
+            "component 'a' has",
         ),
         (
-            {"s": {**UNIT, "repairability": W([10.0, 2.0])}},
-            "needs exponential repair times.*of component 's' are not",
+            {"s": {**UNIT, "repairability": W([10.0, 2.0], lfp_p=0.9)}},
+            "no place for repairs that may never end, as those of component "
+            "'s' may not",
         ),
         (
             {"s": {**UNIT, "preventive": {"interval": 50.0}}},

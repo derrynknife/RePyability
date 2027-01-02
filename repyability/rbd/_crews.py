@@ -41,6 +41,7 @@ from repyability.rbd._common import (
 from repyability.rbd._events import (
     _Unit,
 )
+from repyability.rbd._model_utils import never_fails
 from repyability.rbd._phase_type import Phases
 from repyability.rbd.ccf import Shocks
 from repyability.rbd.dependencies import Ties
@@ -573,6 +574,26 @@ def _delays(rbd) -> Tuple[Any, Any, Any]:
         called = model(rbd._crew_delay.time)
         onward = called if rbd._crew_delay.per == "job" else None
     return called, onward, called if own is None else model(own)
+
+
+def require_comes(rbd, refuse: Callable[[str], Any]) -> None:
+    """Have ``refuse`` raise, given why, if what follows how long the crews
+    take to come over time (``_any_lives``) has no place for it: a time with
+    no distribution function, or one that may have no end."""
+    for delay in _delays(rbd):
+        if delay is None:
+            continue
+        if not callable(getattr(delay, "ff", None)):
+            refuse(
+                "it follows how long the repair crews take to come over "
+                "time, which has no distribution function (ff) to take it "
+                "from"
+            )
+        if never_fails(delay) > 0.0:
+            refuse(
+                "it follows how long the repair crews take to come over "
+                "time, and has no place for one that may never come"
+            )
 
 
 def _with_delays(
