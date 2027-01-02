@@ -1806,9 +1806,10 @@ class GroupsSystem:
     (``causes``, by group, see ``_ccf_states.cause_rates``) and fails the
     members it names that are up: the system's failures by the groups' members
     are each cause's rate times the rise in its unavailability that the cause
-    makes then. Components that dependencies tie together fail each at the rate
-    it has in each combination (``OverTime.failing``), by the rise it makes
-    there."""
+    makes then. Where a group's chain says how often each of its moves is made
+    (``moves``: components that dependencies tie together, or lives and
+    repairs that are not exponential), each counts by the rise that it makes
+    from the combination it is made in."""
 
     def __init__(self, rbd, groups, causes, working, broken, method: str):
         self.rbd = rbd

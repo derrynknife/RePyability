@@ -77,7 +77,8 @@ _SOON, _LATE, _LONGER, _SAME = 1.0, 1e18, 100.0, 1e-4
 #: Of a life that is followed for ever, a small share is ended only as closely
 #: as all are. So up to the longest typical one (``OverTime.longest``) a span
 #: of time is followed by itself, by the lives' ages up to its end, each so
-#: many times as long as the one before, from the first.
+#: many times as long as the one before; for what is summed over time, from
+#: the first of so many.
 _SPAN, _SPANS = 8.0, 6
 #: At how many times of a span two levels have to agree, and how long before
 #: the shortest typical run the first of them is with no spans.
@@ -213,7 +214,24 @@ class Carried(Followed):
             comes = comes * dense[self.comes[:, 2] + 1]
             for what, each in zip(self.comes[:, 0], comes):
                 often[on, what] += each
+        often[x == 0.0] = self._at_first()
         return chances, often
+
+    def _at_first(self) -> np.ndarray:
+        """How often each move is made just after the start: every run then
+        goes on as its time says it does from its own start, which its
+        exponentials follow only to a share of what ends later."""
+        often = np.zeros(self.counts)
+        for number, move in enumerate(self.places.moves):
+            rate = move.rate * self.places.starts.get(move.source, 0.0)
+            if rate and move.own is not None:
+                unit, kind = move.own
+                time = self.units[unit].times[kind]
+                assert time.dense is not None
+                many = dict(self.places.runs[move.source])[move.own]
+                rate *= many * float(time.dense(np.zeros(1))[0])
+            often[number] = rate
+        return often
 
     def until(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """The time spent in each place (columns) before each of the times
@@ -512,14 +530,15 @@ class OverTime:
         )
         self._kept: Dict[tuple, Any] = {}
 
-    def spans(self, x: np.ndarray) -> np.ndarray:
-        """The end of the span that each of the times ``x`` is in."""
+    def spans(self, x: np.ndarray, most: float = math.inf) -> np.ndarray:
+        """The end of the span that each of the times ``x`` is in, of at
+        ``most`` so many."""
         if not self.longest:
             return np.full(len(x), math.inf)
-        with np.errstate(divide="ignore"):
-            before = np.log(self.longest / x) / math.log(_SPAN)
-        before = np.floor(before + 1e-9)
-        ends = self.longest * _SPAN ** -np.clip(before, 0.0, _SPANS)
+        first = self.longest * _SPAN ** -float(_SPANS)
+        before = np.log(self.longest / np.where(x > 0.0, x, first))
+        before = np.minimum(np.floor(before / math.log(_SPAN) + 1e-9), most)
+        ends = self.longest * _SPAN ** -np.maximum(before, 0.0)
         return np.where(before < 0.0, math.inf, ends)
 
     def tried(self, last: float) -> np.ndarray:
@@ -569,7 +588,7 @@ class Settled(OverTime):
     def tried(self, last: float) -> np.ndarray:
         return np.ones(1)
 
-    def spans(self, x: np.ndarray) -> np.ndarray:
+    def spans(self, x: np.ndarray, most: float = math.inf) -> np.ndarray:
         return np.full(len(x), math.inf)
 
     def _followed(self, level: Level, last: float) -> Any:
@@ -650,7 +669,8 @@ class Columns:
         ``settled`` are (see ``_level``)."""
         x = np.asarray(x, dtype=float).ravel()
         out = np.empty((len(x), self.states.shape[1]))
-        spans = self.over.spans(x)
+        # (At a time itself however near the start, but not for an integral.)
+        spans = self.over.spans(x, math.inf if read == settled else _SPANS)
         for last in np.unique(spans):
             carried = self.over.at(self._level(settled, last), last)
             chances, often = getattr(carried, read)(x[spans == last])
@@ -711,9 +731,10 @@ class Every(Columns):
             self.moves = sparse.csr_matrix((moves.shape[0], states.shape[1]))
             return
         self.states = sparse.csr_matrix((states.shape[0], moves.shape[1]))
-        source, _, whose, struck, _ = zip(*over.runs.keys)
-        self._source, by = np.array(source), np.array(whose)
-        repairs = np.array([each is None for each in struck])
+        keys = over.runs.keys
+        self._source = np.array([key[0] for key in keys], dtype=int)
+        by = np.array([key[2] for key in keys], dtype=int)
+        repairs = np.array([key[3] is None for key in keys], dtype=bool)
         self._beside = ((by[:, None] == by) & repairs).astype(float)
 
     def _sizes(self, chances: np.ndarray, often: np.ndarray) -> np.ndarray:

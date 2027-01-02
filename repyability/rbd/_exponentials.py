@@ -54,10 +54,13 @@ time, whose end no exponentials follow, needs few pieces: with one, a chance
 of two failures within a repair is right from several repairs on, and with
 three to 1e-4 of itself at any time.
 
-Where only the ages up to a ``last`` matter, the terms are those of a time
-that is the model's own up to it and passes on slower and slower after,
-to end soon past it, or never: so the tolerance is a share of what ends by
-then, however little that is (``_slowed``).
+Where only the ages up to a ``last`` matter, the tolerance is a share of what
+ends by then, however little that is, and the terms are found from it
+straight (``_up_to``): what they say of later ages is nobody's concern, so
+four to six of them mostly do. Where they cannot follow it (up to a jump, or
+an end that comes of a sudden), they are those of a time that is the model's
+own up to that age and passes on slower and slower after, to end soon past
+it, or never (``_slowed``).
 """
 
 import functools
@@ -89,10 +92,10 @@ MAX_POINTS = 1500
 _SHARP, _BLUNT = 16, 4
 #: The chance that what ends begins again, as a share of the tolerance.
 _AGAIN = 0.1
-#: In how many parts the ages up to a ``last`` one are looked at, and the most
-#: exponentials that a time is followed by up to there.
-_CELLS, _TERMS = 256, 16
-_RISES = 10.0 / _CELLS
+#: In how many parts the ages up to a ``last`` one are looked at; the most
+#: exponentials that a time is followed by up to there; and how fast one may
+#: grow in a part, as what a chain's steps are off by would grow with it.
+_CELLS, _TERMS, _RISES = 256, 16, 10.0 / 256
 #: How many times as much may end soon past a ``last`` age as by it.
 _PAST = 10.0
 

@@ -676,7 +676,7 @@ class CrewSystem:
         if not self.cause_keys:
             return {}
         x = np.asarray(x, dtype=float).ravel()
-        columns = self.chain.values(x)
+        columns = self.chain.paces(x) if summed else self.chain.values(x)
         weights = self._patterns_at(values, failures, x)[1]
         base = self.own + len(self.served)
         count = len(self.cause_keys)
