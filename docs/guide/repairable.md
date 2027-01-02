@@ -1555,8 +1555,8 @@ station = RepairableRBD(
     [("s", p) for p in ten] + [(p, "vote") for p in ten] + [("vote", "t")],
     {**{p: dict(duty) for p in ten}, "vote": PerfectReliability},
     k={"vote": 9}, repair_crews=2)
-station.mean_unavailability()           # -> 0.001108
-station.birnbaum_importance()[0]        # -> 0.0433
+station.mean_unavailability()           # -> 0.001092
+station.birnbaum_importance()[0]        # -> 0.0430
 station.analysis_routes()["mean_unavailability"].route      # 'numerical'
 ```
 
