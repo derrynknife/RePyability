@@ -320,7 +320,6 @@ def capacity_distribution(
     probabilities, failures, weights, groups = _long_run_nodes(
         rbd, working_nodes, broken_nodes
     )
-    _require_each(rbd)
     working_nodes = set(working_nodes or ())
     broken_nodes = set(broken_nodes or ())
     arrays, size = rbd._node_arrays(probabilities)
@@ -333,6 +332,8 @@ def capacity_distribution(
             working_nodes,
             broken_nodes,
         )
+    rbd._require_capacity()
+    _require_each(rbd)
     levels, rows = rbd._capacity_arrays(
         arrays,
         size,

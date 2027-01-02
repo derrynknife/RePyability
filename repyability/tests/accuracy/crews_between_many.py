@@ -161,7 +161,9 @@ def repairs_of_one_rate(rng):
     yield Answer(
         SAID + "parameter_sensitivity",
         lambda: [
-            rbd.parameter_sensitivity()[i]["reliability.alpha"] for i in parts
+            slopes["reliability.alpha"]
+            for i, slopes in rbd.parameter_sensitivity().items()
+            if i in parts
         ],
         (both - down * own) / scales,
         size=(both + down * own) / scales,
