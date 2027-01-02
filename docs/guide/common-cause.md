@@ -542,8 +542,10 @@ subtraction, so a small probability keeps its precision. (Members that are not
 alike, as those of a `Shocks` group with rates of their own or those tested at
 different times, are told apart: how many of each kind of them are down.) The
 members need
-exponential lives, and either revealed failures with exponential repairs, as
-here, or hidden failures found by tests (with one coverage for the group),
+exponential lives, and either revealed failures, with exponential repairs, as
+here, or repairs of any kind (whose states say how far each has gone too, so a
+few members: [how many](repairable.md#how-many-components-that-wear)), or
+hidden failures found by tests (with one coverage for the group),
 at offsets of their own if they are staggered, whose tests and repairs take
 no time, a fixed time or an exponential one (#220), or any other length a
 surpyval model gives (#106); see [the PFDavg of a
@@ -747,8 +749,8 @@ shared.point_availability(10.0, state={"p1": NodeState(alive=False, down_for=4.0
 shared.point_availability(10.0, state="stationary")   # -> 0.98415   the long run's
 ```
 
-What the groups' chains need (exponential lives, and revealed failures with
-exponential repairs, or tests and repairs over by the next test) holds for
+What the groups' chains need (exponential lives, and revealed failures, or
+tests and repairs over by the next test) holds for
 the exact and numerical values; the simulations need exponential lives
 alone. A member held working or broken, a member with a life of its own (a
 `level` or `model` in its state), a member maintained on a schedule,
@@ -805,8 +807,9 @@ pumps.node_availability()     # {'a': 0.98522, 'b': 0.95238}
 Pump `a` alone is up `0.1 / (0.1 + 0.001 + 0.0005)` of the time: its own
 failures at 0.001 an hour and the shocks that fail it, at `1e-3 * 0.5`.
 
-For members of other lives, a `RepairableRBD` simulates the group, in
-Python, and its exact methods refuse it, naming the simulation:
+For members of other lives and repairs, a `RepairableRBD` follows how far
+each has gone beside the group's states, and the same values are numerical,
+for a few members ([how many](repairable.md#how-many-components-that-wear)):
 
 ```python
 worn = {
@@ -818,10 +821,14 @@ struck = RepairableRBD(
     {"a": dict(worn), "b": dict(worn)},
     ccf_groups=[CCFGroup(["a", "b"], Shocks(rate=1e-3, p=0.5))],
 )
-struck.analysis_routes()["availability"].route         # 'simulated'
-struck.analysis_routes()["mean_availability"].route    # 'refused'
-run = struck.availability(5000.0, mc_samples=2000, seed=0)
+struck.analysis_routes()["mean_availability"].route    # 'numerical'
+struck.mean_availability()    # 0.997371
+struck.node_availability()    # {'a': 0.96075, 'b': 0.96075}
 ```
+
+Members of such lives that are tested or maintained are simulated
+(`availability`, `cost`), in Python, and so are more members than it has room
+for.
 
 For exponential members the shocks are the rate-split groups above, strike
 for strike: own failures at `2^-10` with lethal shocks at `2^-10` are a

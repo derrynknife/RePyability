@@ -43,6 +43,12 @@ NONE = "—"
 Kinds = Union[str, Tuple[str, ...]]
 Group = Tuple[str, List[Tuple[str, Kinds, str]]]
 
+#: How what wears is worked out where it depends on other parts.
+_FOLLOWED = (
+    "The same chain, with how far each life and repair has gone: for a few "
+    "parts, else simulated"
+)
+
 UNREPAIRED: List[Group] = [
     (
         "A single part",
@@ -547,6 +553,12 @@ REPAIRED: List[Group] = [
                 "The same chain, followed from one test to the next",
             ),
             (
+                "Common-cause groups, exponential members, revealed "
+                "failures, repairs of any length",
+                "common cause, log-normal repairs",
+                _FOLLOWED,
+            ),
+            (
                 "Common-cause groups, members that wear",
                 "common cause, Weibull",
                 "Refused, as a rate cannot be split between causes then: use "
@@ -560,7 +572,7 @@ REPAIRED: List[Group] = [
             (
                 "Common shocks (`Shocks`), members that wear",
                 "shocks, revealed",
-                "Only the first failure has a numerical method",
+                _FOLLOWED,
             ),
             (
                 "Parts that stop, fail or run on without others "
@@ -575,7 +587,7 @@ REPAIRED: List[Group] = [
             (
                 "Parts that fail with others, that wear",
                 "dependents that fail, Weibull",
-                "Only the first failure has a numerical method",
+                _FOLLOWED,
             ),
             (
                 "Parts loaded by others' failures (`Cascade`), exponential",
@@ -587,8 +599,11 @@ REPAIRED: List[Group] = [
             ),
             (
                 "Parts loaded by others' failures (`Cascade`), that wear",
-                "failures that load others, Weibull",
-                "Only the first failure has a numerical method",
+                (
+                    "failures that load others, Weibull",
+                    "failures that load others, Weibull, one repair crew",
+                ),
+                _FOLLOWED,
             ),
         ],
     ),
@@ -616,7 +631,7 @@ REPAIRED: List[Group] = [
             (
                 "Fewer crews than jobs, parts that wear",
                 "one repair crew",
-                "Only the first failure has a numerical method",
+                _FOLLOWED,
             ),
             (
                 "Crews that take time to come",

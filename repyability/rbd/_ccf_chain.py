@@ -1735,7 +1735,7 @@ class _Staged(NamedTuple):
 
     table: States
 
-    def states(self, x) -> States:
+    def states(self, x, summed: bool = False) -> States:
         assert len(x) == len(self.table.probabilities)
         return self.table
 

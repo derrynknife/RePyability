@@ -199,8 +199,8 @@ class RepairableRBD(RBD):
       measures. A component under age or block replacement enters through
       its renewal cycle instead (see ``node_availability``). With fewer
       ``repair_crews`` than components, the long-run values come from the
-      Markov chain of the components and the repair queue, for exponential
-      components (see ``mean_availability``).
+      Markov chain of the components and the repair queue (see
+      ``mean_availability``).
     - Monte-Carlo simulation of a finite window ``[0, t_simulation]`` that
       starts with every component working: ``availability`` (availability
       over time, criticality measures and, with node capacities, the
@@ -630,11 +630,12 @@ class RepairableRBD(RBD):
         nested ``RepairableRBD``'s components are worked on by its own
         crews. With fewer crews than components, components wait for each
         other: the simulations (``availability``, ``cost``, ``compare``)
-        follow the queue, in Python. The exact long-run values then come
-        from a Markov chain of the components' states and the queue when
-        their lives and repairs are exponential (see
-        ``mean_availability``); the other exact methods, which assume
-        independent components, raise ``NotImplementedError``. With at
+        follow the queue, in Python. The long-run values, and those over
+        time, then come from a Markov chain of the components' states and
+        the queue: exactly where their lives and repairs are exponential,
+        and numerically for a few components of others, how far each has
+        gone followed too (see ``mean_availability``); the methods that
+        assume independent components raise ``NotImplementedError``. With at
         least as many, no job waits, and every result is as without crews
         (but for a ``crew_delay`` or ``crew_hours``).
     maintenance_groups : dict, optional
@@ -674,7 +675,9 @@ class RepairableRBD(RBD):
         hidden failures (an ``"inspection"``, with instant tests and
         repairs and one coverage for the group; a test finds a cause's
         failures alike, and each member is found by its own tests) or
-        revealed ones with exponential repairs. The importance measures
+        revealed ones, whose repairs may be of any kind for a few members
+        (numerically, where they are not exponential; a ``Shocks`` model's
+        members' lives too). The importance measures
         take the groups in too, a member's conditioned on its state at
         each time, and so do the allocations (a ``BetaFactor`` member's
         copies join its group; the availability allocations keep the
@@ -745,9 +748,9 @@ class RepairableRBD(RBD):
         finish its own job, and it is not sent away while a job still waits.)
         It is one crew: jobs that wait while it is engaged call no other. Each
         call-out costs ``f`` and its time engaged ``c`` per unit time, under
-        the category ``"crews"``. With exponential lives and repairs the crews'
-        Markov chain has it exactly (the long-run values, those over time and
-        the discounted ones, as for ``repair_crews``); the simulations follow
+        the category ``"crews"``. The crews' Markov chain has it (the long-run
+        values, those over time and the discounted ones, exact or numerical as
+        for ``repair_crews``); the simulations follow
         the same rule, in Python. The same diagram without ``call_out``
         gives what the contract is worth: the difference of the two costs
         (or NPVs). It needs ``repair_crews``, and does nothing where no
@@ -763,7 +766,8 @@ class RepairableRBD(RBD):
         (of a failure, or of one a test found): planned maintenance and
         tests have their crew booked for the date. The crews' Markov chain
         has an exponential delay exactly, and one that is a Gamma time of
-        a whole shape (an Erlang's); the simulations take any, in Python.
+        a whole shape (an Erlang's), and any other, a fixed time too,
+        numerically; the simulations take any, in Python.
         It needs ``repair_crews``: give as many as there are components if
         none waits for another.
     crew_hours : dict, optional
@@ -4436,8 +4440,16 @@ class RepairableRBD(RBD):
         distribution is solved exactly (past 200,000 states, with its longest
         queues left out where that keeps to the accuracy standard), and
         the availability is the system's, state by state, averaged over it.
-        Where every repair is at one rate and no job goes first, a life may
-        be of any shape: only its mean counts in the long run. A
+        For lives and repairs of any other kind, how far each has gone is
+        followed beside the state, each as a sum of a few exponentials,
+        closer and closer until two levels in a row agree: numerically, for a
+        few components ([how
+        many](../guide/repairable.md#how-many-components-that-wear)).
+        (Where every repair is at one exponential rate and no job goes first,
+        only the mean of each life counts in the long run, and none of that is
+        needed.) Components that stop, fail or wear faster with the loss of
+        others (``dependencies``), and the members of a common-cause group, are
+        taken together in the same way. A
         node held working never fails and one held broken is never
         repaired, so neither needs a crew: the chain is of the others. A
         nested ``RepairableRBD`` has crews of its own, and enters through
@@ -4477,11 +4489,12 @@ class RepairableRBD(RBD):
             model with a density or a mixture of them, repairs or tests
             that may never end, or a test that can last as long as its
             interval; or, while a component can wait for a repair crew, if
-            the Markov chain does not cover the components (a repair that is
-            not exponential, or a life, but where its mean is all that counts;
-            scheduled maintenance, or an inspection) or is too large, even
-            with its longest queues left out: simulate it with
-            ``availability``.
+            the Markov chain does not cover the components (scheduled
+            maintenance, or an inspection; beside lives or repairs that are
+            not exponential, units that may be dead on arrival) or is too
+            large, even with its longest queues left out: simulate it with
+            ``availability``. ``NotSettled``, which is one, where how far
+            lives and repairs have gone cannot be followed closely enough.
 
         Examples
         --------
@@ -9539,7 +9552,9 @@ class RepairableRBD(RBD):
         recover independently. The exact long-run values then come from a
         Markov chain of which components are up and which jobs wait (and,
         with a ``crew_delay``, how far each crew has come), and
-        each is an average over its states. These are the states, to work
+        each is an average over its states. (How far the lives and repairs
+        that are not exponential have gone is followed, and summed over: the
+        states are the same.) These are the states, to work
         out a long-run value of your own: a node's availability is
         ``probabilities @ node_availability[node]``.
 
@@ -9566,9 +9581,9 @@ class RepairableRBD(RBD):
             ``routes.Refused``) if no job can wait for a crew behind
             another component's, so there is no chain.
         NotImplementedError
-            If the chain does not cover the diagram: lives or repairs
-            that are not exponential (see ``mean_availability``), maintenance
-            or inspections, standby groups, or more than 200,000 states.
+            If the chain does not cover the diagram (see
+            ``mean_availability``): maintenance or inspections, standby
+            groups, or more than 200,000 states.
 
         Examples
         --------

@@ -127,16 +127,19 @@ tree, a network and a phased mission have an `analysis_routes()` of their own.
 | **Parts that affect each other** | | | | |
 | Common-cause groups, exponential members | Exact | Numerical | Numerical | A Markov chain of the group |
 | Common-cause groups, exponential members, tests or repairs of any length | Numerical | Numerical | Numerical | The same chain, followed from one test to the next |
+| Common-cause groups, exponential members, revealed failures, repairs of any length | Numerical | Numerical | Numerical | The same chain, with how far each life and repair has gone: for a few parts, else simulated |
 | Common-cause groups, members that wear | — | — | — | Refused, as a rate cannot be split between causes then: use `Shocks` |
 | Common shocks (`Shocks`), exponential members | Exact | Numerical | Numerical | A Markov chain of the group |
-| Common shocks (`Shocks`), members that wear | **Simulated** | **Simulated** | Numerical | Only the first failure has a numerical method |
+| Common shocks (`Shocks`), members that wear | Numerical | Numerical | Numerical | The same chain, with how far each life and repair has gone: for a few parts, else simulated |
 | Parts that stop, fail or run on without others (`FunctionalDependency`), exponential | Exact | Numerical | Numerical | A Markov chain of the parts tied together |
-| Parts that fail with others, that wear | **Simulated** | **Simulated** | Numerical | Only the first failure has a numerical method |
+| Parts that fail with others, that wear | Numerical | Numerical | Numerical | The same chain, with how far each life and repair has gone: for a few parts, else simulated |
 | Parts loaded by others' failures (`Cascade`), exponential | Exact | Numerical | Numerical | A Markov chain of the parts tied together |
-| Parts loaded by others' failures (`Cascade`), that wear | **Simulated** | **Simulated** | Numerical | Only the first failure has a numerical method |
+| Parts loaded by others' failures (`Cascade`), that wear | Numerical | Numerical | Numerical | The same chain, with how far each life and repair has gone: for a few parts, else simulated |
 | **Crews and spares** | | | | |
 | Fewer crews than jobs, exponential lives and repairs | Exact | Numerical | Numerical | A Markov chain of the parts and the queue |
-| Fewer crews than jobs, parts that wear | **Simulated** | **Simulated** | Numerical | Only the first failure has a numerical method |
+| Fewer crews than jobs, more than 200,000 states (nine parts or more) | Numerical | Numerical | **Simulated** | The same chain without its longest queues, where that leaves next to nothing out; else simulated |
+| Fewer crews than jobs, parts that wear, repairs all at one rate | Exact | Numerical | Numerical | In the long run only the mean of each life counts |
+| Fewer crews than jobs, parts that wear | Numerical | Numerical | Numerical | The same chain, with how far each life and repair has gone: for a few parts, else simulated |
 | Crews that take time to come | Exact | Numerical | Numerical | The same chain, with the delay in it |
 | Fewer crews than jobs, asked for only after a delay | **Simulated** | **Simulated** | **Simulated** | No exact or numerical method yet |
 | Crews that work shifts | **Simulated** | **Simulated** | **Simulated** | No exact or numerical method yet |

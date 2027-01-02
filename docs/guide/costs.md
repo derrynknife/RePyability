@@ -214,9 +214,11 @@ that came free), and jobs that wait while it is engaged call no other.
 Each call-out costs `f` and its time engaged `c` per unit time, under
 `"crews"` with any salaries.
 
-With exponential lives and repairs the crews' Markov chain has the
-call-out crew exactly, in the long run, over time and discounted;
-otherwise the simulations follow the same rule (in Python). What a
+The crews' Markov chain has the call-out crew in the long run, over time
+and discounted: exactly with exponential lives and repairs, and numerically
+with others ([for a few
+components](repairable.md#how-many-components-that-wear)). Where it does not
+take the system, the simulations follow the same rule (in Python). What a
 contract is worth is the difference from the same system without it:
 
 ```python

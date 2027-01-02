@@ -1260,21 +1260,18 @@ def on_dates(rbd) -> bool:
 
 def groups_that_wear(rbd) -> bool:
     """Whether the diagram has a standby group whose units are not
-    exponential, or a group that shocks fail (``Shocks``) of members that are
-    not."""
+    exponential, or a common-cause group of members that are not (``require``
+    says which it takes)."""
     from repyability.rbd import _long_run
 
     return any(
         _long_run._standby_by_cycle(rbd, node) for node in rbd._standby
     ) or any(
-        isinstance(group.model, Shocks)
-        and any(
-            _constant_rate(rbd.components[m].reliability) is None
-            or not _repair_rate(rbd.components[m].time_to_replace)
-            for m in group.members
-            if m not in rbd._standby
-        )
+        _constant_rate(rbd.components[m].reliability) is None
+        or not _repair_rate(rbd.components[m].time_to_replace)
         for group in rbd.ccf_groups
+        for m in group.members
+        if m not in rbd._standby
     )
 
 

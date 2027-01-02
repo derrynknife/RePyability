@@ -12,6 +12,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 from scipy.linalg import expm
 
 from repyability import (
@@ -312,3 +313,36 @@ def test_replacing_units_that_do_not_wear_changes_nothing():
         assert rbd.mean_time_to_first_failure() == pytest.approx(
             plain.mean_time_to_first_failure(), rel=1e-3
         )
+
+
+@pytest.mark.parametrize("beta", [0.0, 0.1, 0.5])
+def test_a_shared_cause_and_repairs_that_are_not_exponential(beta):
+    """From both up, a unit fails by its own cause at ``2 (1 - beta) lam`` and
+    both by the shared one at ``beta lam``; with one down, the other fails at
+    ``lam`` before the repair is over but for a chance ``E[exp(-lam R)]``."""
+    lam, repair = 0.01, surv.LogNormal.from_params([3.0, 0.8])
+    spec = {"reliability": E([lam]), "repairability": repair}
+    rbd = RepairableRBD(
+        PAIR,
+        {n: dict(spec) for n in "ab"},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(beta))],
+    )
+    assert rbd.analysis_routes()["first_failure_sf"].route == "numerical"
+    back = quad(
+        lambda u: math.exp(-lam * float(repair.qf(u))), 0.0, 1.0, limit=200
+    )[0]
+    one, both = 2.0 * (1.0 - beta) * lam, beta * lam
+    mean = (1.0 + one * (1.0 - back) / lam) / (one + both - one * back)
+    assert rbd.mean_time_to_first_failure() == pytest.approx(mean, rel=1e-3)
+    agrees_with_simulation(rbd, seed=5)
+
+
+def test_a_rate_of_members_that_wear_is_not_split():
+    spec = {"reliability": W([500.0, 2.0]), "repairability": E([0.5])}
+    rbd = RepairableRBD(
+        PAIR,
+        {n: dict(spec) for n in "ab"},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
+    )
+    with pytest.raises(NotImplementedError, match="exponential lives"):
+        rbd.first_failure_sf(TIMES)

@@ -1093,8 +1093,9 @@ class Shocks(_Model):
     named among its nodes. A [`RepairableRBD`][repyability.RepairableRBD]
     works them out exactly for members of exponential lives (its groups'
     chains taking each member's own rate, and the shocks that fail
-    several as shared causes at their own rates), and simulates them for
-    members of any lives: a strike fails the members it names that are
+    several as shared causes at their own rates), numerically for a few
+    members of any lives and repairs, and simulates them for any, tested
+    and maintained ones too: a strike fails the members it names that are
     up, in the diagram's order, each then repaired, or found at its test,
     on its own.
 

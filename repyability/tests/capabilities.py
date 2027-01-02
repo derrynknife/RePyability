@@ -850,12 +850,20 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "Those, not exponential",
             "failures that load others, Weibull",
         ),
+        (
+            "Those, not exponential, limited repair crews",
+            "failures that load others, Weibull, one repair crew",
+        ),
         ("A Markov component (states and rates)", "Markov component"),
         (
             "A Markov component with a capacity in each state",
             "Markov component, capacities",
         ),
         ("A beta-factor group, revealed failures", "common cause, revealed"),
+        (
+            "A beta-factor group, revealed failures, repairs not exponential",
+            "common cause, log-normal repairs",
+        ),
         ("A beta-factor group, tested", "common cause, tested"),
         (
             "An alpha-factor group, revealed failures",

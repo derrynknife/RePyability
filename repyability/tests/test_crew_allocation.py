@@ -391,7 +391,7 @@ def test_lives_the_chain_refuses_with_a_crew_for_every_copy():
     for given in ({}, {"max_units": 2}):
         with pytest.raises(NotImplementedError, match="and .* copies") as e:
             three.allocate_redundancy(HORIZON, **given)
-        assert "exponential lives" in str(e.value)
+        assert "exponential repair times" in str(e.value)
         assert "max_units" in str(e.value) and "1 more job(s)" in str(e.value)
     report = three.analysis_routes()["allocate_redundancy"]
     assert report.route == r.EXACT and "refused" in report.reason
