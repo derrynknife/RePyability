@@ -42,7 +42,9 @@ release between minors that only adds (0.19.1).
   seconds, and a long-run value of four that all differ, or of seven alike, up
   to some ten
   ([how many](docs/guide/repairable.md#how-many-components-that-wear)).
-  `analysis_routes()` says which values may be refused.
+  `analysis_routes()` says which values may be refused. `parameter_sensitivity`
+  warns of a slope so small beside its value that it is known less well, and
+  says how well.
 
 ### Changed
 - **The shared causes of an `MGL` or `AlphaFactor` group strike independently

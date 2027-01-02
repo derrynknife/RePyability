@@ -1637,6 +1637,14 @@ values over time may take a minute, what simulates by default (`availability`,
 `cost`, `compare`) does so of such a system: ask `mission_availability`,
 `expected_events` or `expected_cost` for them.
 
+`parameter_sensitivity` works such a system out four times or more for each
+lever: some seconds for two components in the long run, and up to a few minutes
+over time. Its slopes are right to about a ten-thousandth of the value they are
+of. One that is much smaller than the value is known less well for its size, and
+a warning says how well: what a change gains and what it loses then all but
+cancel, as for the shape of a Weibull life of about 2, whose mean is next to the
+least that any shape gives.
+
 ### Crews that take time to come
 
 A repair often starts with a wait for whoever does it: a contractor drives

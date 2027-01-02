@@ -423,6 +423,16 @@ and tested against).
   written out, integrals and the simulation, and the accuracy problems
   `parts_that_wear_and_need_others` and `crews_and_shocks_of_any_lives` against
   every state followed.
+- **The values of one slope in such a chain are all followed alike**, or what
+  each is off by would pass for a slope: from a diagram that follows the wear
+  as the moved ones do (`_sensitivity._followed_alike`), at one level
+  (`_worn_chain._SLOPED`), in the spans and steps of the first of them (`Ways`,
+  `_any_lives.Paces`), and the life that is moved by as many exponentials, on
+  the same pieces (`_exponentials._for_slopes`, `_Laid`). A new choice made on
+  the way to a value (a size, a number of terms, a place to cut) goes in there.
+  They are right to `_STAGED` of the value, and one that is less than a tenth of
+  it says how close it is (`_warn_small`): `pairs_that_share_a_crew_moved` holds
+  them to a closed form.
 - **The repair crews' Markov chain (`repyability/rbd/_crew_chain.py`)
   copies the simulation's queue (`_events._Crews`)**: which waiting job a free crew
   takes, and how instant jobs pass through, and when a call-out crew
