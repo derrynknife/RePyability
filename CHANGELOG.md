@@ -138,6 +138,12 @@ release between minors that only adds (0.19.1).
   are changed by hand. RePyability's own values of a model are as they were.
 
 ### Fixed
+- **With surpyval 0.37, blocks given one fitted model are drawn as one again.**
+  0.37 leaves part of a fit until it is first asked for, which RePyability took
+  for a change of the model: each block had a copy of its own, drawn apart from
+  the others, and so the band of the first diagram built around a new fit was too
+  narrow (by a quarter, for two pumps in series). Values without a band were
+  right.
 - **A band no longer takes a parameter as known where its fit could not say how
   well it is known.** In a regression with weights (`w`), a coefficient that one
   unit alone tells of has no standard error (surpyval 0.37 says so, where 0.36

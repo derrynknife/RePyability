@@ -120,13 +120,17 @@ def test_the_last_of_three_copies_to_fail():
 
 
 def test_a_wear_process_late_in_life():
-    # Wear that by t is of a gamma distribution of shape 0.0755586 t, and
-    # fails a unit at a level: of the units, 2e-19 are left at 1,500 h, and
-    # they fail at a rate of 0.0747923 an hour (mpmath, 40 digits).
-    lives = {"a": catalogue.wear()}
+    # Wear that by t is of a gamma distribution of shape 0.075 t and rate 5.3,
+    # and fails a unit at 8: of the units, 4e-19 are left at 1,500 h, and they
+    # fail at a rate of 0.0739041 an hour (mpmath, 40 digits).
+    hours, worn = [30.0, 60.0, 90.0] * 2, [0.5, 1.0, 1.4, 0.3, 0.9, 1.5]
+    fit = surv.GammaProcess.fit(
+        hours, worn, [0, 0, 0, 1, 1, 1], threshold=8.0, y0=0.0
+    )
+    lives = {"a": fit.with_params([0.075, 5.3])}
     rbd = NonRepairableRBD([("s", "a"), ("a", "t")], lives)
     for system in (rbd, FaultTree({"top": ("or", ["a"])}, lives)):
-        assert system.hf(1500.0) == close(0.07479229069617, rel=1e-7)
+        assert system.hf(1500.0) == close(0.07390406788852, rel=1e-7)
 
 
 # -- as a life starts ---------------------------------------------------------
