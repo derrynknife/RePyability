@@ -661,15 +661,14 @@ def _pasts(rbd, group, states: Optional[dict]) -> Tuple[_ccf_chain.Past, ...]:
     one was last known to be up. None of them where none that is up may have
     failed unseen. Raise if one's failure was seen as it came, when another
     may have failed with it unseen, which the group's causes do not take."""
-    states = states or {}
-    pasts = [_past(rbd, m, states.get(m)) for m in group.members]
-    unseen = max(
-        (past.known for past in pasts if past.found is None), default=0.0
-    )
+    members = group.members
+    starts = [_starts.as_before((states or {}).get(m)) for m in members]
+    pasts = [_past(rbd, m, start) for m, start in zip(members, starts)]
+    up = [start is None or start.alive for start in starts]
+    unseen = max((p.known for p, is_up in zip(pasts, up) if is_up), default=0)
     if not unseen:
         return ()
-    for member, past in zip(group.members, pasts):
-        start = _starts.as_before(states.get(member))
+    for member, past, start in zip(members, pasts, starts):
         seen = member not in rbd._inspection and not (
             start is None or start.alive or start.maintenance
         )
