@@ -1255,8 +1255,13 @@ class LeverDerivatives:
     def derivative(self, lever) -> np.ndarray:
         from . import _sensitivity, _slopes
 
+        start = _sensitivity._followed_alike(
+            self._rbd, lever, self._first, False, True
+        )
+        base = self._base if start is self._rbd else self._quantity(start)
+
         def at(value):
-            changed = _sensitivity._rebuilt(self._rbd, lever, value)
+            changed = _sensitivity._rebuilt(start, lever, value)
             if changed is None:
                 return None
             try:
@@ -1264,7 +1269,7 @@ class LeverDerivatives:
             except (ValueError, NotImplementedError):
                 return None
 
-        slope = _sensitivity._change(at, lever, self._base, self._first)
+        slope = _sensitivity._change(at, lever, base, self._first)
         _slopes.warn_undefined({lever.key: {lever.name: slope}})
         return slope
 

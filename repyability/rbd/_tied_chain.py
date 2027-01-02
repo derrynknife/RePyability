@@ -114,7 +114,7 @@ def built_here(rbd, group) -> bool:
 def wears(rbd, group) -> bool:
     """Whether a life or a repair of a joint group's members is not
     exponential, so that how far it has gone is followed too."""
-    return any(
+    return rbd._in_stages or any(
         not isinstance(component, type(rbd))
         and (
             _constant_rate(component.reliability) is None

@@ -68,7 +68,7 @@ import numpy as np
 from repyability.rbd import _curves, _long_run
 from repyability.utils.checks import is_number, is_whole, number_or_nan
 
-from . import _crews, _importance_time
+from . import _crews, _importance_time, _tied_chain
 from ._model_utils import (
     MODEL_ERRORS,
     CovariateSpec,
@@ -1336,6 +1336,43 @@ def _rebuilt(rbd, lever: _Lever, value: float):
         return None
 
 
+def _in_stages(rbd, over_time: bool) -> bool:
+    """Whether how far lives and repairs have gone is followed in ``rbd``, of
+    components that affect one another: in the long run, or ``over_time``."""
+    if rbd._crews_couple():
+        return _crews._wears(rbd, over_time=over_time)
+    return any(_tied_chain.wears(rbd, group) for group in rbd._joint_groups)
+
+
+def _followed_alike(rbd, lever: _Lever, first: float, *over_time: bool):
+    """The diagram that a slope in ``lever`` starts from: ``rbd``, or, where
+    the least change of the lever has it followed how far lives and repairs
+    have gone, which ``rbd`` as it is does without (a repair's rate that was
+    the others' too, the whole number of a time's stages), ``rbd`` followed so
+    as well. Each of the two ways is right to an error of its own, and the
+    step from the one to the other would pass for a jump. (Values in the long
+    run, ``over_time`` or both.)"""
+    from .rbd import _Cache
+    from .repairable_rbd import RepairableRBD
+
+    if lever.discrete or not isinstance(rbd, RepairableRBD):
+        return rbd
+    if not (rbd._crews_couple() or rbd._joint_groups):
+        return rbd
+    low, high = lever.bounds
+    step = first * size_of(lever.value, lever.scale, lever.bounds)
+    for v in (lever.value + step, lever.value - step):
+        changed = _rebuilt(rbd, lever, v) if low <= v <= high else None
+        if changed is not None and any(
+            _in_stages(changed, when) and not _in_stages(rbd, when)
+            for when in over_time
+        ):
+            out = rbd._shallow_copy(*_Cache.__slots__)
+            out._in_stages = True
+            return out
+    return rbd
+
+
 def _hand_curves(rbd, lever: _Lever, changed) -> None:
     """Give ``changed``, ``rbd`` with ``lever`` moved, the curves ``rbd``
     keeps of the components a lever of one node leaves as they are
@@ -1683,7 +1720,7 @@ def sensitivity(
             # values over time take: there is none beside it to take the
             # slope in q from, so the lever is left out of the report.
             continue
-        system = None
+        system, start = None, rbd
         for quantity in quantities:
             if pinned:
                 change = np.zeros_like(base[quantity])
@@ -1721,11 +1758,15 @@ def sensitivity(
                     slope = waiting.slope(lever, first)
                 if slope is None:
                     if system is None:
-                        system = _system_at(rbd, lever, quantities, asked)
+                        start = _followed_alike(rbd, lever, first, timed)
+                        system = _system_at(start, lever, quantities, asked)
+                    at_base = base[quantity]
+                    if start is not rbd:
+                        at_base = system(quantity)(lever.value)
                     slope = _change(
                         system(quantity),
                         lever,
-                        base[quantity],
+                        at_base,
                         first,
                         settled=slopes_at,
                     )
@@ -1974,6 +2015,7 @@ def _built(rbd, lever: _Lever, value: float):
         return rbd._rebuilt(lever.build(value))
     changed = type(rbd)(**lever.build(value))
     if isinstance(rbd, RepairableRBD):
+        changed._in_stages = rbd._in_stages
         tied = {node for group in rbd._joint_groups for node in group.members}
         apart = lever.node is not None and lever.node not in tied
         reused = (*_REUSED, "ccf_tables") if apart else _REUSED

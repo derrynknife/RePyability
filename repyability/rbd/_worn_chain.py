@@ -633,6 +633,8 @@ class OverTime:
             return last * np.geomspace(1.0 / _SPAN, 1.0, _TRIED)
         times = [time for unit in self.runs.units for time in unit.times]
         typical = [t.typical for t in times if 0.0 < t.typical < math.inf]
+        if not typical:
+            return np.ones(1)  # (Nothing happens, with every unit held.)
         start = self.longest or min(typical) / _EARLY
         return np.geomspace(start, _SPAN * max(start, *typical), 2 * _TRIED)
 
@@ -708,7 +710,8 @@ class Columns:
         for column in columns:
             made = isinstance(column, Moved)
             values = np.asarray(column.weights if made else column, float)
-            values = values.reshape(len(values), -1)
+            if values.ndim == 1:
+                values = values[:, None]
             other = np.zeros(
                 (shares[0 if made else 1].shape[1], values.shape[1])
             )

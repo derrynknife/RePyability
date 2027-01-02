@@ -2208,11 +2208,12 @@ def _crew_fails(rbd, chain, importance: dict) -> np.ndarray:
     (its Birnbaum ``importance``, 1 or 0, in the state it is from), as
     ``system_failure_frequency`` has it; then a common-cause group's shared
     causes' strikes (see ``_crew_strikes``)."""
-    sources = chain.transitions[0]
-    critical = np.column_stack([importance[node] for node in chain.nodes])
-    return np.column_stack(
-        [chain.fails_alone() * critical[sources], importance[_STRIKES]]
-    )
+    sources, alone = chain.transitions[0], chain.fails_alone()
+    own = [
+        alone[:, i] * importance[node][sources]
+        for i, node in enumerate(chain.nodes)
+    ]
+    return np.column_stack([*own, importance[_STRIKES]])
 
 
 def _crew_failing_each(rbd, chain, importance: dict) -> Any:

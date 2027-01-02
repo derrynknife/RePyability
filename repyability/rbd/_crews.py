@@ -530,6 +530,8 @@ def _wears(
     has no stages. (But not for the long run, unless it is ``over_time``,
     where that turns on the means of the lives alone: ``_more_than_means``. A
     standby group's units, which it does not follow, are none.)"""
+    if rbd._in_stages:
+        return True
     rates = _own_rates(
         rbd,
         [

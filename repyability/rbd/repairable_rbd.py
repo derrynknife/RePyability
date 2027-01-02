@@ -1030,6 +1030,9 @@ class RepairableRBD(RBD):
     #: The sets of components that dependencies tie together, for the exact
     #: methods (see ``_tied_chain``).
     _tied_groups: Sequence["_tied_chain.TiedGroup"] = ()
+    #: Whether its chains follow how far every life and repair has gone,
+    #: where they need not (see ``_sensitivity._followed_alike``).
+    _in_stages: bool = False
     #: The curves kept while an analysis shares them (see
     #: ``_sharing_curves``); None otherwise.
     _curve_memo: Optional[dict] = None

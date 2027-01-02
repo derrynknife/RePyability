@@ -509,7 +509,7 @@ def test_what_the_chain_of_copies_does_not_take_refuses():
         {
             "a": {
                 "reliability": W([100.0, 2.0]),
-                "repairability": E([0.2]),
+                "repairability": E([0.1]),
                 "acquisition_cost": 10.0,
             },
             "b": unit(0.01, 0.2, 10.0),
