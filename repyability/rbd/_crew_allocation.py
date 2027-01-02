@@ -62,6 +62,21 @@ class Design:
         self.cost_rate = cost_rate
 
 
+def require_design(rbd) -> None:
+    """Raise unless ``rbd`` can be worked out as a design of a search: the
+    crews' chain covers it, in no more states than each design is solved
+    for."""
+    _crews._require_covered(rbd)
+    states = _crews._queue(rbd).states(rbd._cache)
+    if states > _crew_chain.MAX_STATES:
+        _crews._no_crew_chain(
+            rbd,
+            f"with no copies it has {states:,} states here, more than the "
+            f"{_crew_chain.MAX_STATES:,} that each design of a search is "
+            "solved for",
+        )
+
+
 class Evaluator:
     """The long-run values of ``rbd`` with ``counts[i]`` copies of
     ``chosen[i]`` (the original among them), each design from the crews'

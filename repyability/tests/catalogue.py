@@ -2820,6 +2820,45 @@ def repairable_kinds():
                 downtime_cost_rate=5.0,
                 capacity={"a": 5.0, "b": 5.0, "c": 10.0},
             ),
+            # Lives that wear, whose long run their means alone decide where
+            # every repair ends at one rate.
+            "one repair crew, lives that wear": RepairableRBD(
+                EDGES,
+                {
+                    node: {
+                        "reliability": W([scale, 2.0]),
+                        "repairability": E([0.2]),
+                        "repair_cost": 3.0,
+                    }
+                    for node, scale in zip("abc", (100.0, 200.0, 300.0))
+                },
+                repair_crews=1,
+                downtime_cost_rate=5.0,
+                capacity={"a": 5.0, "b": 5.0, "c": 10.0},
+            ),
+            # Too many states to follow them all (4,932,056): the longest
+            # queues are left out.
+            "ten units, two repair crews": RepairableRBD(
+                [
+                    *(("s", k) for k in range(10)),
+                    *((k, "v") for k in range(10)),
+                    ("v", "t"),
+                ],
+                {
+                    **{
+                        k: {
+                            "reliability": E([0.0001 * (k + 1)]),
+                            "repairability": E([0.5]),
+                            "repair_cost": 3.0,
+                        }
+                        for k in range(10)
+                    },
+                    "v": PerfectReliability,
+                },
+                k={"v": 9},
+                repair_crews=2,
+                downtime_cost_rate=5.0,
+            ),
             # Components that need others: exact where they run on, or are
             # exponential, and simulated where they are not.
             "dependents that stop": fed("stops", E([0.01])),

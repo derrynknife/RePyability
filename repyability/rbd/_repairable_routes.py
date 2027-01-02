@@ -70,6 +70,9 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     long_run = _long_run._long_run_route(rbd)
 
     long_run_nodes = _long_run._long_run_nodes(rbd)
+    left_out = ""
+    if rbd._crews_couple() and long_run.route != r.REFUSED:
+        left_out = _crews.left_out(rbd)
 
     def from_long_run(route, reason):
         """A method of ``route``, explained by ``reason``, built on the
@@ -77,6 +80,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         as the components' are."""
         if long_run.route == r.REFUSED:
             return long_run
+        if route == r.EXACT and left_out:
+            route, reason = r.NUMERICAL, reason + left_out
         return r.with_nodes(route, reason, long_run_nodes, "long-run values")
 
     give(("mean_availability", "mean_unavailability"), long_run)
@@ -263,7 +268,9 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             "The slope of the long-run availability (or cost rate) in each "
             "lever, by differences: a component's own times its Birnbaum "
             "importance where it stands apart from the others, else the "
-            "whole diagram's, rebuilt with the lever moved; at times or "
+            "whole diagram's, rebuilt with the lever moved (or, of the "
+            "availability, by the rates of the repair crews' chain, one more "
+            "solution of which gives its slope in them all); at times or "
             "over a window, of the values over time.",
         ),
     )
@@ -1103,9 +1110,9 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         )
     )
     out["availability_kinds"] = _availability_kinds.route(rbd)
-    coupling = r.refusal(partial(_crews._require_coupling_crews, rbd))
+    each = r.refusal(partial(_crews._require_each_state, rbd))
     out["crew_states"] = (
-        r.refused(coupling) if coupling else _long_run._crew_chain_route(rbd)
+        r.refused(each) if each else _long_run._crew_chain_route(rbd)
     )
     out["replacement_cycle"] = _long_run._replacement_cycle_route(rbd)
     engine, why = _runs._engine_choice(rbd, capacity=False)

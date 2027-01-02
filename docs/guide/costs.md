@@ -1240,8 +1240,8 @@ still holds: no design is down less than with a crew for every job, and
 every copy is bought. `"exact"` starts from the greedy design and solves
 the chains of the designs that could still beat it by those two, the most
 promising first; the result's `basis` says the designs came from the
-crews' chain. A design it needs whose chain is too large (15,000 states)
-is refused by name: bound the copies with `max_units`, or compare designs
+crews' chain. A design it needs whose chain is too large (more than 15,000
+states, as there may be many designs to solve) is refused by name: bound the copies with `max_units`, or compare designs
 with `compare()`. With crews, whole trains, common-cause groups,
 maintenance groups and shutdowns are refused, and a node whose copies
 cost nothing to buy needs a `max_units`. (The number of crews is not

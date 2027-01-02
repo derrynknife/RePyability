@@ -82,6 +82,30 @@ release between minors that only adds (0.19.1).
     ones have been tested, so it is no longer refused for more than twelve of
     them.
 
+- **Systems whose parts share limited repair crews are worked out much faster,
+  and for more parts.** Seven parts and one crew (13,700 states of parts and
+  queue) took one to three seconds a value, and take a tenth of one. Up to
+  200,000 states are followed, where 15,000 were: eight parts and one crew
+  (109,601 states) take a second.
+  - Past that the longest queues are left out, where that is known to put no
+    probability off by more than 0.05% of that of the rarest event a value
+    turns on: ten parts and two crews take a third of a second, twelve and two
+    some one and a half. `analysis_routes()` says so, and how many are followed
+    down at once. A system too heavily loaded for that is refused, as is
+    `crew_states` or a capacity of more than 200,000 states
+    ([how large a system the crews may have](docs/guide/repairable.md#how-large-a-system-the-crews-may-have)).
+  - **`parameter_sensitivity` takes one more solution**, for the long-run
+    availability's slopes in every life, repair and delay at once: half a second
+    for the seven parts, where it took more than a minute.
+  - **Lives of any shape are taken in the long run** where every repair is
+    exponential, all at one rate, and no job goes first: only their means
+    count there.
+  - Every value is as it was, to rounding, and a small one keeps its digits
+    under any load: with repairs a thousand times as long as the lives, what
+    was left was off by some per cent. A chain that settles too slowly, as
+    where repairs take ten thousand times as long as lives, is refused. An
+    importance over time that is 0 is exactly 0.
+
 ### Fixed
 - **From today's state, what a test found of one member of a common-cause
   group says how likely the others are to have failed**, in the exact values
