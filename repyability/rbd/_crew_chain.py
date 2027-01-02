@@ -10,6 +10,10 @@ The rest are up. Each state says which components are up, so the long-run
 values are the system's, state by state, averaged over the chain's
 long-run distribution.
 
+(In the long run a life may be of any shape where the repairs are all of one
+rate and no job goes first: only its mean counts. See
+``_crews._by_their_means``.)
+
 A repair that is ``"instant"`` takes no time once a crew starts it. A
 component that fails while a crew is free is never down, and one that waits
 comes back up the moment a crew reaches it. That crew then takes the next

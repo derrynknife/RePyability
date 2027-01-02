@@ -757,6 +757,7 @@ def _require_crew_over_time(
         _crews._require_whole_chain(rbd, _crews.EACH_CAPACITY)
     else:
         _crews._require_crew_chain(rbd)
+    _crews._require_constant_rates(rbd)
     return _crew_nested(rbd, forced)
 
 

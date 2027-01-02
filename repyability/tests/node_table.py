@@ -601,6 +601,19 @@ REPAIRED: List[Group] = [
                 "A Markov chain of the parts and the queue",
             ),
             (
+                "Fewer crews than jobs, more than 200,000 states (nine "
+                "parts or more)",
+                "ten units, two repair crews",
+                "The same chain without its longest queues, where that "
+                "leaves next to nothing out; else simulated",
+            ),
+            (
+                "Fewer crews than jobs, parts that wear, repairs all at one "
+                "rate",
+                "one repair crew, lives that wear",
+                "In the long run only the mean of each life counts",
+            ),
+            (
                 "Fewer crews than jobs, parts that wear",
                 "one repair crew",
                 "Only the first failure has a numerical method",
