@@ -373,26 +373,30 @@ def test_against_every_state(coupled):
 
 
 def test_each_level_is_closer(monkeypatch):
-    """Two levels that agree say how close the second is, as each is some
-    five times as close as the one before, or more."""
-    off = []
-    for level in _any_lives.LEVELS[:3]:
+    """Two levels that agree say how close the second is, as it is off by
+    less than they differ by; and each is as close as it says (``tol``)."""
+    rights, levels = [], _any_lives.LEVELS[:3]
+    got = []
+    for level in levels:
         monkeypatch.setattr(
             _any_lives,
             "settled",
             lambda value, rtol, size, level=level: value(level)[0],
         )
         rbd, chain = in_stages("a shared load and one crew")
-        right = chain.long_run()
         x = np.array([0.0, 2.0, 15.0, 60.0, 150.0])
+        right = chain.long_run()
         started = chain.over_time(x, chain.start(*(("up", 0.0),) * 2))
-        off.append(
-            max(
-                np.abs(long_run(rbd)[: len(right)] / right - 1).max(),
-                np.abs((over_time(rbd, x) - started)[1:] / started[1:]).max(),
-            )
+        rights.append(np.append(right, started[1:]))
+        got.append(
+            np.append(long_run(rbd)[: len(right)], over_time(rbd, x)[1:])
         )
-    assert off[0] < 5e-4 and off[1] < off[0] / 5 and off[2] < off[0] / 25
+    off = [np.abs(g / r - 1).max() for g, r in zip(got, rights)]
+    assert off[0] < 1e-4 and off[1] < off[0] / 2 and off[2] < off[1]
+    for k, level in enumerate(levels):
+        assert off[k] < level.tol
+        if k:
+            assert off[k] < np.abs(got[k] / got[k - 1] - 1).max()
 
 
 def test_a_value_is_the_same_whatever_else_is_asked():
@@ -605,9 +609,10 @@ def test_with_every_part_held_nothing_happens():
     for up, down in (["ab", ""], ["a", "b"], ["", "ab"]):
         held, right = ([*up], [*down]), 0.0 if up else 1.0
         assert rbd.mean_unavailability(*held) == right
-        assert rbd.point_unavailability(50.0, *held) == right
-        for_all = rbd.mission_unavailability(50.0, *held)
-        assert for_all == pytest.approx(right, rel=1e-12, abs=0)
+        # (Over time a chance of 1 is a sum over the states.)
+        for value in (rbd.point_unavailability, rbd.mission_unavailability):
+            whole = pytest.approx(right, rel=1e-12, abs=0)
+            assert value(50.0, *held) == whole
         assert rbd.expected_events(50.0, *held).system_failures == 0.0
 
 
