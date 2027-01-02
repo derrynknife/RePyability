@@ -8,7 +8,7 @@ first. This file adds the internals and conventions it does not cover.
 release; the latest published release is on PyPI
 (`https://pypi.org/pypi/repyability/json`) and the CHANGELOG's newest
 dated section. New work goes under the CHANGELOG's `[Unreleased]`. The
-minimum surpyval is in `pyproject.toml` (0.36, the release it is built
+minimum surpyval is in `pyproject.toml` (0.37, the release it is built
 and tested against).
 
 ## Architecture & scope
@@ -1857,9 +1857,13 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 
 ## surpyval workarounds to remove
 
-surpyval 0.36 is the minimum: its renewal models work out their expected
-failures (`mcf(t, method="exact")`), which `Repairable` takes. 0.35 was
-0.22's (and 0.31 0.21's): a joint model's prediction is right where the marker acts strongly on the life (#2234),
+surpyval 0.37 is the minimum: a model's `mean()` follows its parameters
+(#2404), where it kept its first answer, so a copy of a model
+(`utils/own_models.py`) has no answers to leave out. 0.36 was 0.23's: its
+renewal models work out their expected failures
+(`mcf(t, method="exact")`), which `Repairable` takes. 0.35 was
+0.22's (and 0.31 0.21's): a joint model's prediction is right where the
+marker acts strongly on the life (#2234),
 the density of a gamma process's life and of a destructive test's keeps
 its digits to the end (#2276), and so do the quantiles of a small hazard
 ratio (#1910). 0.34 gave `conditional_gaps` a model's hazard ratio
@@ -1899,13 +1903,6 @@ from 0.29).
 
 What remains:
 
-- **A model's mean after its parameters change** (SurPyval #2404): `mean()`
-  keeps its first answer when `params` or `gamma` changes in place. A copy
-  that RePyability takes of a model goes without the attributes that hold
-  such answers (`utils/own_models._answers`, which finds them by asking a
-  model, and the two lines of `_own` that leave them out). Drop these once
-  the minimum surpyval has the fix.
-
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
   the failure rate gives each cause a share `c` of its members' hazard,
@@ -1924,7 +1921,7 @@ What remains:
   distribution's alone: a mixture, the non-parametric fits,
   `ExactEventTime` and `FixedEventProbability` refuse it, and a
   Bayesian fit and a regression have none. Checked against surpyval
-  0.35 on 25 Dec 2026.)
+  0.37 on 2 Jan 2027.)
 
 - **A joint frailty model's own integration in `RepairOrReplace`**
   (`maintenance/_repair_or_replace.py`). surpyval 0.27's
@@ -1936,7 +1933,7 @@ What remains:
   discounted, which `mcf` does not give (it is the expected count by an
   age, marginal or at one frailty, on the calendar scale alone); use
   `mcf` where a value is the marginal count with no policy. (Checked
-  against surpyval 0.35 on 25 Dec 2026.)
+  against surpyval 0.37 on 2 Jan 2027.)
 
 An ARA, ARI or G1 renewal model is no longer refused (surpyval #833 is
 in 0.27): the Python simulation steps the fitted model itself with its

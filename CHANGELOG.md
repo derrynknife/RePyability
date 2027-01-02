@@ -105,6 +105,10 @@ release between minors that only adds (0.19.1).
     was left was off by some per cent. A chain that settles too slowly, as
     where repairs take ten thousand times as long as lives, is refused. An
     importance over time that is 0 is exactly 0.
+- **surpyval 0.37 is the least RePyability runs with** (it was 0.36). What it
+  changes for the models you give: more data that have no best fit are refused
+  when they are fitted, and a model's `mean()` follows its parameters when they
+  are changed by hand. RePyability's own values of a model are as they were.
 
 ### Fixed
 - **From today's state, what a test found of one member of a common-cause

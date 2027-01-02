@@ -43,11 +43,12 @@ dependencies = [
     # (sf/ff/qf/random/mean, extras/with_params, regression sf/sf_tvc,
     # to_dict/from_dict). A surpyval release reaches every fresh install at
     # once, so run the tests against surpyval's development branch before it
-    # is released, to show a break first. CI also tests this minimum. 0.36
-    # works out the expected failures of a unit under imperfect repair (a
-    # renewal model's mcf), which Repairable takes; 0.35 has a joint model's prediction right where the marker acts strongly on
-    # the life, the density of a gamma process's life to its end, and the
-    # quantiles of a small hazard ratio; 0.34 has conditional_gaps take a
+    # is released, to show a break first. CI also tests this minimum. 0.37
+    # has a model's mean follow its parameters; 0.36 works out the expected
+    # failures of a unit under imperfect repair (a renewal model's mcf),
+    # which Repairable takes; 0.35 has a joint model's prediction right where
+    # the marker acts strongly on the life, the density of a gamma process's
+    # life to its end, and the quantiles of a small hazard ratio; 0.34 has conditional_gaps take a
     # model's hazard ratio; 0.33 has the case bootstrap an offset fit's draws
     # are taken from; 0.32 adds a joint
     # prediction's with_params, which "fit" on a JointNode uses; 0.30 has
@@ -64,7 +65,7 @@ dependencies = [
     # the proportion lfp_p, takes success_run's level as alpha_ci, and
     # pickles its fits (for n_jobs' worker processes), as RePyability
     # relies on.
-    "surpyval>=0.36",
+    "surpyval>=0.37",
     "tqdm>=4.64",
     # The date arithmetic of repyability.schedule (rrule, the iCalendar
     # standard's recurrence). Every install had it already, through

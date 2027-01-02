@@ -231,7 +231,7 @@ def test_every_kind_of_life_repaired(kind):
 
 
 def test_a_model_asked_for_its_mean_before_it_changed():
-    # surpyval keeps a model's mean, which its copy does not take along.
+    # (Until 0.37 surpyval kept the first answer, SurPyval #2404.)
     life = W([100.0, 2.0])
     life.mean()
     life.params = np.array([50.0, 2.0])
