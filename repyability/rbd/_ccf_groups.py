@@ -11,12 +11,16 @@ the same way, as groups of their own beside these
 ``_ccf_rates``, ``_group_states`` and ``_groups_over_time``.
 """
 
+import math
+from dataclasses import dataclass, fields
 from functools import partial
+from itertools import combinations, product
 from typing import (
     TYPE_CHECKING,
     Any,
     List,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -33,13 +37,16 @@ from repyability.rbd import (
     _tied_chain,
 )
 from repyability.rbd._common import (
+    _cdf_from,
     _cdf_values,
     _common_period,
     _constant_rate,
     _fixed_length,
     _safe_mean,
+    _sf_values,
     _squeeze_values,
 )
+from repyability.rbd._covariate_schedule import scheduled
 from repyability.rbd._events import (
     _Cause,
 )
@@ -55,6 +62,7 @@ from repyability.rbd.node_state import NodeState
 from repyability.utils.checks import (
     structure_method,
 )
+from repyability.utils.vectors import WITHIN
 
 if TYPE_CHECKING:
     pass
@@ -457,14 +465,14 @@ def _starts_of_each(group, begun) -> List[tuple]:
     """Where each of the members of a group whose failures are hidden starts
     (see ``_ccf_chain.Start``). Those down alike, for as long, are alike; one
     that may be up or down is not like another, each being so on its own."""
-    known = begun.known or (0.0,) * len(group.members)
+    pasts = begun.pasts or (None,) * len(group.members)
     out: List[tuple] = []
     for i in range(len(group.members)):
         left = begun.lefts.get(i)
         if left is None:
-            out.append((known[i], None))
+            out.append((pasts[i], None))
         else:
-            out.append((i,) if begun.up[i] > 0.0 else (known[i], left[1:]))
+            out.append((i,) if begun.up[i] > 0.0 else (pasts[i], left[1:]))
     return out
 
 
@@ -589,22 +597,236 @@ def _group_tests(rbd, group, states: Optional[dict] = None):
     return tests, period
 
 
-def _known_up(rbd, node, start) -> float:
-    """How long before 0 a common-cause group's member started from
-    ``start`` was last known to be up (#106): for one whose failures are
-    hidden and that is up, when it was last tested and found working, or
-    put into service since (``min(age, since_scheduled)``), as the
-    simulation draws its life from then; 0 for any other (up now, as its
-    failures are revealed, or down)."""
-    if (
-        start is None
-        or start.new
-        or start.stationary
-        or not start.alive
-        or node not in rbd._inspection
+def _past(rbd, node, start) -> _ccf_chain.Past:
+    """What a common-cause group's member started from ``start`` (None: new)
+    says of the time before 0 (#106, see ``_ccf_chain.Past``). One that is up
+    was put into service ``age`` ago, and was last known to be up now, or, if
+    its failures are hidden, at its last test, where it has had one since. One
+    that is down was up until its failure, or its preventive maintenance,
+    began ``down_for`` ago, or, if its failures are hidden, at the test before
+    the one that found it failed (see ``_found``). One that did not start, as
+    it was called on at 0, is as the rest of its state says."""
+    start = _starts.as_before(start)
+    if start is None or start.new or start.stationary:
+        return _ccf_chain.Past()
+    age, inspection = float(start.age), rbd._inspection.get(node)
+    if start.alive:
+        known = 0.0 if inspection is None else start.since_scheduled or 0.0
+        return _ccf_chain.Past(age, min(age, float(known)))
+    down_for = float(start.down_for)
+    if start.maintenance or inspection is None:
+        return _ccf_chain.Past(max(age, down_for), down_for)
+    found, known = _found(inspection, start.since_scheduled, down_for)
+    # (An age says when it was put into service, if before it was found.)
+    put_in = age if age > found else known
+    return _ccf_chain.Past(put_in, min(put_in, known), found)
+
+
+def _found(
+    inspection, since: Optional[float], down_for: float
+) -> Tuple[float, float]:
+    """How long before 0 a failure was found, whose repair began ``down_for``
+    ago, and how long before 0 the test before that was, which found the unit
+    working. Its last test was due ``since`` ago, and every interval before
+    then: the failure was found by the last of them before the repair, unless
+    that began longer after it than a test takes, when it was found as the
+    repair began, and by no test. With no ``since``, a test found it then."""
+    every = inspection.interval
+    if since is None:
+        return down_for, down_for + every
+    # (Those due in its repair were not done.)
+    missed = max(math.ceil((down_for / WITHIN - since) / every), 0)
+    test = since + missed * every
+    # How long the test took, if it found the failure (to rounding).
+    took = np.array([test / WITHIN - down_for])
+    longest = inspection.duration
+    if took[0] <= 0.0 or (
+        longest is not None and _sf_values(longest.sf, took)[0] > 0.0
     ):
+        return test, test + every
+    return down_for, test
+
+
+def _pasts(rbd, group, states: Optional[dict]) -> Tuple[_ccf_chain.Past, ...]:
+    """What is known of each of a common-cause group's members before 0 (see
+    ``_past``), no further back than matters: to the earliest time at which
+    one was last known to be up. None of them where none that is up may have
+    failed unseen. Raise if one's failure was seen as it came, when another
+    may have failed with it unseen, which the group's causes do not take."""
+    states = states or {}
+    pasts = [_past(rbd, m, states.get(m)) for m in group.members]
+    unseen = max(
+        (past.known for past in pasts if past.found is None), default=0.0
+    )
+    if not unseen:
+        return ()
+    for member, past in zip(group.members, pasts):
+        start = _starts.as_before(states.get(member))
+        seen = member not in rbd._inspection and not (
+            start is None or start.alive or start.maintenance
+        )
+        if seen and past.known < unseen:
+            raise NotImplementedError(
+                f"Common-cause group {list(group.members)}: member "
+                f"{member!r} failed {past.known:g} ago, which was seen, and "
+                f"another was last known to be up {unseen:g} ago, before "
+                "then: how likely one cause failed both is not worked out. "
+                "Give the others a since_scheduled of no more than that if "
+                "they were known to work after it, or leave this one out "
+                "(new)."
+            )
+    first = max(past.known for past in pasts)
+    return tuple(p._replace(put_in=min(p.put_in, first)) for p in pasts)
+
+
+@dataclass(frozen=True)
+class _MemberState(NodeState):
+    """The state of a common-cause group's member that is up but for a failure
+    since it was last known to be, unseen, with how likely that is given
+    what was found of the others: as likely as if it had run for
+    ``unseen_for`` since then."""
+
+    unseen_for: float = 0.0
+
+
+def known_up(start) -> Tuple[float, float]:
+    """The age of a unit whose failures are hidden and that is up in its state
+    ``start``, and how long ago it was last known to be: at its last test (at
+    0, with no ``since_scheduled``), or when it was put into service since.
+    For a ``_MemberState``, whose life is exponential, what gives it its chance
+    of having failed since."""
+    if isinstance(start, _MemberState):
+        return start.unseen_for, start.unseen_for
+    return start.age, min(start.age, start.since_scheduled or 0.0)
+
+
+def as_found(rbd, states: dict) -> dict:
+    """``states`` for the members of common-cause groups each alone: one that
+    may have failed unseen before 0 has failed with its group's chance, given
+    all that is known of the others (see ``_ccf_chain._Hidden.started``), which
+    its own state does not say. From 0 on it goes on as it would alone: the
+    causes that strike it come at one rate whatever the others do."""
+    out = dict(states)
+    for group in rbd.ccf_groups:
+        pasts = _pasts(rbd, group, states)
+        if not pasts:
+            continue
+        rates = _ccf_rates(rbd, group)[0]
+        kinds = _kinds(group, rates, pasts)
+        chain = _ccf_chain._Hidden(
+            group.model, group.members, rates, 1.0, kinds=kinds
+        )
+        chances, up = chain.started(pasts), chain.space.up
+        for position, member in enumerate(group.members):
+            start = states.get(member)
+            if start is None or not start.alive or not pasts[position].known:
+                continue
+            # (As likely as any other alike.)
+            k, alike = next(
+                (k, len(kind))
+                for k, kind in enumerate(kinds)
+                if position in kind
+            )
+            down = float(chances @ (alike - up[:, k])) / alike
+            own = _constant_rate(rbd.components[member].reliability)
+            assert own is not None  # (see _ccf_rates)
+            rate = own + _requirements._shock_rate(rbd, member)
+            out[member] = _MemberState(
+                **{f.name: getattr(start, f.name) for f in fields(NodeState)},
+                unseen_for=-float(np.log1p(-min(down, 1.0))) / rate,
+            )
+    return out
+
+
+class _StruckBefore:
+    """Which of a common-cause group's members its shared causes have struck
+    before 0, as a whole number with a bit for each (the first's the lowest),
+    drawn by one uniform (#106): each set of them by its chance, given all
+    that is known of each (see ``_struck_before``)."""
+
+    def __init__(self, sets: Sequence[int], chances: Sequence[float]):
+        self._sets = np.array(sets, dtype=float)
+        self._below = np.cumsum(chances)
+
+    def __call__(self, u: np.ndarray) -> np.ndarray:
+        at = np.searchsorted(self._below, u, side="left")
+        return self._sets[np.minimum(at, len(self._sets) - 1)]
+
+    def random(self, size: int) -> np.ndarray:
+        """So many draws, from numpy's global RNG."""
+        return self(np.random.random(size))
+
+
+class _SharedAlone:
+    """A group's shared causes without its members' own, as ``cause_rates``
+    takes a ``Shocks`` model's: those of a model that splits the members'
+    failure ``rate``."""
+
+    def __init__(self, model, rate: float):
+        self._model, self._rate = model, rate
+
+    def _rates(self, members: int) -> List[float]:
+        shares = self._model._shares(members)
+        return [0.0, 0.0, *(share * self._rate for share in shares[2:])]
+
+
+def _struck_before(
+    rbd, group, states: Optional[dict]
+) -> Optional[_StruckBefore]:
+    """What draws which of the members of a common-cause group, each started
+    from its state, its shared causes have struck before 0, unseen, for a
+    simulation: the chain of the shared causes alone, started as the exact
+    values start the group's (``_ccf_chain._Hidden.started``), as each
+    member's own life, of any kind, is its own to draw. None where none that
+    is up may have failed unseen."""
+    pasts = _pasts(rbd, group, states)
+    if not pasts:
+        return None
+    own = [_own_chance(rbd, m, (states or {}).get(m)) for m in group.members]
+    model: Any = group.model
+    if not isinstance(model, Shocks):
+        rate = _constant_rate(rbd.components[group.members[0]].reliability)
+        assert rate is not None  # (see _require_groups_simulated)
+        model = _SharedAlone(model, rate)
+    kinds = _kinds(group, pasts, own)
+    chain = _ccf_chain._Hidden(
+        model, group.members, [0.0] * len(pasts), 1.0, kinds=kinds
+    )
+    chances = chain.started(pasts, own)
+    sets, shares = [], []
+    for state in np.flatnonzero(chances):
+        # Any so many of a kind are as likely as any others.
+        down = chain.space.counts - chain.space.up[state]
+        each = list(
+            product(*(combinations(k, d) for k, d in zip(kinds, down)))
+        )
+        sets += [sum(1 << i for kind in some for i in kind) for some in each]
+        shares += [chances[state] / len(each)] * len(each)
+    return _StruckBefore(sets, shares)
+
+
+def _own_chance(rbd, node, start) -> float:
+    """How likely a member found failed is to have failed by its own, and not
+    by a shared cause, between when it was last known to be up and when it was
+    found; 0 for one that was not."""
+    past = _past(rbd, node, start)
+    if past.found is None:
         return 0.0
-    return float(min(start.age, start.since_scheduled or 0.0))
+    gap = np.array([past.known - past.found])
+    rate = _own_rate(rbd, node)
+    if rate is not None:
+        return float(-np.expm1(-rate * gap)[0])
+    component = rbd.components[node]
+    if scheduled(component) is not None:
+        raise NotImplementedError(
+            f"Component {node!r} is down, its failure hidden until a test "
+            "found it, and how likely its own life was to end before then is "
+            "not worked out on a life that runs on the diagram's clock, as a "
+            "common-cause group needs: leave it out (new)."
+        )
+    return float(
+        _cdf_from(component.reliability, past.put_in - past.known)(gap)[0]
+    )
 
 
 def _group_start(rbd, group, states: Optional[dict]):
@@ -615,12 +837,9 @@ def _group_start(rbd, group, states: Optional[dict]):
     starts = [states.get(member) for member in group.members]
     if any(start is not None and start.stationary for start in starts):
         return _ccf_chain.Start(stationary=True)
-    known = tuple(
-        _known_up(rbd, member, start)
-        for member, start in zip(group.members, starts)
-    )
+    pasts = _pasts(rbd, group, states)
     ups = tuple(_starts.up_chance(start) for start in starts)
-    if min(ups) == 1.0 and not any(known):
+    if min(ups) == 1.0 and not pasts:
         return None
     lefts: dict = {}
     timings = _ccf_timings(rbd, group)
@@ -631,7 +850,7 @@ def _group_start(rbd, group, states: Optional[dict]):
             lefts[position] = _ccf_chain.Left(
                 timings[position].repair, float(start.down_for)
             )
-    return _ccf_chain.Start(known, ups, lefts)
+    return _ccf_chain.Start(pasts, ups, lefts)
 
 
 def _require_group_states(rbd, states: dict) -> None:
@@ -696,9 +915,9 @@ def _require_group_states(rbd, states: dict) -> None:
                 raise NotImplementedError(
                     f"{where}: member {member!r} is down, and its "
                     "failures are hidden and repaired at once when a test "
-                    "finds them, so it cannot be: give the time since its "
-                    "last test as its since_scheduled (it was found "
-                    "working), and its age."
+                    "finds them, so it cannot be: it is up again, new, since "
+                    "that test. Give the time since then as its age and its "
+                    "since_scheduled, or give it a repair that takes time."
                 )
 
 

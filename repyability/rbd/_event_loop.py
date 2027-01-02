@@ -67,6 +67,7 @@ from repyability.rbd._events import (
     TALLY_TEST,
     Event,
     _Asks,
+    _Before,
     _Cause,
     _CauseDraws,
     _CrewDelays,
@@ -1552,12 +1553,12 @@ def _stream_specs(
                 _uniforms,
                 strikes,
             )
-        if any(
-            _ccf_groups._known_up(rbd, member, states.get(member))
-            for member in cause.struck
-        ):
-            # When it last struck before 0 (#106).
-            add(prefix + cause.struck, _streams.CAUSE_START, _uniforms, 1.0)
+    for group in rbd.ccf_groups:
+        # Which members its shared causes have struck before 0 (#106).
+        before = _ccf_groups._struck_before(rbd, group, states)
+        if before is not None:
+            path = prefix + tuple(group.members)
+            add(path, _streams.CAUSE_START, before, 1.0)
     for place, model in _crews._delay_models(rbd).items():
         # The crews' delays, one a repair (see _CrewDelays).
         sampler = stream_sampler(model)
@@ -1735,7 +1736,11 @@ def _streamed_components(
             cause.rate,
             run.stream(path, _streams.CAUSE),
             run.stream(path, _streams.CAUSE_TEST),
-            run.stream(path, _streams.CAUSE_START),
+        )
+    for group in rbd.ccf_groups:
+        members = tuple(group.members)
+        streamed[_Before(members)] = run.stream(
+            prefix + members, _streams.CAUSE_START
         )
     streamed[_CrewDelays] = _crew_delays(rbd, run, prefix)
     return streamed
@@ -2100,7 +2105,7 @@ def _start_queue(
     )
     rbd._run_state._ccf_pending = {}
     rbd._run_state._ccf_coins = {}
-    rbd._run_state._ccf_struck = _past_strikes(rbd, states, sources)
+    rbd._run_state._ccf_struck = _past_strikes(rbd, sources)
     # The repair crews, when a job may have to wait for one, or for a
     # crew's delay or hours (otherwise each starts as it falls due).
     crews = rbd._run_state._crews = (
@@ -2406,9 +2411,8 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
         u = source.start_uniform()
         exposure = 0.0 - math.log(u) if u > 0.0 else math.inf
         life = (exposure / own if own > 0.0 else math.inf) - since
-        struck = rbd._run_state._ccf_struck.get(node)
-        if struck is not None:
-            life = min(life, struck)
+        if node in rbd._run_state._ccf_struck:
+            life = min(life, -0.5 * since)
     elif timed is not None:
         # On a covariate schedule, from 0 (_check_state has refused one
         # whose life would start before it).
@@ -2426,9 +2430,8 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
         )
         # A member of a Shocks group, of a life of its own: a shock that
         # has failed it since it was last known up (see _past_strikes).
-        struck = rbd._run_state._ccf_struck.get(node)
-        if struck is not None:
-            life = min(life, struck)
+        if node in rbd._run_state._ccf_struck:
+            life = min(life, -0.5 * since)
     # Its operating time to the failure drawn, which its virtual age
     # counts (on a duty plan that changes, not the time itself).
     drawn = life if timed is None else timed.operated_for(0.0, life)
@@ -2438,10 +2441,11 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
         source.life_from, source._x0 = 0.0, start.age
     if inspection is not None:
         if life < 0.0:
-            # Failed, unseen, since it was last known up: replaced at an
-            # upgrade if that comes before the test that finds it.
+            # Failed, unseen, since it was last known up, or put in at its
+            # last test and dead on arrival, which that test did not find:
+            # replaced at an upgrade if that comes before the next test.
             rbd._run_state._pending_failure[node] = None
-            found = _finds(rbd, node, inspection, life)
+            found = _due(rbd, node, inspection, before or 0.0)
             swap = _swapped_at(inspection, source, 0.0)
             if swap <= found:
                 return False, Event(swap, node, True, True)
@@ -2464,30 +2468,20 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
     )
 
 
-def _past_strikes(rbd, states: dict, sources: dict) -> dict:
-    """Each common-cause group's member started from a state that a
-    shared cause has struck since it was last known up (#106, see
-    ``_ccf_groups._known_up``), and when (a time before 0). A cause
-    strikes as a Poisson process, so the time back to its last strike
-    before 0 is exponential at its rate: one uniform (its
-    ``CAUSE_START`` stream's) draws it, and the cause has struck each
-    member it names last known up longer ago than that. Which of its
-    strikes it was does not matter: the member's next test finds it."""
-    out: dict = {}
-    if not rbd.ccf_groups or not states:
-        return out
-    for cause in _ccf_groups._shared_causes(rbd):
-        known = {
-            member: _ccf_groups._known_up(rbd, member, states.get(member))
-            for member in cause.struck
-        }
-        if not any(known.values()):
-            continue
-        u = sources[cause].start_uniform()
-        back = (0.0 - math.log(u) if u > 0.0 else math.inf) / cause.rate
-        for member, since in known.items():
-            if since > back:
-                out[member] = min(out.get(member, 0.0), -back)
+def _past_strikes(rbd, sources: dict) -> set:
+    """The common-cause groups' members that a shared cause has struck
+    before 0, unseen (#106), where the groups start from states: one draw a
+    group, from its ``CAUSE_START`` stream (see
+    ``_ccf_groups._struck_before``). When it was does not matter: the
+    member's next test finds it."""
+    out: set = set()
+    for group in rbd.ccf_groups:
+        before = sources.get(_Before(tuple(group.members)))
+        if before is not None:
+            struck = int(before.draw())
+            out.update(
+                m for i, m in enumerate(group.members) if struck >> i & 1
+            )
     return out
 
 
@@ -2948,7 +2942,7 @@ def _put_off(rbd, event: Event, shelf, t_simulation: float, source):
     return later if later.time < t_simulation else None
 
 
-def _own_sources(rbd, states: Optional[dict] = None) -> dict:
+def _own_sources(rbd, states: dict) -> dict:
     """What the components draw their events from when no streams are
     given: themselves, but for one that keeps a virtual age (repaired
     imperfectly, or restored partly by its maintenance), a stand-in
@@ -2959,7 +2953,7 @@ def _own_sources(rbd, states: Optional[dict] = None) -> dict:
     RNG."""
     starting = [
         node
-        for node, start in (states or {}).items()
+        for node, start in states.items()
         if _draws_start(start) and not _keeps_virtual_age(rbd, node)
     ]
     timed = [
@@ -2983,6 +2977,9 @@ def _own_sources(rbd, states: Optional[dict] = None) -> dict:
             own = _ccf_groups._own_rate(rbd, member)
             if own is not None:
                 sources[member] = _own_draws(rbd, member, own)
+        struck = _ccf_groups._struck_before(rbd, group, states)
+        if struck is not None:
+            sources[_Before(tuple(group.members))] = _ModelDraws(struck)
     for cause in _ccf_groups._shared_causes(rbd):
         sources[cause] = _CauseDraws(cause.rate)
     for node in {**rbd._imperfect, **rbd._restoring}:

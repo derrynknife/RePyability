@@ -697,7 +697,7 @@ def test_the_states_it_takes():
         100.0,
         mc_samples=2,
         seed=1,
-        state={"a": NodeState(since_scheduled=50.0)},
+        state={"a": NodeState(age=0.0, since_scheduled=50.0)},
     )
     with pytest.raises(NotImplementedError, match="taken by the simulations"):
         rbd.point_availability(

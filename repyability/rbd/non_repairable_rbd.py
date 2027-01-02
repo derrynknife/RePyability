@@ -73,7 +73,7 @@ from ._model_utils import (
 )
 from ._model_utils import model_ff as _model_ff
 from ._model_utils import model_mean, refuse_nonparametric
-from ._overrides import unit_life
+from ._overrides import refuse_in_draws, unit_life
 from ._sampling import (
     RowSampler,
     column,
@@ -285,6 +285,40 @@ def _times(obj, x) -> tuple:
             )
     scalar_in = np.ndim(x) == 0
     return np.atleast_1d(real_array(x, "x")), scalar_in
+
+
+#: The fields of a ``NodeState`` that say nothing of a unit that is never
+#: repaired or maintained, each with why and what to do instead.
+_NOT_TAKEN = {
+    "down_for": "nothing here is repaired: give alive=False alone (it stays "
+    "failed), or ask a RepairableRBD",
+    "maintenance": "nothing here is maintained: give alive=False alone (it "
+    "stays failed), or ask a RepairableRBD",
+    "since_scheduled": "nothing here is replaced or tested on dates: give "
+    "its age alone, as a unit given as alive is known to be working now. For "
+    "one last seen working some time ago, which may have failed since, ask "
+    "a RepairableRBD whose component has an 'inspection'",
+    "stationary": "nothing here is replaced, so there is no long run: give "
+    "its age",
+    "virtual_age": "nothing here is repaired: for a unit that its last "
+    "repair left at that virtual age, give the sum of the two as its age",
+    "due_in": "nothing here is replaced on a plan: leave it out, or ask a "
+    "RepairableRBD whose component has a 'preventive'",
+    "state": "only a MarkovComponent of a RepairableRBD has a state to "
+    "name: give its age, or as model= the MarkovComponent of the states it "
+    "can still be in, starting from that one",
+}
+
+
+def _check_fields(node, state: NodeState) -> None:
+    """Raise if ``state`` gives a field that nothing here would use."""
+    for name, instead in _NOT_TAKEN.items():
+        value = getattr(state, name)
+        if value != getattr(NodeState, name):
+            raise ValueError(
+                f"The state of node {node!r} gives {name}={value!r}, and "
+                f"{instead}."
+            )
 
 
 def _check_joint_state(node, model, state: NodeState) -> None:
@@ -2257,16 +2291,11 @@ class NonRepairableRBD(RBD):
         """What is known of the components now, for ``_from_now`` with each
         draw's models: refused where a state has a model of its own, whose
         uncertainty no draw would carry."""
-        if isinstance(state, dict):
-            for node, one in state.items():
-                if getattr(one, "model", None) is not None:
-                    raise ValueError(
-                        f"The state of node {node!r} gives its unit a model "
-                        "of its own, which the draws would take as certain. "
-                        "Give that model as the node's own (in a diagram "
-                        "built with it), and the state its age alone: the "
-                        "draws are then of it."
-                    )
+        refuse_in_draws(
+            state,
+            "Give that model as the node's own (in a diagram built with "
+            "it), and the state its age alone: the draws are then of it.",
+        )
         return {
             "state": state,
             "working_nodes": working_nodes,
@@ -7297,13 +7326,7 @@ class NonRepairableRBD(RBD):
                     f"state[{node!r}] must be a NodeState (or a number, its "
                     f"age), got {type(node_state).__name__}."
                 )
-            if node_state.state is not None:
-                raise ValueError(
-                    f"state[{node!r}] names a state, {node_state.state!r}, "
-                    "which is for a MarkovComponent of a RepairableRBD: "
-                    "give the age, or as model= the MarkovComponent of the "
-                    "states it can still be in, starting from that one."
-                )
+            _check_fields(node, node_state)
             if node in self.in_or_out:
                 which = "input" if node == self.input_node else "output"
                 raise ValueError(
@@ -7437,7 +7460,11 @@ class NonRepairableRBD(RBD):
             If ``x`` is omitted for a time-varying RBD, or ``state`` names
             the input or output node, an unknown node (including a repeated
             node), a node held working or failed too, or a node whose model
-            is a standby, load-sharing or repeated node or a nested RBD.
+            is a standby, load-sharing or repeated node or a nested RBD; or
+            if a state gives a field that is for the components of a
+            ``RepairableRBD`` (``down_for``, ``maintenance``,
+            ``since_scheduled``, ``stationary``, ``virtual_age``, ``due_in``
+            or ``state``), as nothing here is repaired, replaced or tested.
         NotImplementedError
             If the RBD has a common-cause (CCF) group that splits a
             probability, or one whose members are not given one state

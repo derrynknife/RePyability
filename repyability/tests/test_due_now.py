@@ -66,7 +66,7 @@ def counts(rbd, until, **state):
     "policy, state",
     [
         ("block", dict(age=250.0, since_scheduled=T)),
-        ("block", dict(since_scheduled=T)),
+        ("block", dict(age=0.0, since_scheduled=T)),
         ("block", dict(age=250.0, since_scheduled=100.0, due_in=0)),
         ("block", dict(age=250.0, since_scheduled=100.0, due_in=(0, 200))),
         ("age", dict(age=T)),
@@ -141,7 +141,7 @@ STATES = {
     "at its age": lambda e: dict(age=T * (1 - e)),
     "moved": lambda e: dict(age=100.0, due_in=T * e),
     "due": lambda e: dict(age=400.0, since_scheduled=T * (1 - e)),
-    "due, new": lambda e: dict(since_scheduled=T * (1 - e)),
+    "due, new": lambda e: dict(age=0.0, since_scheduled=T * (1 - e)),
     "moved, then the next": lambda e: dict(
         age=400.0, since_scheduled=100.0, due_in=(T * e, 250.0)
     ),
@@ -286,7 +286,10 @@ def test_two_due_now_share_one_stop():
     later = NodeState(age=250.0, since_scheduled=100.0)
     for state, setups in (
         ({"a": due, "b": due}, 1),
-        ({"a": due, "b": NodeState(since_scheduled=1.0, due_in=0)}, 1),
+        (
+            {"a": due, "b": NodeState(age=1.0, since_scheduled=1.0, due_in=0)},
+            1,
+        ),
         ({"a": due, "b": later}, 2),  # b's in 200 hours
     ):
         want = 2 * (70.0 + 8.0 * 2.0) + setups * 500.0
@@ -336,7 +339,7 @@ def test_on_a_duty_plan_it_is_due_by_the_operating_time():
 def test_past_the_interval_is_no_place_on_a_calendar():
     for policy in ("block", "tests"):
         with pytest.raises(ValueError, match="at most its interval, 300"):
-            counts(one(policy), 10.0, since_scheduled=T * (1 + 1e-9))
+            counts(one(policy), 10.0, age=T, since_scheduled=T * (1 + 1e-9))
 
 
 def test_an_inspection_of_the_level_is_the_reading_itself():

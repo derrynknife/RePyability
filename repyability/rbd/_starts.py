@@ -28,7 +28,7 @@ it was called on.
 """
 
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import (
     Callable,
     Iterable,
@@ -40,6 +40,21 @@ from typing import (
 )
 
 from repyability.rbd.node_state import NodeState
+
+
+@dataclass(frozen=True, repr=False)
+class DidNotStart(NodeState):
+    """Down from 0, as it did not start when it was called on, which says
+    nothing of the time ``before`` (the rest of its state does): no test found
+    a failure of it, as one did of a unit whose failures are hidden and that is
+    given as down."""
+
+    before: NodeState = field(default=NodeState(), compare=False)
+
+
+def as_before(state: Optional[NodeState]) -> Optional[NodeState]:
+    """What ``state`` says of the time before 0."""
+    return state.before if isinstance(state, DidNotStart) else state
 
 
 def up_chance(state: Optional[NodeState]) -> float:
@@ -58,7 +73,9 @@ def possible(state: NodeState) -> List[Tuple[float, NodeState]]:
     if chance == 1.0:
         return [(1.0, state)]
     starts = replace(state, start_probability=1.0)
-    fails = NodeState(alive=False, since_scheduled=state.since_scheduled)
+    fails = DidNotStart(
+        alive=False, since_scheduled=state.since_scheduled, before=starts
+    )
     each = [(float(chance), starts), (1.0 - float(chance), fails)]
     return [(own, one) for own, one in each if own > 0.0]
 

@@ -131,6 +131,8 @@ class OnACalendar:
         if self.kind != "mended":
             task, done = self.a_task(rng, running, off)
             tasks = (task,)
+            if getattr(task, "offset", None):
+                age = 0.0  # (one in use has its tests from its last)
         self.plan = UnitPlan(
             life.model(),
             "instant" if repair is None else repair.model(),
@@ -141,7 +143,10 @@ class OnACalendar:
         if age:
             # On a duty of one share, an age is in the calendar's time.
             pace = 1.0 if self.changes else running[0]
-            self.state = {"unit": NodeState(age=age / pace)}
+            tested = 0.0 if self.kind == "tested" else None  # just now
+            self.state = {
+                "unit": NodeState(age=age / pace, since_scheduled=tested)
+            }
         at_once = repair is None and off is None
         steady = not self.changes or (
             self.kind in ("mended", "every so much") and at_once

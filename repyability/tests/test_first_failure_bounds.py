@@ -388,7 +388,8 @@ def test_the_mean_of_the_bound_where_some_units_never_fail(tested):
         {"a": unit, "b": other},
     )
     assert pair.expected_events(1e6).system_failures < 0.4
-    for state in (None, {"a": NodeState(age=300.0)}):
+    aged = NodeState(age=300.0, since_scheduled=0.0 if tested else None)
+    for state in (None, {"a": aged}):
         assert pair.mean_time_to_first_failure_bound(state=state) == math.inf
 
     alone = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
