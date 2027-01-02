@@ -260,9 +260,11 @@ warning, does the restoration factor of a renewal process whose fit puts it
 at the end of its range (repairs that leave a unit as new).
 
 Given no `uncertainty`, every block that `"fit"` can draw is drawn so. A fit
-that it cannot (surpyval gives it no covariance, as it gives none to a fit
-made another way than by maximum likelihood, `how="MSE"`, say) is left as it
-was fitted, which makes the band too narrow: a warning names it. A model
+that it cannot is left as it was fitted, which makes the band too narrow: a
+warning names it, and says why. surpyval gives no covariance to a fit made
+another way than by maximum likelihood (`how="MSE"`, say), nor to one with
+weights (`w`) of which too few units tell: a coefficient that rests on one unit
+alone, say, has no spread to draw it from, and is not held as if known. A model
 given by its parameters has no data behind it and is left as it is, without
 a warning: give its uncertainty as distributions or a list of models.
 

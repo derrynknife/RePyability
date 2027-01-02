@@ -336,13 +336,13 @@ def test_robust_is_checked():
 
 
 def _no_finite_maximum():
-    """A Weibull fitted with an offset to 20 lives drawn at a shape of
-    1.5, on which its likelihood has no finite maximum (the offset at the
-    first life)."""
+    """A Weibull of shape 0.8 fitted with an offset to 20 lives drawn at a
+    shape of 1.5: its likelihood has no finite maximum (the offset at the
+    first life, whose density is then without bound)."""
     x = np.random.default_rng(0).weibull(1.5, 20) * 1000 + 200
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        model = surv.Weibull.fit(x, offset=True)
+        model = surv.Weibull.fit(x, offset=True, fixed={"beta": 0.8})
     assert model.maximum == "no finite maximum"
     return model
 
