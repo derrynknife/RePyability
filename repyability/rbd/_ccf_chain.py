@@ -135,10 +135,27 @@ def causes(model, members: Sequence[Hashable], rate: Rates) -> List[tuple]:
     return out
 
 
-#: A move of a group's chain: whose it is (a member's position, for its
-#: own cause and its repairs, or ``SHARED`` for a cause that strikes more
-#: than one), and its sources, targets and rates.
-Move = Tuple[int, np.ndarray, np.ndarray, np.ndarray]
+class Moves(NamedTuple):
+    """The moves of a group's chain: ``whose`` each is (a member's position,
+    for its own cause and its repairs, or ``SHARED`` for a cause that strikes
+    more than one), the states that it goes from and to, which members
+    (columns) fail in it, one whose repair takes no time being up again in the
+    state after, and how ``often`` each (columns) is made in a unit of time at
+    given times (rows), whether they are for a sum over time (as close as that
+    needs) or for themselves."""
+
+    whose: np.ndarray
+    source: np.ndarray
+    target: np.ndarray
+    struck: np.ndarray
+    often: Callable[[np.ndarray, bool], np.ndarray]
+
+    def key(self, whose: int, members: tuple) -> Hashable:
+        """What a move of ``whose`` is counted under: the member, or the
+        group, by its ``members``."""
+        return members if whose == SHARED else members[whose]
+
+
 SHARED = -1
 
 
@@ -1340,17 +1357,11 @@ class OverTime:
         #: time (see ``_until_it_repeats``).
         self._early: Any = None
         self._late: Any = None
-        #: The moves of a chain of components tied together (see ``Move``,
-        #: ``_tied_chain``), which the causes and the members' repairs do not
-        #: say (#199): with the members down in each combination that it has
-        #: of them, and that of each of its states.
-        self.moves: Optional[List[Move]] = None
+        #: The moves of a chain that ``_tied_chain`` builds, where the causes
+        #: and the members' repairs do not say how they fail and go back to
+        #: work, and the members down in each of its states.
+        self.moves: Optional[Moves] = None
         self.down = np.empty((0, len(self.members)), dtype=bool)
-        self.combination = np.empty(0, dtype=np.int64)
-        #: The rate at which each member (columns) fails in each
-        #: combination, where the others' states set it (see
-        #: ``_tied_chain``) and no causes strike.
-        self.failing: Optional[np.ndarray] = None
 
     @classmethod
     def revealed(
@@ -1528,12 +1539,14 @@ class OverTime:
             )
         return out
 
-    def raw(self, x) -> np.ndarray:
+    def raw(self, x, summed: bool = False) -> np.ndarray:
         """Each of the chain's states' probability (columns) at each time
-        ``x`` (rows): at a test's time, after it."""
+        ``x`` (rows), ``summed`` over time or not (see ``Moves``): at a
+        test's time, after it."""
         x = np.asarray(x, dtype=float).ravel()
         if self._calendar is None:
-            return _shares(self._chain.values(x))
+            chain = self._chain
+            return _shares(chain.paces(x) if summed else chain.values(x))
         values = np.empty((len(x), self._chain.size))
         early = x < self.settle
         values[early] = self._from_marks(x[early], *self._early)
@@ -1551,10 +1564,10 @@ class OverTime:
         times = np.asarray(times, dtype=float).ravel()
         return self._read(_shares(self._from_marks(times, *self._late)))
 
-    def states(self, x) -> States:
-        """The members' joint states at each time ``x``: at a test's time,
-        after it."""
-        return self._read(self.raw(x))
+    def states(self, x, summed: bool = False) -> States:
+        """The members' joint states at each time ``x``, ``summed`` over
+        time or not (see ``Moves``): at a test's time, after it."""
+        return self._read(self.raw(x, summed))
 
     def returning(self, x) -> Iterator[Tuple[list, np.ndarray, States]]:
         """How the members of a group whose failures are hidden go back to
@@ -1765,7 +1778,7 @@ class _Staged(NamedTuple):
 
     table: States
 
-    def states(self, x) -> States:
+    def states(self, x, summed: bool = False) -> States:
         assert len(x) == len(self.table.probabilities)
         return self.table
 
@@ -1838,9 +1851,10 @@ class GroupsSystem:
     (``causes``, by group, see ``_ccf_states.cause_rates``) and fails the
     members it names that are up: the system's failures by the groups' members
     are each cause's rate times the rise in its unavailability that the cause
-    makes then. Components that dependencies tie together fail each at the rate
-    it has in each combination (``OverTime.failing``), by the rise it makes
-    there."""
+    makes then. Where a group's chain says how often each of its moves is made
+    (``moves``: components that dependencies tie together, or lives and
+    repairs that are not exponential), each counts by the rise that it makes
+    from the combination it is made in."""
 
     def __init__(self, rbd, groups, causes, working, broken, method: str):
         self.rbd = rbd
@@ -1875,13 +1889,20 @@ class GroupsSystem:
         out.groups = [group.staged(times, just, back) for group in self.groups]
         return out
 
-    def at(self, values: dict, x: np.ndarray, tables=None, failures=None):
+    def at(
+        self,
+        values: dict,
+        x: np.ndarray,
+        tables=None,
+        failures=None,
+        summed: bool = False,
+    ):
         """The system at the times ``x`` (see
         ``RepairableRBD._ccf_tabled``): each node outside the groups up
         with the probability ``values[node]`` then, and down with
         ``failures[node]`` (one less, by default), and each group's
         members in their joint states then (``tables``, where given, in place
-        of their chains')."""
+        of their chains', ``summed`` over time or not, see ``Moves``)."""
         from . import _ccf_groups, _windows
 
         size = len(x)
@@ -1898,7 +1919,7 @@ class GroupsSystem:
         q = {node: 1.0 - value for node, value in p.items()}
         q.update(over(failures or {}))
         if tables is None:
-            tables = [group.states(x) for group in self.groups]
+            tables = [group.states(x, summed) for group in self.groups]
         for states in tables:
             up, down = states.each()
             p.update(zip(states.members, up.T))
@@ -1950,49 +1971,59 @@ class GroupsSystem:
         evaluation = self.at(values, np.zeros(rows), tables)
         return 1.0 - evaluation.system()[1]
 
-    def _causes(self, evaluation) -> dict:
-        """The rate of the system's failures by each cause (see
-        ``caused``), not clipped at 0."""
+    def _causes(self, evaluation, x: np.ndarray, summed: bool) -> dict:
+        """The rate of the system's failures by each cause at the times ``x``
+        of the ``evaluation`` (see ``caused``), ``summed`` over time or not
+        (see ``Moves``), and not clipped at 0."""
         out: dict = {}
         for number, group in enumerate(self.groups):
-            if group.failing is not None:
-                rates = evaluation.failures(number, group.failing)
-                out.update(zip(group.members, rates.T))
+            if group.moves is None:
+                out.update(evaluation.caused(number, *self.causes[number]))
                 continue
-            out.update(evaluation.caused(number, *self.causes[number]))
+            made = evaluation.moved(number, group.down, group.moves, x, summed)
+            out.update({key: by[0] for key, by in made.items()})
         return out
 
     def caused(
-        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+        self,
+        values: dict,
+        x: np.ndarray,
+        failures: Optional[dict] = None,
+        summed: bool = False,
     ) -> dict:
         """The rate of the system's failures by each cause at the times
         ``x`` (see ``evaluate``): a member's own causes under its name, and
         each group's causes that strike more than one member under the
         tuple of its members."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self.at(values, x, failures=failures)
+        evaluation = self.at(values, x, failures=failures, summed=summed)
         return {
             key: np.maximum(v, 0.0)
-            for key, v in self._causes(evaluation).items()
+            for key, v in self._causes(evaluation, x, summed).items()
         }
 
     def evaluate(
-        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+        self,
+        values: dict,
+        x: np.ndarray,
+        failures: Optional[dict] = None,
+        summed: bool = False,
     ):
         """At the times ``x``, with each node outside the groups up with the
         probability ``values[node]`` (an array over ``x``), and down with
         ``failures[node]`` (one less, by default): each such node's
         Birnbaum importance (a dict), the system's availability and
-        unavailability, the rate of its failures by the groups' causes,
-        and each member's unavailability (a dict). Each group is
+        unavailability, the rate of its failures by the groups' causes
+        (``summed`` over time or not, see ``Moves``), and each member's
+        unavailability (a dict). Each group is
         conditioned on within the smallest module holding its members (see
         ``RepairableRBD._ccf_tabled``, #218)."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self.at(values, x, failures=failures)
+        evaluation = self.at(values, x, failures=failures, summed=summed)
         up, down = evaluation.system()
         importance = self._importance(evaluation, values, up, down)
         rate: Any = np.zeros(len(x))
-        for value in self._causes(evaluation).values():
+        for value in self._causes(evaluation, x, summed).values():
             rate = rate + value
         own = {member: evaluation.failing(member) for member in self.served}
         up, down = self._clipped(up, down)

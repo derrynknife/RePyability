@@ -71,13 +71,7 @@ class _CrewCapacity:
         )
         self.size = size
         self.followed: Dict[tuple, tuple] = {}
-        timing = _curves._uniformized(
-            "The repair crews'",
-            chain.generator,
-            start,
-            chain.probabilities,
-            np.ones((size, 1)),
-        )
+        timing = _curves._crew_followed(chain, start, [np.ones(size)])
         #: For the pieces of the integrals: the chain's and the nested
         #: RBDs' curves.
         self.curves = [_chain_transient.ChainCurve(timing), *nested.values()]
@@ -96,13 +90,7 @@ class _CrewCapacity:
             )
             self.followed[levels] = (
                 values,
-                _curves._uniformized(
-                    "The repair crews'",
-                    self.chain.generator,
-                    self.start,
-                    self.chain.probabilities,
-                    rows.T,
-                ),
+                _curves._crew_followed(self.chain, self.start, [rows.T]),
             )
         return self.followed[levels]
 
@@ -240,12 +228,8 @@ def _crew_capacity(
         _windows._filled(rbd, own, size, working, broken)
     )
     levels, rows = rbd._capacity_arrays(arrays, size, {})
-    uniformized = _curves._uniformized(
-        "The repair crews'",
-        chain.generator,
-        _curves._crew_start(rbd, chain, states),
-        chain.probabilities,
-        rows.T,
+    uniformized = _curves._crew_followed(
+        chain, _curves._crew_start(rbd, chain, states), [rows.T]
     )
     return levels, uniformized
 
@@ -355,7 +339,7 @@ def _long_run_nodes(
     if rbd._crews_couple() or not rbd._joint_groups:
         return (
             *_long_run._long_run_unavailabilities(
-                rbd, working_nodes, broken_nodes
+                rbd, working_nodes, broken_nodes, each=True
             ),
             [],
         )
@@ -366,7 +350,7 @@ def _long_run_nodes(
     down = rbd._failures_with_overrides(down, working_nodes, broken_nodes)
     _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
     tables = [
-        _ccf_groups._group_states(rbd, group, times)
+        _ccf_groups._group_states(rbd, group, times, each=True)
         for group in rbd._joint_groups
     ]
     return _split(rbd, up, down, weights, tables, "distribution")[:4]

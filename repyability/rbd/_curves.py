@@ -20,6 +20,7 @@ from typing import (
     NamedTuple,
     NoReturn,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -44,6 +45,7 @@ from repyability.rbd import (
     _starts,
     _tied_chain,
     _windows,
+    _worn_chain,
 )
 from repyability.rbd._block_replacement import (
     Begun,
@@ -320,7 +322,7 @@ def _settling(curves) -> Tuple[float, Optional[float]]:
 
 #: What a route that simulates such a system by default says of it.
 ASKED_FOR = (
-    ", as following a group's units in stages may take a minute "
+    ", as following how far lives and repairs have gone may take a minute "
     "(method='exact' does)"
 )
 
@@ -341,9 +343,28 @@ def followed_in_stages(rbd, node) -> bool:
         return False
 
 
+def worn_together(rbd, held: Collection = ()) -> set:
+    """The components followed together over time (``_worn_chain``), as they
+    share repair crews (but those ``held``), or are tied together, and some of
+    them wear."""
+    if rbd._crews_couple():
+        wear = _crews._wears(rbd, held, over_time=True)
+        return {*_crews._crew_served(rbd)}.difference(held) if wear else set()
+    if not _ccf_groups._own_chains(rbd):
+        return set()
+    return {
+        member
+        for group in rbd._joint_groups
+        if _tied_chain.built_here(rbd, group) and _tied_chain.wears(rbd, group)
+        for member in group.members
+    }
+
+
 def slow_over_time(rbd, held: Collection = ()) -> bool:
-    """Whether any component but those ``held`` is ``followed_in_stages``."""
-    return any(
+    """Whether the values over time take long to work out: a component but
+    those ``held`` is ``followed_in_stages``, or is followed with others
+    (``worn_together``)."""
+    return bool(worn_together(rbd, held)) or any(
         followed_in_stages(rbd, node)
         for node in rbd.components
         if node not in held
@@ -376,12 +397,13 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
     shelf = r.refusal(partial(_requirements._require_no_shelf, rbd, node))
     if shelf:
         return r.REFUSED, shelf
-    tied = _tied_chain.group_of(rbd, node)
-    if tied is not None:
-        message = r.refusal(partial(_tied_chain.rates, rbd, tied))
-        if message:
-            return r.REFUSED, message
-        return r.NUMERICAL, f"{_tied_chain.HOW}, followed over time"
+    for group in rbd._joint_groups:
+        if node in group.members and _tied_chain.built_here(rbd, group):
+            message = r.refusal(partial(_tied_chain.require, rbd, group))
+            if message:
+                return r.REFUSED, message
+            how = _tied_chain.how(rbd, group)
+            return r.NUMERICAL, f"{how}, followed over time"
     if node in rbd._standby:
         message = r.refusal(
             partial(_long_run._require_standby_over_time, rbd, node)
@@ -635,10 +657,20 @@ def _over_time(
         )
         if refusal:
             return r.refused(refusal)
-        if rbd.ccf_groups:
+        worn = [_tied_chain.built_here(rbd, g) for g in rbd.ccf_groups]
+        if not all(worn):
             reason = reason + _GROUPS_OVER_TIME
+        if any(worn):
+            reason = (
+                reason + " The members of a common-cause group with lives or "
+                "repairs that are not exponential are taken jointly, from "
+                f"the chain of their states {_crews.WEARING}, followed over "
+                "time."
+            )
         if rbd._tied_groups:
-            reason = reason + _tied_chain.JOINTLY
+            reason = (
+                reason + _tied_chain.jointly(rbd) + ", followed over time."
+            )
     nodes = {node: _node_over_time(rbd, node, kind) for node in rbd.components}
     refusals = {
         n: how for n, (route, how) in nodes.items() if route == r.REFUSED
@@ -663,8 +695,12 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
     )
     if refusal:
         return r.refused(refusal)
+    wears = _crews._wears(rbd, over_time=True)
     chain = (
-        "The Markov chain of the components' states and the repair "
+        "The components' states and the repair queue, followed over time "
+        f"from the start, {_crews.WEARING}: "
+        if wears
+        else "The Markov chain of the components' states and the repair "
         "queue, followed over time from its state at 0 by "
         "uniformization: "
     )
@@ -700,7 +736,8 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
             "the system's rate of change is split by the component "
             "whose failure or repair makes each transition (a crew "
             "taking the next job belongs to the repair that freed it), "
-            "each part one more vector of the chain, exact"
+            "each part one more vector of the chain"
+            + ("" if wears else ", exact")
             + (
                 "; a nested RBD's part is its importance over the chain "
                 "and the other nested RBDs' patterns times its own rate"
@@ -731,8 +768,8 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
     else:
         reason = chain + (
             "the system's availability is the probability of the states "
-            "it is up in, and the mission availability its integral, "
-            "exactly."
+            "it is up in, and the mission availability its integral"
+            + ("." if wears else ", exactly.")
         )
     inner = {"rate": "availability", "frequency": "window"}.get(kind, kind)
     nodes = {node: _node_over_time(rbd, node, inner) for node in nested}
@@ -741,7 +778,7 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
     }
     if refusals:
         return r.refused(next(iter(refusals.values())), tuple(refusals))
-    reason += _crews.left_out(rbd)
+    reason += _crews.left_out(rbd, over_time=True)
     return r.with_nodes(r.NUMERICAL, reason, nodes, "availabilities")
 
 
@@ -754,10 +791,9 @@ def _require_crew_over_time(
     many nested RBDs (see ``_crew_nested``). Return the nested RBDs, less
     those in ``forced``."""
     if kind == "capacity":
-        _crews._require_whole_chain(rbd, _crews.EACH_CAPACITY)
+        _crews._require_whole_chain(rbd, _crews.EACH_CAPACITY, over_time=True)
     else:
-        _crews._require_crew_chain(rbd)
-    _crews._require_constant_rates(rbd)
+        _crews._require_crew_chain(rbd, over_time=True)
     return _crew_nested(rbd, forced)
 
 
@@ -1851,6 +1887,21 @@ def _uniformized(what: str, generator, start, steady, vectors):
         ) from None
 
 
+def _crew_followed(chain, start, columns: Sequence[Any]):
+    """The crews' ``chain`` over time from a ``start`` (``_crew_start``),
+    with what its states and its transitions count for (``columns``, each an
+    array of a value a state, or ``CrewChain.counted``)."""
+    if chain.worn is not None:
+        return _worn_chain.Columns(start, columns)
+    return _uniformized(
+        "The repair crews'",
+        chain.generator,
+        start,
+        chain.probabilities,
+        np.column_stack(columns),
+    )
+
+
 def _steps_to(end: float, step: float) -> int:
     """The number of steps of ``step`` that reach ``end``: the last point is
     never the rounding of ``end / step`` before it, where the curve would be
@@ -1995,6 +2046,11 @@ def _standby_curve(rbd, node, start: Optional[NodeState] = None):
     from its own start, or the state ``start`` names), or, for a
     ``start`` that is stationary, from its long-run distribution."""
     arrangement = rbd._standby[node]
+    component = rbd.components[node]
+    if isinstance(component, _tied_chain.Member):
+        followed = component.followed()
+        if followed is not None:
+            return _chain_transient.ChainCurve(followed)
     group = _long_run._group_chain(rbd, node)
     if start is not None and start.stationary:
         initial = group.probabilities
@@ -2094,9 +2150,9 @@ def _crew_vectors(
     """Over the states of the crews' ``chain``, with the other nodes'
     probabilities ``values`` (arrays, one entry per state): whether the
     system is up, whether it is down, and each node's Birnbaum
-    importance (with, under ``_STRIKES``, the rate of the system's
-    failures by each common-cause group's shared causes, see
-    ``_crew_strikes``)."""
+    importance (with, under ``_STRIKES``, whether each transition is a
+    strike of a common-cause group's shared causes that fails the system,
+    see ``_crew_strikes``)."""
     size = len(chain.probabilities)
     own = {
         node: chain.up[:, k].astype(float)
@@ -2123,46 +2179,53 @@ _STRIKES = _Strikes()
 
 
 def _crew_strikes(rbd, chain, filled: dict) -> np.ndarray:
-    """The rate of the system's failures by each common-cause group's
-    shared causes (columns) in each state of the crews' ``chain`` (#251),
-    the nodes up with the probabilities ``filled`` there: a cause strikes
-    at its rate, and takes the system down where it is up, and down with
-    the members it strikes down (as ``_ccf_groups._ccf_outage_terms`` has
+    """Whether each transition of the crews' ``chain`` (rows) is a strike of
+    a common-cause group's (columns) shared causes that fails the system
+    (#251), the nodes up with the probabilities ``filled`` in the state it is
+    from: it takes the system down where it is up, and down with the members
+    that the cause strikes down (as ``_ccf_groups._ccf_outage_terms`` has
     it)."""
-    out = np.zeros((len(chain.probabilities), len(rbd.ccf_groups)))
+    sources, _, _, whose = chain.transitions
+    own = len(chain.nodes)
+    out = np.zeros((len(sources), len(rbd.ccf_groups)))
     if not rbd.ccf_groups:
         return out
     now = rbd._system_probabilities(filled)
     zero = np.zeros(len(chain.probabilities))
-    for struck, rate, g in _crews._crew_causes(rbd, chain.nodes)[1]:
-        hit = {**filled, **{chain.nodes[k]: zero for k in struck}}
-        out[:, g] += rate * gained(now, rbd._system_probabilities(hit))
+    for cause, struck in enumerate(chain.causes):
+        at = np.flatnonzero((chain.strikes == cause) & (whose >= own))
+        if at.size:
+            hit = {**filled, **{chain.nodes[k]: zero for k in struck}}
+            fails = gained(now, rbd._system_probabilities(hit))
+            out[at, whose[at] - own] = fails[sources[at]]
     return out
 
 
-def _crew_failing_each(rbd, chain, importance: dict) -> np.ndarray:
-    """The rate of the system's failures by each of the chain's
-    components (columns) in each of its states (#199): a component fails
-    at its rate there (its own cause's, in a common-cause group),
-    and takes the system down where it is critical (its Birnbaum
-    ``importance`` there, 1 or 0), as ``system_failure_frequency`` has
-    it; then by each common-cause group's shared causes (see
-    ``_crew_strikes``)."""
-    failing = chain.failing()
-    return np.column_stack(
-        [
-            importance[node] * failing[:, k]
-            for k, node in enumerate(chain.nodes)
-        ]
-        + [importance[_STRIKES]]
-    )
+def _crew_fails(rbd, chain, importance: dict) -> np.ndarray:
+    """Whether each transition of the crews' ``chain`` (rows) fails the
+    system, in the column of whose it is (#199, ``_cause_keys``): a
+    component's own failure takes it down where the component is critical
+    (its Birnbaum ``importance``, 1 or 0, in the state it is from), as
+    ``system_failure_frequency`` has it; then a common-cause group's shared
+    causes' strikes (see ``_crew_strikes``)."""
+    sources, alone = chain.transitions[0], chain.fails_alone()
+    own = [
+        alone[:, i] * importance[node][sources]
+        for i, node in enumerate(chain.nodes)
+    ]
+    return np.column_stack([*own, importance[_STRIKES]])
 
 
-def _crew_failing(rbd, chain, importance: dict) -> np.ndarray:
-    """The rate of the system's failures in each state of the crews'
-    ``chain``: by any of its components or shared causes (see
-    ``_crew_failing_each``)."""
-    return _crew_failing_each(rbd, chain, importance).sum(axis=1)
+def _crew_failing_each(rbd, chain, importance: dict) -> Any:
+    """What ``_crew_fails``, as the chain is followed over time with it: the
+    system's failures by each of the chain's components, and then by each
+    common-cause group's shared causes."""
+    return chain.counted(_crew_fails(rbd, chain, importance))
+
+
+def _crew_failing(rbd, chain, importance: dict) -> Any:
+    """The same of the system's failures by any of them."""
+    return chain.counted(_crew_fails(rbd, chain, importance).sum(axis=1))
 
 
 def _cause_keys(rbd, chain) -> list:
@@ -2197,17 +2260,31 @@ def _crew_each(rbd, chain, nested: list, working, broken, method: str) -> list:
     return out
 
 
-def _crew_start(rbd, chain, states: dict) -> np.ndarray:
-    """The probabilities of the crews' chain's states at 0, from the
-    components' ``states`` (checked by ``_states``): every component up
-    (a component's age does not matter, its life being exponential),
+def _never_together(nodes: list) -> NoReturn:
+    """Raise that the crews' chain does not come to the ``nodes`` down
+    together."""
+    raise NotImplementedError(
+        f"Components {nodes} start down together, which the repair crews' "
+        "Markov chain never comes to: a dependency has one of them stand "
+        "still while another is down. Start one of them up, or simulate with "
+        "availability()."
+    )
+
+
+def _crew_start(rbd, chain, states: dict) -> Any:
+    """Where the crews' chain is at 0, from the components' ``states``
+    (checked by ``_states``), for ``_crew_followed``: the probabilities of
+    its states, or, where its components wear, them as they are followed
+    from then (``_worn_chain.started``). Every component is up
+    (a component's age does not matter, where its life is exponential),
     each in its long-run state (all of them, ``"stationary"``), or as
     they say: a component down is in a repair (as its repair is
     exponential, however long it has taken), one that may fail to start is
     by its chance (see ``_starts``), and none waits, so there can be no
     more down than crews."""
     named = {node: states[node] for node in chain.nodes if node in states}
-    _overrides.refuse_in_chain(named)
+    if chain.worn is None:
+        _overrides.refuse_in_chain(named)
     stationary = [node for node, s in named.items() if s.stationary]
     if stationary:
         if len(stationary) < len(chain.nodes):
@@ -2217,9 +2294,18 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
                 "every component in its long-run state "
                 "(state='stationary'), or give each its state."
             )
+        if chain.worn is not None:
+            return chain.worn.late
         return np.array(chain.probabilities, dtype=float)
     assert rbd.repair_crews is not None  # limited crews only
     _starts.require_crews(named.values(), rbd.repair_crews)
+    if chain.worn is not None:
+        try:
+            return _worn_chain.started(rbd, chain, named)
+        except KeyError:
+            _never_together(
+                [node for node in named if _starts.up_chance(named[node]) < 1]
+            )
     place = {
         (*state, phases): k
         for k, (state, phases) in enumerate(zip(chain.states, chain.phases))
@@ -2238,13 +2324,7 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
             for k, repair in enumerate(repairs)
         )
         if (down, (), phases) not in place:
-            raise NotImplementedError(
-                f"Components {[chain.nodes[i] for i in down]} start down "
-                "together, which the repair crews' Markov chain never comes "
-                "to: a dependency has one of them stand still while another "
-                "is down. Start one of them up, or simulate with "
-                "availability()."
-            )
+            _never_together([chain.nodes[i] for i in down])
         start[place[down, (), phases]] = chance
     return start
 
@@ -2269,13 +2349,10 @@ def _crew_curve(
     forced = working | broken
     nested = _require_crew_over_time(rbd, frozenset(forced))
     chain = _crews._crew_chain(rbd, working, broken, states)
-    vectors = _crew_patterns(rbd, chain, nested, working, broken, method)
-    uniformized = _uniformized(
-        "The repair crews'",
-        chain.generator,
+    uniformized = _crew_followed(
+        chain,
         _crew_start(rbd, chain, states),
-        chain.probabilities,
-        np.column_stack(vectors),
+        _crew_patterns(rbd, chain, nested, working, broken, method),
     )
     curves = {
         node: _beside_crews(rbd, node, horizon, counts, states.get(node))
@@ -2415,9 +2492,9 @@ def _crew_window(
     # Whether each of the chain's components is down, and the rate it fails
     # at, in each state.
     own_down = 1.0 - chain.up.astype(float)
-    own_failures = chain.failures()
+    own_failures = chain.counted(chain.struck())
     called = (
-        [_crews._call_out_vector(rbd, chain)]
+        [_crews._call_out_counted(rbd, chain)]
         if _crews._call_out_priced(rbd)
         else []
     )
@@ -2432,18 +2509,14 @@ def _crew_window(
             if causes
             else []
         )
-        uniformized = _uniformized(
-            "The repair crews'",
-            chain.generator,
+        uniformized = _crew_followed(
+            chain,
             _crew_start(rbd, chain, states),
-            chain.probabilities,
-            np.column_stack(
-                _crew_patterns(rbd, chain, nested, working, broken, method)
-                + [own_down]
-                + each
-                + [own_failures]
-                + called
-            ),
+            _crew_patterns(rbd, chain, nested, working, broken, method)
+            + [own_down]
+            + each
+            + [own_failures]
+            + called,
         )
         system = _chain_transient.CrewSystem(
             uniformized,
@@ -2481,14 +2554,10 @@ def _crew_window(
     )
     failing = _crew_failing(rbd, chain, importance)
     each = [_crew_failing_each(rbd, chain, importance)] if causes else []
-    uniformized = _uniformized(
-        "The repair crews'",
-        chain.generator,
+    uniformized = _crew_followed(
+        chain,
         _crew_start(rbd, chain, states),
-        chain.probabilities,
-        np.column_stack(
-            [down, failing, own_down] + each + [own_failures] + called
-        ),
+        [down, failing, own_down] + each + [own_failures] + called,
     )
     totals = uniformized.integrals(ends)
     zero = np.zeros(len(ends))

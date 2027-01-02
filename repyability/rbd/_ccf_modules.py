@@ -1557,32 +1557,41 @@ class Tabled(Evaluation):
             np.array(np.broadcast_to(fails, frame)),
         )
 
-    def failures(self, g: int, failing: np.ndarray) -> np.ndarray:
-        """The rate of the system's failures at each point (rows) by each
-        member of group ``g`` (columns), which fails on its own at the rate
-        ``failing`` has for it (a column) in each combination of the group's
-        states (a row): that rate by the rise in the system's probability of
-        failing as the member goes down there."""
-        table = self.tables[g]
-        rates = np.asarray(failing, dtype=float)[self.kept[g]]
-        out = np.zeros((self.shape, len(table.members)))
-        step = max(1, CHUNK // max(self.shape, 1))
-        for start in range(0, len(rates), step):
-            some = slice(start, start + step)
-            down, chance = (
-                table.fails[some] > 0.0,
-                table.probabilities[:, some],
+    def moved(
+        self,
+        g: int,
+        down: np.ndarray,
+        moves,
+        x: np.ndarray,
+        summed: bool = False,
+    ) -> Dict[Hashable, Tuple[np.ndarray, np.ndarray]]:
+        """How fast the system's probability of having failed rises at each
+        point, the times ``x``, by the ``moves`` of group ``g``'s chain
+        (``_ccf_chain.Moves``), whose states have the members ``down`` (rows):
+        by each member's own and by the shared causes', as members fail in
+        them, and as others are back (a fall), at once where a repair takes no
+        time. ``summed`` over time or not, see there."""
+        members = tuple(self.groups[g].members)
+        often = np.broadcast_to(
+            moves.often(x, summed), (self.shape, len(moves.whose))
+        )
+        # The members down before each move, as some fail in it, and after.
+        before = down[moves.source]
+        ways = [before, before | moves.struck, down[moves.target]]
+        every, at = np.unique(
+            np.concatenate(ways), axis=0, return_inverse=True
+        )
+        works, fails = self.combinations(g, every)
+        at = at.reshape(3, -1)
+        out = {}
+        for whose in np.unique(moves.whose):
+            on = np.flatnonzero(moves.whose == whose)
+            a, b, c = ((works[:, i], fails[:, i]) for i in at[:, on])
+            failing, back = (
+                np.sum(often[:, on] * gained(*ends), axis=1)
+                for ends in ((a, b), (b, c))
             )
-            works, fails = self.combinations(g, down)
-            for k, rate in enumerate(rates[some].T):
-                at = np.flatnonzero(rate)
-                if at.size:
-                    hit = down[at]
-                    hit[:, k] = True
-                    rise = gained(
-                        (works[:, at], fails[:, at]), self.combinations(g, hit)
-                    )
-                    out[:, k] += (chance[:, at] * rise) @ rate[at]
+            out[moves.key(whose, members)] = failing, back
         return out
 
 

@@ -343,19 +343,25 @@ def _system_at(
 
 
 def _critical_at(
-    rbd, curves: dict, x: np.ndarray, working_nodes, broken_nodes, crew=None
+    rbd,
+    curves: dict,
+    x: np.ndarray,
+    working_nodes,
+    broken_nodes,
+    crew=None,
+    summed: bool = False,
 ) -> tuple:
     """At each time ``x``, in one pass of the structure: each of the
     ``curves``' nodes' probability of being down, its Birnbaum importance
     (0 for one a shut holds off line, which changes nothing then) and the
     system's unavailability; and with the crews' chain or common-cause
     groups (``crew``), the rate at which their own components fail the
-    system, and each of those's probability of being down (else None and
-    none)."""
+    system (``summed`` over time or not, see ``_ccf_chain.Moves``), and each of
+    those's probability of being down (else None and none)."""
     failed = _curves._nodes_down_at(curves, x)
     if crew is not None:
         up = {node: 1.0 - q for node, q in failed.items()}
-        importance, _, fails, rate, own = crew.evaluate(up, x, failed)
+        importance, _, fails, rate, own = crew.evaluate(up, x, failed, summed)
         return failed, importance, fails, rate, own
     importance, _, fails, _, _ = rbd._importances(
         *_filled_pair(rbd, failed, len(x), working_nodes, broken_nodes)
@@ -1604,7 +1610,7 @@ def _counted(
     def estimate(a: np.ndarray, b: np.ndarray) -> dict:
         x, half = _quadrature.points(a, b)
         failed, importance, fails, rate, own = _critical_at(
-            rbd, curves, x, working_nodes, broken_nodes, crew
+            rbd, curves, x, working_nodes, broken_nodes, crew, summed=True
         )
         out: Dict[Hashable, np.ndarray] = {}
         if down:
@@ -1620,7 +1626,8 @@ def _counted(
             failures += _quadrature.summed(rate, half)
             if causes:
                 at_points = {node: 1.0 - q for node, q in failed.items()}
-                for key, value in crew.caused(at_points, x, failed).items():
+                by = crew.caused(at_points, x, failed, summed=True)
+                for key, value in by.items():
                     out[("caused", key)] = _quadrature.summed(value, half)
         ends_and_points = np.concatenate([a, b, x])
         events = _curves._of_each(

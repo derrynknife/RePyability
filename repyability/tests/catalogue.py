@@ -2434,6 +2434,21 @@ def repairable_kinds():
             "common cause, Weibull": system(
                 unit(), ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))]
             ),
+            # Repairs of revealed failures that are not exponential.
+            "common cause, log-normal repairs": RepairableRBD(
+                EDGES,
+                {
+                    node: {
+                        "reliability": E([0.002]),
+                        "repairability": surv.LogNormal.from_params([2, 0.6]),
+                        "repair_cost": 3.0,
+                    }
+                    for node in "ab"
+                }
+                | {"c": unit(repair_cost=2.0)},
+                ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
+                downtime_cost_rate=5.0,
+            ),
             "common cause, timed tests and repairs": RepairableRBD(
                 EDGES,
                 {
@@ -2860,7 +2875,7 @@ def repairable_kinds():
                 downtime_cost_rate=5.0,
             ),
             # Components that need others: exact where they run on, or are
-            # exponential, and simulated where they are not.
+            # exponential, and numerical where they are not.
             "dependents that stop": fed("stops", E([0.01])),
             "dependents that fail, one repair crew": fed(
                 "fails", E([0.01]), repair_crews=1
@@ -2875,6 +2890,9 @@ def repairable_kinds():
                 E([0.01]), repair_crews=1
             ),
             "failures that load others, Weibull": loaded(W([100, 1.5])),
+            "failures that load others, Weibull, one repair crew": loaded(
+                W([100, 1.5]), repair_crews=1
+            ),
             # One crew, and a call-out crew once two jobs wait.
             "a call-out crew": RepairableRBD(
                 EDGES,

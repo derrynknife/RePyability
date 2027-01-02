@@ -21,8 +21,35 @@ release between minors that only adds (0.19.1).
   `scripts/check_against_lean.py` now also compares the package's lists, counts
   and common causes with a calculator that is proven right, on thousands of
   random diagrams. It found the first fault below.
+- **Parts that wear, and that affect each other, are worked out in a
+  `RepairableRBD`**, where there are a few of them: their availability, in the
+  long run and over time, with the costs, the events, the importances and the
+  slopes that come from it. Until now each of these was simulated as soon as
+  one life was not exponential, or one repair:
+  - parts that share **limited repair crews** (`repair_crews`, `call_out`,
+    priorities), and a **crew delay** of any kind, a fixed time too;
+  - parts that **load each other** (`Cascade`), or that **stop or fail for want
+    of a supply** (`FunctionalDependency`);
+  - parts that **shocks** fail together (`Shocks`), and a common-cause group of
+    exponential lives (`BetaFactor`, `MGL`, `AlphaFactor`) whose repairs are
+    not exponential, where failures are revealed. Such a group's first failure
+    is worked out too;
+  - any of these together.
+
+  How far each life and each repair has gone is followed beside which parts are
+  down, more and more closely until two levels agree, or the value is refused
+  and the error names the simulation. Two or three parts take up to some
+  seconds, and a long-run value of four that all differ, or of seven alike, up
+  to some ten
+  ([how many](docs/guide/repairable.md#how-many-components-that-wear)).
+  `analysis_routes()` says which values may be refused. `parameter_sensitivity`
+  warns of a slope so small beside its value that it is known less well, and
+  says how well.
 
 ### Changed
+- **First failures and standby groups of lives or repairs that are not
+  exponential** are followed in stages that rounding no longer moves. Values
+  change by up to about 1e-4 of themselves, a tenth of what they are right to.
 - **The shared causes of an `MGL` or `AlphaFactor` group strike independently
   by default.** Each specific set's `Q_k` is now a basic event of its own, as
   fault tree programs and the Open-PSA format take it

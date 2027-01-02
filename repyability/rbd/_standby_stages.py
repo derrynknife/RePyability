@@ -665,7 +665,8 @@ def _long_run(group: Group, was: Optional[Group]) -> _Found:
 
     def value(level: Level) -> tuple:
         chain = Staged(group, level)
-        numbers = _read(chain, _steady(chain))
+        # (A chance too small for the chain may be rounded to below 0.)
+        numbers = np.maximum(_read(chain, _steady(chain)), 0.0)
         down, fails, units = map(float, numbers)
         return StandbyLongRun(1.0 - down, fails, units, down), numbers
 

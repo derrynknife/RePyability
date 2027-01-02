@@ -1044,14 +1044,14 @@ def a_memory_and_its_interfaces():
 # How long until systems of units of any lives and repairs first fail.
 
 
-@drawn(BY_STATES + "; the diagram is not told that they have stages")
-def first_failure_of_lives_with_stages_unsaid(rng):
-    """Those systems, their parts' lives and repairs of one to three stages
-    each given as a mixture of two that are the same, which says nothing of
-    the stages, and a share of the repairs of a third of them over at once:
-    how long until the system first fails, from new or with a part down."""
+def with_stages_unsaid(rng, most=400) -> Tuple[tied.Plant, dict, tuple]:
+    """One of those systems, its parts' lives and repairs of one to three
+    stages and a share of the repairs of a third of them over at once, of at
+    ``most`` so many states; what its parts are given as, a mixture of two
+    that are the same, which says nothing of the stages; and the parts that
+    are down, one or none."""
     states = math.inf
-    while states > 400:  # Few enough for the chain of them all.
+    while states > most:  # Few enough for the chain of them all.
         plant = tied.draw(rng)
         if rng.random() < 0.5:
             plant = tied.loaded(plant, rng)
@@ -1083,9 +1083,16 @@ def first_failure_of_lives_with_stages_unsaid(rng):
             specs[name]["reliability"] = unsaid(part.fails, part.stages)
         if part.mends < math.inf and not part.at_once:
             specs[name]["repairability"] = unsaid(part.mends, part.mending)
-    rbd = plant.rbd(specs)
     slow = [n for n in plant.names if parts[n].mends < math.inf]
-    down = tuple(slow[: rng.integers(0, 2)])
+    return plant, specs, tuple(slow[: rng.integers(0, 2)])
+
+
+@drawn(BY_STATES + "; the diagram is not told that they have stages")
+def first_failure_of_lives_with_stages_unsaid(rng):
+    """Those systems, their parts' lives and repairs not exponential: how
+    long until the system first fails, from new or with a part down."""
+    plant, specs, down = with_stages_unsaid(rng)
+    rbd, parts = plant.rbd(specs), plant.parts
     longest = max(part.stages / part.fails for part in parts.values())
     step = longest / 1000
     times = drawn_times(rng, 100 * longest, step)
@@ -1108,6 +1115,24 @@ def first_failure_of_lives_with_stages_unsaid(rng):
             lambda: rbd.mean_time_to_first_failure(**given),
             plant.mean_until_failure(down),
         )
+
+
+@drawn(BY_STATES + "; the diagram is not told that they have stages")
+def parts_that_wear_and_need_others(rng):
+    """Those systems: what they say in the long run and over time, over up
+    to fifty of the longest of their lives."""
+    plant, specs, down = with_stages_unsaid(rng, 150)
+    priced = {
+        name: {**specs[name], **given}
+        for name, given in tied.prices(plant).items()
+    }
+    rbd = plant.rbd(priced, downtime_cost_rate=tied.AN_HOUR)
+    longest = max(p.stages / p.fails for p in plant.parts.values())
+    step = longest / 1000
+    times = drawn_times(rng, 50 * longest, step)
+    if not down:
+        yield from tied.long_run(plant, rbd)
+    yield from tied.over_time(plant, rbd, times, step, down)
 
 
 @dataclass(frozen=True)

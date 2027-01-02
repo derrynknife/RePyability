@@ -542,10 +542,9 @@ def test_tests_taking_time_in_the_chains():
         assert abs(interval.estimate - exact) < 4.0 * interval.standard_error
 
 
-def test_what_the_chains_need_not_the_simulation():
-    # The groups' chains need exponential repairs of revealed failures, but
-    # the simulation draws the causes around any: with no shared cause, it
-    # is the plain system's (numerical) long run.
+def test_groups_of_repairs_that_are_not_exponential():
+    # Repairs that are not exponential are followed as they go: with no
+    # shared cause, the long run is the plain system's.
     components = {
         x: revealed(0.01, 0.5) | {"repairability": W([3.0, 2.0])} for x in "ab"
     }
@@ -557,16 +556,18 @@ def test_what_the_chains_need_not_the_simulation():
             ccf_groups=[CCFGroup(["a", "b"], BetaFactor(beta))],
         )
         routes = rbd.analysis_routes()
-        assert routes["mean_availability"].route == r.REFUSED
-        assert "availability() or cost()" in routes["mean_availability"].reason
+        assert routes["mean_availability"].route == r.NUMERICAL
         assert routes["availability"].route == r.SIMULATED
+        long_run = rbd.mean_availability()
+        if beta == 0.0:
+            assert long_run == pytest.approx(
+                plain.mean_availability(), rel=1e-6
+            )
         interval = rbd.availability(
             20000.0, mc_samples=400, seed=3, control_variate=False
         ).mean_availability_interval()
-        z = (interval.estimate - plain.mean_availability()) / (
-            interval.standard_error
+        assert abs(interval.estimate - long_run) < (
+            4.0 * interval.standard_error
         )
-        if beta == 0.0:
-            assert abs(z) < 4.0
-        else:
-            assert z < -20.0  # the shared cause takes both down together
+    # The shared cause takes both down together.
+    assert long_run < plain.mean_availability() - 0.001

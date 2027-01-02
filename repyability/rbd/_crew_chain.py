@@ -207,6 +207,16 @@ def delayed(
     )
 
 
+class Moved(NamedTuple):
+    """What each of a chain's transitions (rows) counts for, in one thing
+    counted or in several (columns), where how often they are made is
+    followed by itself (``CrewChain.worn``); and what its states count for
+    besides, if anything."""
+
+    weights: np.ndarray
+    states: Optional[np.ndarray] = None
+
+
 class Moves(NamedTuple):
     """The states that a chain comes to, and its transitions one by one
     (arrays, but for the ``states``, their ``phases`` and the ``causes``),
@@ -318,6 +328,8 @@ class CrewChain(NamedTuple):
     #: Each state's phases, one for each component (see ``Job``): 0 for
     #: each that is up or waiting, or with one phase.
     phases: Tuple[Tuple[int, ...], ...] = ()
+    #: How many times each transition calls the call-out crew.
+    called: Any = None
     #: What the transitions are whatever the rates, and the rates that drive
     #: them (see ``driving``).
     moves: Any = None
@@ -325,33 +337,69 @@ class CrewChain(NamedTuple):
     #: How far any probability can be from the whole chain's: 0 but for a
     #: chain that is cut (see the module docstring).
     missed: float = 0.0
+    #: Where a life or a repair is not exponential, the components as they
+    #: are followed (``_worn_chain.WornChain``): the rates of the transitions
+    #: are then those of the long run, and there is no ``generator``.
+    worn: Any = None
 
     def availability(self, node) -> float:
         """The long-run probability that ``node`` is up."""
         column = self.up[:, self.nodes.index(node)]
         return float(self.probabilities @ column)
 
+    def per_state(self, weights: np.ndarray) -> np.ndarray:
+        """The rate in each state (rows) of what its transitions count for:
+        so much each (``weights``, a row for each transition)."""
+        from scipy import sparse
+
+        sources, _, rates, _ = self.transitions
+        each = np.arange(len(rates))
+        shape = len(self.states), len(rates)
+        return sparse.csr_matrix((rates, (sources, each)), shape) @ weights
+
+    def counted(
+        self, weights: np.ndarray, states: Optional[np.ndarray] = None
+    ) -> Any:
+        """What its transitions count for, and its ``states`` besides, as
+        the chain is followed over time with it: the rate in each state, or
+        as they are where the states do not give the transitions' rates."""
+        if self.worn is not None:
+            return Moved(weights, states)
+        rates = self.per_state(weights)
+        return rates if states is None else rates + states
+
+    def _by(self, on: np.ndarray, columns: np.ndarray) -> np.ndarray:
+        """A one for each transition ``on``, in its own of the ``columns``:
+        one for each component, and then for each common-cause group."""
+        out = np.zeros((len(on), len(self.nodes) + self.groups))
+        out[on, columns[on]] = 1.0
+        return out
+
+    def struck(self) -> np.ndarray:
+        """Which components (columns) fail in each transition, by its own
+        cause or with others (struck by a shared cause, or taken with another
+        by the ``ties``)."""
+        out = np.zeros((len(self.strikes), len(self.nodes)))
+        for cause, struck in enumerate(self.causes):
+            out[np.ix_(self.strikes == cause, list(struck))] = 1.0
+        return np.where(self.up[self.transitions[0]], out, 0.0)
+
+    def fails_alone(self) -> np.ndarray:
+        """Whether each transition is a failure of its component's (columns)
+        own cause."""
+        by = self._by(self.strikes >= 0, self.transitions[3])
+        return by[:, : len(self.nodes)]
+
     def failing(self) -> np.ndarray:
         """The rate at which each component (columns) fails on its own in
         each state: its own cause's while it is up, at the speed its life
         runs at there (``ties``)."""
-        sources, _, rates, whose = self.transitions
-        out = np.zeros((len(self.states), len(self.nodes)))
-        own = (self.strikes >= 0) & (whose < len(self.nodes))
-        np.add.at(out, (sources[own], whose[own]), rates[own])
-        return out
+        return self.per_state(self.fails_alone())
 
     def failures(self) -> np.ndarray:
-        """The rate at which each component (columns) fails in each state,
-        on its own or with others (struck by a shared cause, or taken with
-        another by the ``ties``)."""
-        sources, _, rates, _ = self.transitions
-        out = np.zeros((len(self.states), len(self.nodes)))
-        for cause, struck in enumerate(self.causes):
-            at = self.strikes == cause
-            for i in struck:
-                np.add.at(out[:, i], sources[at], rates[at])
-        return np.where(self.up, out, 0.0)
+        """The rate at which each component (columns) fails in each state
+        (``struck``)."""
+        return self.per_state(self.struck())
 
     def slopes(self, reward: np.ndarray) -> np.ndarray:
         """How the long-run mean of a ``reward`` (a value in each state)
@@ -369,23 +417,18 @@ class CrewChain(NamedTuple):
             len(self.driving),
         )
 
-    def split(self, vector: np.ndarray) -> np.ndarray:
-        """``Q_i v`` for each component ``i`` (columns), ``Q_i`` the part of
-        the generator made of its transitions: ``Q = sum_i Q_i``, so that
-        ``p(t) Q_i v`` is the part of ``d/dt p(t) v`` the component's
-        failures and repairs make; then a column for each common-cause
-        group, of its shared causes' strikes."""
-        sources, targets, rates, components = self.transitions
-        out = np.zeros(
-            (len(self.probabilities), len(self.nodes) + self.groups)
-        )
+    def changes(self, vector: np.ndarray) -> np.ndarray:
+        """How much each transition changes a value that the states have, in
+        the column of the component that makes it, and then of the
+        common-cause group whose shared cause does: of ``Q_i v``, ``Q_i`` the
+        part of the generator made of a component's transitions, ``Q = sum_i
+        Q_i``, so that ``p(t) Q_i v`` is the part of ``d/dt p(t) v`` that its
+        failures and repairs make."""
+        sources, targets, _, components = self.transitions
         vector = np.asarray(vector, dtype=float)
-        np.add.at(
-            out,
-            (sources, components),
-            rates * (vector[targets] - vector[sources]),
-        )
-        return out
+        every = np.ones(len(sources), dtype=bool)
+        change = vector[targets] - vector[sources]
+        return self._by(every, components) * change[:, None]
 
 
 def state_count(
@@ -899,6 +942,7 @@ def solve(
         moves.strikes,
         tuple(moves.causes),
         tuple(moves.phases),
+        moves.calls,
         moves,
         drives,
         missed,

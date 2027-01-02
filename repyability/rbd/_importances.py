@@ -78,6 +78,9 @@ def route(report: Dict[str, r.AnalysisRoute]) -> r.AnalysisRoute:
         "Each measure's own method in turn, each as its route says "
         "(the worst of them is this one's)." + left,
         nodes,
+        may_refuse=next(
+            (report[n].may_refuse for n in worked if report[n].may_refuse), ""
+        ),
     )
 
 

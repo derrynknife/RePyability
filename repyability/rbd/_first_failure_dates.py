@@ -1260,21 +1260,18 @@ def on_dates(rbd) -> bool:
 
 def groups_that_wear(rbd) -> bool:
     """Whether the diagram has a standby group whose units are not
-    exponential, or a group that shocks fail (``Shocks``) of members that are
-    not."""
+    exponential, or a common-cause group of members that are not (``require``
+    says which it takes)."""
     from repyability.rbd import _long_run
 
     return any(
         _long_run._standby_by_cycle(rbd, node) for node in rbd._standby
     ) or any(
-        isinstance(group.model, Shocks)
-        and any(
-            _constant_rate(rbd.components[m].reliability) is None
-            or not _repair_rate(rbd.components[m].time_to_replace)
-            for m in group.members
-            if m not in rbd._standby
-        )
+        _constant_rate(rbd.components[m].reliability) is None
+        or not _repair_rate(rbd.components[m].time_to_replace)
         for group in rbd.ccf_groups
+        for m in group.members
+        if m not in rbd._standby
     )
 
 
@@ -1512,7 +1509,7 @@ def _of_chain(chain, first: np.ndarray) -> Built:
 
 
 def _alike(rbd, nodes: list, alike: List[int]) -> List[int]:
-    """``alike`` (``_first_failure._alike``) of those with the same tests and
+    """``alike`` (``_first_failure.alike_to``) of those with the same tests and
     planned work too."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
@@ -1651,7 +1648,7 @@ class Factors:
         causes = [(rate, members) for rate, members in struck if members]
         return System(
             [each[node] for node in module],
-            _alike(rbd, module, _first_failure._alike(rbd, module, states)),
+            _alike(rbd, module, _first_failure.alike_to(rbd, module, states)),
             works,
             causes,
         )

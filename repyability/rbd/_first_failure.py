@@ -74,6 +74,7 @@ bound is the integral of ``max(0, 1 - D - W(t))``.
 import copy
 import math
 import warnings
+from collections import Counter
 from contextlib import contextmanager
 from functools import partial
 from typing import (
@@ -126,7 +127,13 @@ from repyability.rbd._mean_lifetime import (
     mean_lifetime,
     model_knots,
 )
-from repyability.rbd._model_utils import dead_apart, never_fails
+from repyability.rbd._model_utils import (
+    before_nudge,
+    dead_apart,
+    is_nudged,
+    never_fails,
+    nudged,
+)
 from repyability.rbd._repair_delay import DelayedRepair
 from repyability.rbd.dependencies import (
     Cascade,
@@ -413,7 +420,7 @@ def _groups_fit(rbd) -> None:
                 )
 
 
-def _member_rates(rbd) -> Dict[Any, tuple]:
+def member_rates(rbd) -> Dict[Any, tuple]:
     """The failure and repair rates of the common-cause groups' members."""
     return {
         member: (
@@ -425,13 +432,15 @@ def _member_rates(rbd) -> Dict[Any, tuple]:
     }
 
 
-def _causes(rbd, nodes: list) -> Tuple[Dict[Any, float], List[tuple]]:
+def causes(
+    rbd, nodes: list, refuse: Any = None
+) -> Tuple[Dict[Any, Optional[float]], List[tuple]]:
     """The common-cause groups' causes over the chain's ``nodes`` (see
     ``_crews._crew_causes``): each member's own cause's rate, and the
     shared causes."""
     if not rbd.ccf_groups:
         return {}, []
-    return _crews._crew_causes(rbd, nodes, _member_rates(rbd))
+    return _crews._crew_causes(rbd, nodes, member_rates(rbd), refuse)
 
 
 def _group(rbd, node, start=None) -> tuple:
@@ -640,7 +649,8 @@ def _own_phases(rbd, nodes: list, states: dict) -> Optional[list]:
     ``_phase_type.exact``), and so has every crew's delay; None otherwise.
     A common-cause group's member fails on its own at its own cause's
     rate."""
-    own = _causes(rbd, nodes)[0]
+    # (None: its own cause is its life.)
+    own = {n: r for n, r in causes(rbd, nodes)[0].items() if r is not None}
     if any(
         delay is not None and _phase_type.exact(delay) is None
         for delay in _crews._delays(rbd)
@@ -685,16 +695,18 @@ class _Runs(NamedTuple):
     longest: float
 
 
-def _runs(rbd, states: dict, every: list) -> _Runs:
-    """The components of a series factor, those of ``every``, from their
-    ``states``. Raise ``Unaffordable`` if they come to too many places."""
-    groups = [node for node in every if node in rbd._standby]
-    nodes = [node for node in every if node not in rbd._standby]
-    own, shared = _causes(rbd, nodes)
+def told_apart(
+    rbd, nodes: list, states: dict, broken=(), for_ever: bool = False
+) -> Tuple[List[_any_lives.Unit], _any_lives.Told]:
+    """The ``nodes`` from their ``states``, as their lives and repairs are
+    followed, and the chain of them all told apart, with those ``broken``
+    held down; with ``for_ever``, after so long that none is in its first
+    life. Raise ``Unaffordable`` if they come to too many states."""
+    own, shared = causes(rbd, nodes)
     starts = _starts.joint([states.get(node) for node in nodes])
     ties = None
     if rbd._ties is not None:
-        ties = Ties(nodes, rbd.dependencies)
+        ties = Ties(nodes, rbd.dependencies, broken)
     times, takes = _kept(time_of), _kept(begun)
     units = [
         _unit(
@@ -709,10 +721,11 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
             ),
             times,
             takes,
+            for_ever,
         )
         for i, node in enumerate(nodes)
     ]
-    told = _any_lives.told_apart(
+    return units, _any_lives.told_apart(
         units,
         [rbd._priority.get(node, 0.0) for node in nodes],
         _crew_count(rbd),
@@ -721,6 +734,14 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
         starts,
         ties,
     )
+
+
+def _runs(rbd, states: dict, every: list) -> _Runs:
+    """The components of a series factor, those of ``every``, from their
+    ``states``. Raise ``Unaffordable`` if they come to too many places."""
+    groups = [node for node in every if node in rbd._standby]
+    nodes = [node for node in every if node not in rbd._standby]
+    units, told = told_apart(rbd, nodes, states)
     for node in groups:
         chain, first = _group(rbd, node, states.get(node))
         told, unit = _any_lives.beside(told, chain, first)
@@ -742,33 +763,26 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
 
     return _Runs(
         units,
-        _any_lives.places(told, _alike(rbd, list(order), states), works),
-        max(
-            (
-                time.typical / unit.fastest
-                for unit in units
-                if unit.fastest
-                for time in unit.times[: unit.lives]
-                if not time.rate and time.typical < math.inf
-            ),
-            default=0.0,
-        ),
+        _any_lives.places(told, alike_to(rbd, list(order), states), works),
+        _any_lives.longest(units),
     )
 
 
 def _kept(work: Callable) -> Callable:
     """``work`` of a model, or of what is left of it at an age: one answer
-    for all the models that are the same."""
+    for all the models that are the same (but another for one that a slope
+    moves, which is followed as what it was)."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
     same = NonRepairableRBD._same_model
     known: List[Tuple[Any, tuple, Any]] = []
 
     def of(model, *age: float) -> Any:
+        how = is_nudged(model), *age
         for other, at, found in known:
-            if at == age and same(other, model):
+            if at == how and same(other, model):
                 return found
-        known.append((model, age, work(model, *age)))
+        known.append((model, how, work(model, *age)))
         return known[-1][2]
 
     return of
@@ -798,12 +812,14 @@ def _unit(
     fastest: float,
     times: Callable,
     takes: Callable,
+    for_ever: bool = False,
 ) -> _any_lives.Unit:
     """Component ``node``, from its ``state`` (None: new), as its lives and
     repairs are followed: a common-cause group's member fails on its own at
     its ``own`` cause's rate; and ``fastest``, if not 0, is how much faster
     than the clock others may make its lives run. ``times`` and ``takes`` are
-    ``time_of`` and ``begun``, kept (``_kept``)."""
+    ``time_of`` and ``begun``, kept (``_kept``). ``for_ever``, it has lived
+    so long that its first life is as any other."""
     component = rbd.components[node]
     later = at_rate(own) if own is not None else times(component.reliability)
     first, gone = later, 0.0
@@ -818,7 +834,7 @@ def _unit(
         gone = float(state.down_for)
     lives: List[Time] = []
     known: Tuple[int, ...] = ()
-    if fastest or first.rate:
+    if fastest or first.rate or for_ever:
         _kind(lives, first)
         _kind(lives, later)
     else:
@@ -831,7 +847,11 @@ def _unit(
         """How long a repair takes after a crew's ``delay`` (None: none)."""
         if instant or delay is None:
             return delay if instant else repair
-        return DelayedRepair(delay, repair)
+        both = DelayedRepair(delay, repair)
+        if is_nudged(delay) or is_nudged(repair):
+            was = before_nudge(delay), before_nudge(repair)
+            return nudged(both, DelayedRepair(*was))
+        return both
 
     repairs: List[Time] = []
 
@@ -893,16 +913,19 @@ def _kind(each: List[Time], time: Time) -> int:
     return len(each) - 1
 
 
-def _alike(rbd, nodes: list, states: dict) -> List[int]:
+def alike_to(
+    rbd, nodes: list, states: dict, anywhere: bool = False
+) -> List[int]:
     """For each of ``nodes``, the first that it could change places with:
-    of the same life, repair, priority and state, beside it in the structure,
-    and in no common-cause group and no dependency."""
+    of the same life, repair, priority and state, beside it in the structure
+    (``anywhere`` in it, where each is asked about for itself, and then not
+    one that queues before or behind it for a crew, ``_in_turn``), and which
+    the common-cause groups and the dependencies treat alike
+    (``_exchanged``)."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
     same = NonRepairableRBD._same_model
-    apart = {name for d in rbd.dependencies for name in d.names()}
-    apart |= {member for group in rbd.ccf_groups for member in group.members}
-    apart |= rbd._standby.keys()
+    apart = rbd._standby.keys()
     terms = rbd._decomposition().terms
     under = {
         terms[child][1]: parent
@@ -912,22 +935,63 @@ def _alike(rbd, nodes: list, states: dict) -> List[int]:
         if terms[child][0] == NODE
     }
 
+    def moves(component) -> bool:
+        models = component.reliability, component.time_to_replace
+        return any(map(is_nudged, models))
+
     def alike(a, b) -> bool:
         one, other = rbd.components[a], rbd.components[b]
         return (
             not apart & {a, b}
-            and a in under
-            and under.get(b) == under[a]
+            and not (moves(one) or moves(other))
+            and (
+                not _in_turn(rbd, a, b)
+                if anywhere
+                else a in under and under.get(b) == under[a]
+            )
             and rbd._priority.get(a, 0.0) == rbd._priority.get(b, 0.0)
             and states.get(a) == states.get(b)
             and same(one.reliability, other.reliability)
             and same(one.time_to_replace, other.time_to_replace)
+            and _exchanged(rbd, a, b)
         )
 
     out: List[int] = []
     for i, node in enumerate(nodes):
         out.append(next((j for j in out if alike(nodes[j], node)), i))
     return out
+
+
+def _in_turn(rbd, a, b) -> bool:
+    """Whether the components ``a`` and ``b`` may fail at one instant, of a
+    shared cause or for want of what both need, and then ask for the repair
+    crews in turn, in the diagram's order."""
+    return rbd._crews_couple() and any(
+        {a, b} <= {*names}
+        for names in (
+            *(group.members for group in rbd.ccf_groups),
+            *(
+                needs.dependents
+                for needs in rbd.dependencies
+                if getattr(needs, "effect", None) == "fails"
+            ),
+        )
+    )
+
+
+def _exchanged(rbd, a, b) -> bool:
+    """Whether the common-cause groups and the dependencies stay as they are
+    with the components ``a`` and ``b`` in each other's places."""
+    groups = [
+        (group.model, frozenset(group.members)) for group in rbd.ccf_groups
+    ]
+    other = {a: b, b: a}
+    return all(
+        (model, frozenset(other.get(m, m) for m in members)) in groups
+        for model, members in groups
+    ) and Counter(d._exchanged(other) for d in rbd.dependencies) == Counter(
+        d._exchanged({}) for d in rbd.dependencies
+    )
 
 
 def _followed(rbd, states: dict, nodes: list) -> Union["_Absorbing", _Runs]:
@@ -955,13 +1019,9 @@ def _runs_fit(rbd) -> None:
     with no distribution function, a redundant component's life that may be
     over at 0, or a series factor with too many states at the second of the
     levels that they are followed at, as two have to agree."""
-    for delay in _crews._delays(rbd):
-        if delay is not None and not callable(getattr(delay, "ff", None)):
-            _refuse(
-                "A structure that is not a series follows its repairs over "
-                "time, and how long the repair crews take to come has no "
-                "distribution function (ff) to take it from"
-            )
+    _crews.require_comes(
+        rbd, lambda why: _refuse(f"A structure that is not a series: {why}")
+    )
     for module in _modules(rbd)[1]:
         for node in module:
             if node in rbd._standby:
@@ -1232,7 +1292,7 @@ class _Absorbing:
         nodes = [node for node in every if node not in rbd._standby]
         named = {node: states[node] for node in every if node in states}
         _overrides.refuse_in_chain(named)
-        shared = _causes(rbd, nodes)[1]
+        shared = causes(rbd, nodes)[1]
         times = _own_phases(rbd, nodes, named)
         stationary = [node for node, s in named.items() if s.stationary]
         if stationary:
@@ -1667,6 +1727,7 @@ def _settled(
         rtol,
         size,
         factored.levels,
+        " (a looser rtol takes them)",
     )
 
 

@@ -290,7 +290,7 @@ shares.first_failure_sf(1500)   # -> 0.8569
 |---|---|---|
 | `NonRepairableRBD` | exact | exact (the same as `"runs"`: nothing comes back); it takes no `Cascade` |
 | `RepairableRBD`, exponential lives, exponential or instant repairs | exact | exact, with or without limited repair crews |
-| `RepairableRBD`, other lives or repairs | as exact as without it | simulated, but for the [first failure](repairable.md#reliability-until-the-first-failure-exact) (numerical) |
+| `RepairableRBD`, other lives or repairs | as exact as without it | numerical, with or without limited repair crews, for a few components ([how many](repairable.md#how-many-components-that-wear)) |
 | The trigger is maintained, tested, a standby group, a nested diagram, in a common-cause group, ... | as exact as without it | simulated |
 
 "Exact" here is without simulating: the long run, its costs and its importances
@@ -302,8 +302,10 @@ depends on, and whatever else is tied to those) is solved as one Markov chain,
 and put together with the rest of the diagram as a common-cause group is. A set
 can have some 13 components in the long run (15,000 states) and 11 over time
 (4,096 states at most, and fewer where some rates are far faster than others).
-Beyond that, simulate. `analysis_routes()` says which way each result of your
-diagram is worked out.
+Where lives or repairs are not exponential, how far each has gone is followed
+too, so a set can have fewer: four or five components, or more that are
+alike. Beyond that, simulate. `analysis_routes()` says which way each result of
+your diagram is worked out.
 
 ```python
 repairs = surv.LogNormal.from_params([3.5, 0.8])
@@ -315,13 +317,14 @@ wearing = RepairableRBD(
     },
     dependencies=[FunctionalDependency("board", ["pump"], "fails")],
 )
-wearing.analysis_routes()["mean_availability"].route   # 'refused'
-run = wearing.availability(20_000, mc_samples=2_000, seed=1)
-run.mean_availability   # -> 0.9477
+wearing.analysis_routes()["mean_availability"].route   # 'numerical'
+wearing.mean_availability()                            # -> 0.947369
+wearing.point_availability([500, 1000])                # -> array([0.95949, 0.94734])
 ```
 
-The simulation follows the same rules, for any lives and repairs, in the
-Python loop (the compiled engine hands such a diagram over).
+Simulations follow the same rules, for any number of components of any lives
+and repairs, in the Python loop (the compiled engine hands such a diagram
+over).
 
 A component that stops, fails or wears faster with the loss of others is a
 plain unit: a life and a repair of its own, and no more. One with scheduled
@@ -334,8 +337,7 @@ Beside such dependents:
 
 - **Limited [repair crews](repairable.md#repair-crews)** are in the same
   chain, one queue for every component, and so are crews that take a while
-  to come (`crew_delay`, exponential or in whole stages). Crews that work
-  shifts are simulated.
+  to come (`crew_delay`). Crews that work shifts are simulated.
 - **A common-cause group** that strikes what they depend on is in the chain
   with limited crews, and simulated with a crew for every job.
 - **A [shutdown](system-maintenance.md#shutdowns)** is simulated. The blocks

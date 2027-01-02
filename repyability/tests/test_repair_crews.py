@@ -246,12 +246,14 @@ def test_a_nested_rbd_has_crews_of_its_own():
         repair_crews=1,
     )
     assert not _crews._crews_limited(outer)
-    with pytest.raises(NotImplementedError, match="repair crew"):
-        outer.mean_availability()
     result = outer.availability(
-        t_simulation=300.0, mc_samples=50, seed=2, control_variate=False
+        t_simulation=3_000.0, mc_samples=200, seed=2, control_variate=False
     )
-    assert 0.0 < result.mean_availability_interval().estimate < 1.0
+    up = result.mean_availability_interval(confidence=0.999)
+    assert up.lower < outer.mean_availability() < up.upper
+    # (As the nested RBD's own, whose crew works on one of its units only.)
+    alone = inner.mean_availability() * outer.node_availability()["q"]
+    assert outer.mean_availability() == pytest.approx(alone, rel=1e-12)
 
 
 def test_crews_and_priorities_are_checked_and_saved():

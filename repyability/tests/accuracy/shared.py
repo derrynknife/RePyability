@@ -626,7 +626,8 @@ def with_other_lives(rng) -> Diagram:
     """Two or three units of any lives, some of them dead on arrival or
     never to fail, that share fewer repair crews than there are of them, or
     that shocks fail together, or both; or that shocks fail and tests find.
-    RePyability simulates these alone."""
+    Those that tests find, or dead on arrival, RePyability simulates
+    alone."""
     names, edges, votes = a_shape(rng, 2, 3)
     means = {name: a_mean(rng) for name in names}
     lives = {name: a_life(rng, mean, 3) for name, mean in means.items()}
@@ -659,6 +660,40 @@ def with_other_lives(rng) -> Diagram:
 def common_causes(rng):
     """Units that a common cause can fail together."""
     diagram = with_common_causes(rng)
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
+
+
+@drawn(HOW)
+def crews_and_shocks_of_any_lives(rng):
+    """Units of any lives and repairs that share their crews, or that shocks
+    fail together, or both, in the long run and over time."""
+    diagram = with_other_lives(rng)
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
+
+
+@drawn(HOW)
+def common_causes_and_repairs_of_any_length(rng):
+    """Two or three units of constant failure rates, some or all of which a
+    common cause can fail together, their repairs of any length, each
+    repaired at once or by few crews; in the long run and over time."""
+    names, edges, votes = a_shape(rng, 2, 3)
+    members = tuple(names[: int(rng.integers(2, len(names) + 1))])
+    rates = {name: 1 / a_mean(rng) for name in names}
+    rates |= dict.fromkeys(members, rates[members[0]])
+    model, shares = a_model(rng, members)
+    causes = [(share * rates[members[0]], struck) for share, struck in shares]
+    causes += [(rates[n], (n,)) for n in names if n not in members]
+    repairs = {
+        name: a_time(rng, 10 ** rng.uniform(-2, 0) / rates[name], 3)
+        for name in names
+    }
+    repairs |= dict.fromkeys(members, repairs[members[0]])
+    options = {"ccf_groups": [CCFGroup(list(members), model)]}
+    crews = None
+    if rng.random() < 0.3:
+        crews = options["repair_crews"] = int(rng.integers(1, len(names)))
+    units = Crewed(tuple(names), tuple(causes), repairs, crews, rates=rates)
+    diagram = Diagram([units], edges, votes, 1 / 64, options)
     yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
 
 

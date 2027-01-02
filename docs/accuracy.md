@@ -101,10 +101,10 @@ The refusals you are most likely to meet are of the values, over time and in
 the long run, of:
 
 - units that may have to wait for a repair crew, that one cause can fail
-  together or that depend on each other, where a life or a repair is not
-  exponential (in the long run, units that wait for a crew may have any life
-  where every repair is at one rate), and nine or more that share a crew and
-  are often down together;
+  together or that depend on each other, where [too many of them
+  wear](guide/repairable.md#how-many-components-that-wear): mostly four or more
+  that differ, or six or more that are alike; and nine or more with constant
+  rates that share a crew and are often down together;
 - standby units whose lives or repairs are not exponential, where there are
   too many of them (mostly four or more), some are dead on arrival or a life
   is of a fixed length, unless they are a pair of which one is needed;
@@ -185,7 +185,8 @@ too long to work out there:
   draw 30 to 60, all independent of each other, and two draw 8 to 12 that share
   repair crews.
 - **Units that depend on each other.** Units that wait for a repair crew, share
-  a load or stand by for each other mostly have constant failure rates.
+  a load or stand by for each other mostly have constant failure rates. Those
+  that wear are in systems of two to five.
 - **Repaired systems of parts that wear out sharply or fail very unevenly.** In
   most problems of whole repaired systems the spread of a life is 0.45 to 1, or
   it is a mixture of such lives, of a spread up to 3. Single units, and systems

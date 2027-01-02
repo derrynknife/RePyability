@@ -661,7 +661,8 @@ the store is worth more than a faster repair or a third pump.
 - **How it is worked out**: exactly or numerically, as the long-run values of
   the three diagrams are, and refused where one of them is, or where a
   component's tests take time of their own (`analysis_routes()` says why).
-  Where the long run is only simulated (a delay before a limited crew, say),
+  Where the long run is only simulated (a `"repair_delay"` before a limited
+  crew, say),
   the share of the time up is the simulated operational availability; take
   the other two from the diagram without its delays and crews. A
   [Markov component](#markov-components)'s down states do not say what they
@@ -798,7 +799,7 @@ wear = RepairableRBD(
     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": part, "b": part}
 )
 wear.first_failure_sf([300.0, 1000.0, 2000.0])  # array([0.99927, 0.98477, 0.95649])
-wear.mean_time_to_first_failure()               # -> 35542
+wear.mean_time_to_first_failure()               # -> 35541
 ```
 
 Each series factor of the structure is chained on its own (the first failure of independent parts in series is the first of theirs), and components that are alike are counted rather than told apart. So what limits this route is the largest redundant part, and how many of its components that are not exponential differ:
@@ -835,7 +836,7 @@ def pair(**work):
 
 
 year = 8760.0
-pair().mean_time_to_first_failure() / year   # -> 595.7   years, never replaced before they fail
+pair().mean_time_to_first_failure() / year   # -> 595.8   years, never replaced before they fail
 at_an_age = pair(preventive={"interval": 4000.0})
 at_an_age.mean_time_to_first_failure() / year / 1000   # -> 467.3   thousand years, at 4,000 h, in no time
 off_line = pair(preventive={"interval": 4000.0, "duration": eight_hours})
@@ -844,7 +845,7 @@ off_line.mean_time_to_first_failure() / year / 1000    # -> 14.05   and with 8 h
 
 Nearly every failure of the last pair is one pump failing in the 8 hours that the other is being replaced. A system that planned work takes down has *not* failed, and what fails while it is down for it is no failure of the system: both are the simulation's rules, and those of `first_failure_bounds`. Two such units take up to some seconds, and three sometimes; a larger part is mostly refused. So is a time just after one at which many units are due together at an age, where the levels do not agree closely enough (a looser `rtol` takes it). A single unit whose planned work or tests take a time that varies is followed the same way, so it too may be refused where hardly any last so long (its mean is given).
 
-Common-cause groups and standby groups (load-sharing groups and blocks of identical units too) are in the chain, exactly when their units have exponential lives and repairs: a group's shared causes strike its members together, as the simulation's do, and a standby group's own chain of its units goes beside the rest, from every unit ready or, with `state="stationary"`, from its long-run state. Units of any other lives and repairs are followed as above, from new: the members of a [`Shocks`](common-cause.md) group, and the units of a [standby group](#standby-groups), of two, three or, mostly, no more.
+Common-cause groups and standby groups (load-sharing groups and blocks of identical units too) are in the chain, exactly when their units have exponential lives and repairs: a group's shared causes strike its members together, as the simulation's do, and a standby group's own chain of its units goes beside the rest, from every unit ready or, with `state="stationary"`, from its long-run state. Units of any other lives and repairs are followed as above, from new: the members of a [`Shocks`](common-cause.md) group (and of any other whose lives are exponential, whatever their repairs), and the units of a [standby group](#standby-groups), of two, three or, mostly, no more.
 
 ```python
 from repyability import BetaFactor, CCFGroup
@@ -1515,14 +1516,23 @@ birth-death chain, and the system is down when all three are.)
   pump held down leaves the other two to share the crew, so it matters
   about twice as much as with a crew each. With a crew for each component
   they are the independent ones.
-- **Lives that wear.** In the long run a life may be of any shape where every
-  repair is exponential, all at one rate, and is taken first come, first
-  served: only its mean counts then (a result of Baskett, Chandy, Muntz and
-  Palacios, 1975). Priorities, a call-out crew, a delay before the crews start
-  and common causes each need exponential lives, and so do the values over
-  time.
-- **What is simulated.** Any other lives or repair times, scheduled maintenance
-  and inspections, and chains that are too large make the exact values refuse,
+- **Lives that wear, and repairs of any kind.** How far each life and each
+  repair has gone is then followed beside the chain's states, as [the first
+  failure](#reliability-until-the-first-failure-exact) follows it: each as a
+  sum of a few exponentials, closer and closer until two levels in a row
+  agree. So the same methods work the same values out, in the long run, over
+  time and from a state, with priorities, a call-out crew, a delay before the
+  crews start and common causes too; numerically, to the [accuracy
+  standard](../accuracy.md). It suits a few components ([how
+  many](#how-many-components-that-wear) is below). One case needs none of
+  that: in the long run, where every repair is exponential, all at one rate,
+  and is taken first come, first served, only the mean of each life counts (a
+  result of Baskett, Chandy, Muntz and Palacios, 1975), and the chain is that
+  of exponential lives.
+- **What is simulated.** Scheduled maintenance, inspections, imperfect repair,
+  standby groups, crews that work shifts, a component's own `"repair_delay"`,
+  lives that wear of which a share are dead on arrival, and chains that are
+  too large make the exact values refuse,
   with the reason. The allocations of availability targets assume independent
   components, so they refuse whenever a job can wait;
   `allocate_redundancy` works each design out from the chain, its copies
@@ -1582,6 +1592,59 @@ more components under a heavy load (its repairs a tenth as long as its lives,
 say), or one that fails only with nearly all of them down. `crew_states` and the
 capacities, which need every state, refuse a chain of more than 200,000 states.
 
+### How many components that wear
+
+Where lives or repairs are not exponential, the states also say how far each
+has gone, so there are far more of them for each component. Components that are
+alike (the same life, repair and priority) are counted rather than told apart.
+Two of three pumps that wear, and one crew:
+
+```python
+wears = {"reliability": surv.Weibull.from_params([1100, 2.5]),
+         "repairability": surv.LogNormal.from_params([2.0, 0.9])}
+three = RepairableRBD(
+    [("s", p) for p in "abc"] + [(p, "vote") for p in "abc"] + [("vote", "t")],
+    {**{p: dict(wears) for p in "abc"}, "vote": PerfectReliability},
+    k={"vote": 2}, repair_crews=1)
+three.mean_unavailability()               # -> 0.000842
+three.point_unavailability([500, 1000])   # -> array([0.000278, 0.000968])
+three.birnbaum_importance()["a"]          # -> 0.0222
+```
+
+At first the three are new and seldom fail; at 1,000 hours they are all about
+as worn as each other and fail close together, so the queue is longer than it
+is in the long run, once their ages have drifted apart.
+
+What limits this is how many components with such a life or repair there are,
+and how many of them differ:
+
+| The components | The long run | Over time |
+|---|---|---|
+| Two, alike or different | under 1 s | 2 to 4 s |
+| Three, alike or different | 1 s | 4 to 8 s |
+| Five alike | 1 s | 10 to 20 s |
+| Four different | 3 to 10 s | 15 to 60 s, or refused |
+| Seven alike | 4 s | refused |
+| Five different | refused | refused |
+
+(Each has a Weibull life and a lognormal repair; the times are one processor
+core's, for the system's availability. The same sizes hold for components that
+share a load, or need what another supplies, or that a common cause strikes.)
+What comes of more states than it has room for is refused, and so is a value
+on which two levels do not come to agree. This is known only once it has been
+tried, so `analysis_routes()` says it in the route's `may_refuse`. And as the
+values over time may take a minute, what simulates by default (`availability`,
+`cost`, `compare`) does so of such a system: ask `mission_availability`,
+`expected_events` or `expected_cost` for them.
+
+`parameter_sensitivity` works such a system out four times or more for each
+lever: some seconds for two components in the long run, and up to a few minutes
+over time. Its slopes are right to about a ten-thousandth of the value they are
+of. One that is much smaller than the value is known less well for its size, and
+a warning says how well: what a change gains and what it loses then all but
+cancel, as for the shape of a Weibull life of about 2, whose mean is next to the
+least that any shape gives.
+
 ### Crews that take time to come
 
 A repair often starts with a wait for whoever does it: a contractor drives
@@ -1626,21 +1689,19 @@ waits for the first one's delay and repair, and then for its own.
 - **What is exact.** The crews' Markov chain follows the delay in stages, so
   a delay whose model is exponential, or a Gamma of a whole shape (so many
   equal exponential stages, one after another), is exact in everything the
-  chain gives, the first failure too. The more stages, the nearer to a fixed
-  time: a Gamma of shape `k` and rate `k / mean`. Any other delay, a fixed
-  time included, is simulated; but where the crews have only a
-  [standby](#standby-groups) pair to work on, a delay before every repair, of
-  any kind, is a part of the repair, and the pair's values are numerical as
-  they are without it. (With `"per": "call"` that holds with a crew for each
-  unit; one crew goes on to a repair that waited with no delay, and is
-  simulated.)
+  chain gives, the first failure too. Of any other delay, a fixed time
+  included, how far it has gone is followed, as of [repairs of any
+  kind](#how-many-components-that-wear), and the values are numerical. Where
+  the crews have only a [standby](#standby-groups) pair to work on, a delay
+  before every repair, of any kind, is a part of the repair, and the pair's
+  values are numerical as they are without it. (With `"per": "call"` that
+  holds with a crew for each unit; one crew goes on to a repair that waited
+  with no delay, and is simulated.)
 
 ```python
 pumps(crew_delay={"time": a_day, "per": "call"}).mean_unavailability()     # -> 0.001841
-nearly_fixed = surv.Gamma.from_params([20.0, 20 / 24])
-pumps(crew_delay=nearly_fixed).mean_unavailability()                       # -> 0.001395
-run = pumps(crew_delay=24.0).availability(87_600.0, mc_samples=200, seed=1)
-1 - run.mean_availability       # ~> 0.0013   exactly a day, simulated
+pumps(crew_delay=24.0).mean_unavailability()                               # -> 0.001368   exactly a day
+pumps(crew_delay=surv.LogNormal.from_params([3.0, 0.6])).mean_unavailability()   # -> 0.001601   as his log of past calls
 ```
 
 What a quicker contractor is worth is the delay's sensitivity

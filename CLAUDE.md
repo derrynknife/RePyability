@@ -405,6 +405,40 @@ and tested against).
   wears is taken by its mean where `_crews._by_their_means` allows it, in the
   long run alone. `test_sweeps.py` and `test_crews_longest_queues.py` check
   these against whole chains and closed forms.
+- **Parts that wear and affect one another have one chain, the first
+  failure's, carried on through the system's failures** (`_worn_chain`, on
+  `_any_lives`): components that share crews (`WornChain.of`, a `CrewChain` of
+  the long run to all that asks for one) and those tied together or struck
+  together (`_tied_chain.built_here`). An analysis never asks it for a rate: it
+  gives what each state counts for and what each move counts for (`Columns`),
+  and a member fails as often as the moves that fail it are made
+  (`_ccf_chain.Moves`). A value is the second of the first two levels that
+  agree to `RTOL`; over a sum, `paces` takes the level that the sum needs. The
+  long run is judged by the chances that the members of a minimal cut set are
+  down together, and state by state only for what asks for each (`each=True`).
+  What is refused before anything is solved is in `require`; what does not
+  settle is a `NotSettled`, and every such route says `may_refuse`
+  (`_curves.worn_together`). What simulates by default does not take it over
+  time (`slow_over_time`). `test_worn_chain.py` checks it against chains
+  written out, integrals and the simulation, and the accuracy problems
+  `parts_that_wear_and_need_others` and `crews_and_shocks_of_any_lives` against
+  every state followed.
+- **The values of one slope in such a chain are all followed alike**, or what
+  each is off by would pass for a slope: from a diagram that follows the wear as
+  the moved ones do (`_sensitivity._followed_alike`), at one level
+  (`_worn_chain._SLOPED`), in the spans and steps of the first of them (`Ways`,
+  `_any_lives.Paces`), and the life that is moved by as many exponentials, on
+  the same pieces (`_exponentials._for_slopes`, `_Laid`). A new choice made on
+  the way to a value (a size, a number of terms, a place to cut) goes in there.
+  The directions that exponentials are made of come of roots found with nothing
+  squared (`_exponentials._root`): of a square, the lesser ones are rounding's,
+  other ones each time. Of those as large as what the pieces of ages are off
+  by, others are kept each time too, so a slope's pieces are closer (`_SMOOTH`)
+  and the directions cut where the next is far smaller; and the exponentials'
+  mean is made the time's own, as the long run goes by it. The slopes are right
+  to `_STAGED` of the value, and one that is less than a tenth of it says how
+  close it is (`_warn_small`): `pairs_that_share_a_crew_moved` holds them to a
+  closed form.
 - **The repair crews' Markov chain (`repyability/rbd/_crew_chain.py`)
   copies the simulation's queue (`_events._Crews`)**: which waiting job a free crew
   takes, and how instant jobs pass through, and when a call-out crew

@@ -518,8 +518,9 @@ def test_the_chain_takes_each_member_s_rates():
 # -- what is still refused, and simulated -------------------------------------
 
 
-def test_members_that_wear_out_are_simulated_and_the_exact_methods_refuse():
-    rbd = shocked()
+def test_tested_members_that_wear_out_are_simulated_and_the_others_refuse():
+    tested = {"inspection": {"interval": 50.0}}
+    rbd = shocked(extra=tested)
     report = rbd.analysis_routes()
     assert report["availability"].route == "simulated"
     for name, call in (
@@ -563,14 +564,19 @@ def test_a_group_that_splits_a_rate_names_shocks_for_other_lives(life):
 
 
 @pytest.mark.parametrize("crews", [None, 1])
-def test_a_member_that_wears_out_refuses_its_own_values(crews):
-    """A member's own long-run availability and spares, for a life that is
-    not exponential, refuse saying what to run (with crews, as the crews'
-    chain does); the simulated count of spares runs."""
+def test_a_member_that_wears_out_refuses_its_own_spares(crews):
+    """A member's spares, for a life that is not exponential, refuse saying
+    what to run (with crews, as the crews' chain does), and the simulated
+    count of them runs; its own long-run availability is followed."""
     rbd = shocked(repair_crews=crews)
     report = rbd.analysis_routes()
+    assert report["node_availability"].route == "numerical"
+    run = rbd.availability(4e4, mc_samples=200, seed=6, control_variate=False)
+    for node, up in rbd.node_availability().items():
+        assert up == pytest.approx(
+            run.node_uptime[node] / (200 * 4e4), abs=2e-3
+        )
     for name, call in (
-        ("node_availability", rbd.node_availability),
         ("spares_demand", lambda: rbd.spares_demand(1000.0)),
         ("spares_stock", lambda: rbd.spares_stock(1000.0, fill_rate=0.9)),
     ):
@@ -578,7 +584,6 @@ def test_a_member_that_wears_out_refuses_its_own_values(crews):
         with pytest.raises(NotImplementedError):
             call()
     if crews is None:
-        assert "shocks fail it too" in report["node_availability"].reason
         assert "simulat" in report["spares_demand"].reason
     demand = rbd.spares_demand(
         1000.0, method="simulate", mc_samples=50, seed=0

@@ -718,14 +718,16 @@ def test_random_plants_of_general_lives_by_simulation(seed):
     assert checked >= 4
 
 
-def test_what_the_chain_does_not_take_is_simulated():
+def test_a_pump_that_wears_is_followed_and_numba_leaves_it():
+    # (test_worn_chain.py holds the values to chains written out.)
     worn = {**UNIT, "reliability": W([100.0, 2.0])}
     rbd = pumps(Cascade("b", ["a"], 3), a=worn)
     routes = rbd.analysis_routes()
-    with pytest.raises(NotImplementedError, match="needs exponential lives"):
-        rbd.mean_availability()
-    assert routes["mean_availability"].route == "refused"
+    assert routes["mean_availability"].route == "numerical"
+    assert "NotSettled" in routes["mean_availability"].may_refuse
     assert routes["availability"].route == "simulated"
+    alone = pumps(a=worn).mean_unavailability()
+    assert rbd.mean_unavailability() > 1.1 * alone
     with pytest.raises(NotImplementedError, match="lives depend on others"):
         rbd.availability(100.0, mc_samples=5, seed=1, engine="numba")
 

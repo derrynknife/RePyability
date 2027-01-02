@@ -950,10 +950,10 @@ def sobol(
     return first, total, variance
 
 
-#: Why a range over time is refused of a group followed in stages.
+#: Why a range over time is refused of what takes long to follow.
 _AFRESH = (
-    "its units would be followed in stages afresh for each draw of its life "
-    "or repair, which may take up to a minute each time. Draw other "
+    "how far its lives and repairs have gone would be followed afresh for "
+    "each draw of them, which may take up to a minute each time. Draw other "
     "components' models alone, or ask for the long run "
     "(mean_availability_uncertainty)."
 )
@@ -961,14 +961,19 @@ _AFRESH = (
 
 def _require_quick(rbd, uncertainty) -> None:
     """Raise if a draw changes a component whose values over time take long
-    to follow (``_curves.followed_in_stages``)."""
-    from . import _curves
+    to follow (``_curves.slow_over_time``), or the diagram's own are refused
+    (which is then why)."""
+    from . import _curves, routes
 
     if not _curves.slow_over_time(rbd):
         return
+    own = _curves._over_time(rbd)
+    if own.route == routes.REFUSED:
+        raise NotImplementedError(own.reason)
+    together = _curves.worn_together(rbd)
     for item in sources(rbd, uncertainty)[0]:
         for node in item.members:
-            if _curves.followed_in_stages(rbd, node):
+            if node in together or _curves.followed_in_stages(rbd, node):
                 raise NotImplementedError(f"Component {node!r}: {_AFRESH}")
 
 
@@ -1249,9 +1254,14 @@ class LeverDerivatives:
 
     def derivative(self, lever) -> np.ndarray:
         from . import _sensitivity, _slopes
+        from ._model_utils import nudging
+
+        start, staged = _sensitivity._followed_alike(
+            self._rbd, lever, self._first, False, True
+        )
 
         def at(value):
-            changed = _sensitivity._rebuilt(self._rbd, lever, value)
+            changed = _sensitivity._rebuilt(start, lever, value)
             if changed is None:
                 return None
             try:
@@ -1259,7 +1269,14 @@ class LeverDerivatives:
             except (ValueError, NotImplementedError):
                 return None
 
-        slope = _sensitivity._change(at, lever, self._base, self._first)
+        base = self._base
+        if staged:
+            # (Followed as those with the lever moved are.)
+            with nudging():
+                base = at(lever.value)
+            if base is None:
+                base = np.full_like(self._base, np.nan)
+        slope = _sensitivity._change(at, lever, base, self._first)
         _slopes.warn_undefined({lever.key: {lever.name: slope}})
         return slope
 

@@ -288,7 +288,8 @@ def test_a_unit_s_plan_is_valued_as_its_one_node_diagram():
 
 def test_a_refusal_says_what_a_request_can_ask_for():
     # It names methods of the diagram, which a request does not have.
-    crewed = line(repair_crews=1)
+    task = {"preventive": {"policy": "age", "interval": 200.0}}
+    crewed = line(task, repair_crews=1)
     answer = answered(ask(crewed, "expected_npv", {"horizon": 100.0}))
     reason = answer["refused"]["reason"]
     assert reason == answer["route"]["reason"]

@@ -1698,7 +1698,23 @@ def test_the_readme_says_what_is_simulated():
         ],
         "Common-cause groups in a repairable diagram": [
             (repairable["shocks, revealed"], "availability", "simulated"),
-            (repairable["shocks, revealed"], "mean_availability", "refused"),
+            *(
+                (repairable[kind], name, "numerical")
+                for kind in (
+                    "shocks, revealed",
+                    "common cause, log-normal repairs",
+                )
+                for name in (
+                    "mean_availability",
+                    "birnbaum_importance",
+                    "point_availability",
+                )
+            ),
+            (
+                repairable["common cause, log-normal repairs"],
+                "expected_cost",
+                "numerical",
+            ),
             (repairable["shocks, tested"], "availability", "simulated"),
             (repairable["shocks, tested"], "point_availability", "refused"),
             (timed_group, "mean_availability", "numerical"),
@@ -1736,7 +1752,15 @@ def test_the_readme_says_what_is_simulated():
             (crew, "point_capacity", "numerical"),
             (crew, "allocate_redundancy", "exact"),
             (crew, "availability_allocation", "refused"),
-            (repairable["one repair crew"], "mean_availability", "refused"),
+            *(
+                (repairable["one repair crew"], analysis, "numerical")
+                for analysis in (
+                    "mean_availability",
+                    "birnbaum_importance",
+                    "point_availability",
+                    "expected_cost",
+                )
+            ),
             *(
                 (repairable["a repair crew with a delay"], analysis, route)
                 for analysis, route in (
@@ -1871,10 +1895,12 @@ def test_the_readme_says_what_is_simulated():
             for kind in (
                 "dependents that fail, Weibull",
                 "failures that load others, Weibull",
+                "failures that load others, Weibull, one repair crew",
             )
             for name, route in (
-                ("mean_availability", "refused"),
-                ("point_availability", "refused"),
+                ("mean_availability", "numerical"),
+                ("birnbaum_importance", "numerical"),
+                ("point_availability", "numerical"),
                 ("first_failure_sf", "numerical"),
                 ("availability", "simulated"),
                 ("cost", "simulated"),

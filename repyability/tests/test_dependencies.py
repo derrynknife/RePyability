@@ -1016,12 +1016,14 @@ def test_copies_of_a_component_beside_a_tied_set(effect):
     "more, message",
     [
         (
-            {"a": {**UNIT, "reliability": W([100.0, 2.0])}},
-            "needs exponential lives.*life of component 'a' is not",
+            {"a": {**UNIT, "reliability": W([100.0, 2.0], f0=0.1)}},
+            "no place for a life with a share of units dead on arrival, as "
+            "component 'a' has",
         ),
         (
-            {"s": {**UNIT, "repairability": W([10.0, 2.0])}},
-            "needs exponential repair times.*of component 's' are not",
+            {"s": {**UNIT, "repairability": W([10.0, 2.0], lfp_p=0.9)}},
+            "no place for repairs that may never end, as those of component "
+            "'s' may not",
         ),
         (
             {"s": {**UNIT, "preventive": {"interval": 50.0}}},
@@ -1122,8 +1124,12 @@ def test_a_run_beside_a_tied_set_conditional_on_what_it_simulates():
     assert one.standard_error < other.standard_error
     error = math.hypot(one.standard_error, other.standard_error)
     assert abs(one.estimate - other.estimate) < 4.0 * error
-    wearing = {**plant.parts["a"].spec(), "reliability": W([300.0, 2.0])}
-    tied = plant.rbd({"a": wearing})
+    imperfect = {
+        **plant.parts["s"].spec(),
+        "reliability": W([300.0, 2.0]),
+        "repair": {"model": "kijima2", "q": 0.5},
+    }
+    tied = plant.rbd({"s": imperfect})
     with pytest.raises(NotImplementedError, match="tied together"):
         tied.availability(100.0, mc_samples=5, conditional=True)
 

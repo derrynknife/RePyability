@@ -100,6 +100,15 @@ def _markov(rbd, node) -> bool:
     return arrangement is not None and arrangement.key == "markov"
 
 
+#: How the crews' chain of components that wear is followed
+#: (``_worn_chain``), in a route's words.
+WEARING = (
+    "with how far each life and each repair has gone (those that are not "
+    "exponential as sums of a few exponentials, closer and closer until two "
+    "levels in a row agree)"
+)
+
+
 def _crews_limited(rbd) -> bool:
     """Whether a job may have to wait before work on it starts: there are
     fewer repair crews than components that may need one, or the crews
@@ -334,6 +343,14 @@ def _call_out_vector(rbd, chain) -> np.ndarray:
     return _call_out_charge(rbd, chain.calls, chain.engaged.astype(float))
 
 
+def _call_out_counted(rbd, chain) -> Any:
+    """``_call_out_vector`` as the chain is followed over time with it."""
+    return chain.counted(
+        rbd._call_out.fee * chain.called,
+        rbd._call_out.rate * chain.engaged.astype(float),
+    )
+
+
 def _call_out_cost_rate(rbd, working_nodes, broken_nodes) -> float:
     """The call-out crew's long-run cost per unit time, from the crews'
     chain without the nodes held (0.0 where it costs nothing)."""
@@ -445,13 +462,11 @@ def _no_crew_chain(rbd, why: str) -> NoReturn:
     )
 
 
-def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
-    """The failure and repair rates (``inf`` for an instant repair) of
-    the components the repair crews work on, for their Markov chain
-    (see ``_crew_chain.py``): of a life that is not exponential, one over its
-    mean, where that is all the long run turns on (see ``_by_their_means``).
-    Raise if the chain does not cover them: scheduled maintenance or
-    inspection, or a life or repair time that is not exponential."""
+def _crew_chain_nodes(rbd) -> list:
+    """The components the repair crews work on, for their chain (see
+    ``_crew_chain.py``). Raise if it does not cover them: scheduled
+    maintenance or inspection, imperfect repair, a standby group's units, a
+    delay before a repair asks for its crew, or the crews' working hours."""
     assert rbd.repair_crews is not None  # limited crews only
     if rbd.crew_hours is not None:
         _no_crew_chain(
@@ -465,10 +480,8 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
             "it has no place for a standby group, which component "
             f"{node!r} is",
         )
-    rates: Dict[Any, Tuple[float, float]] = {}
-    wears: List[Hashable] = []
-    for node in _crew_served(rbd):
-        component = rbd.components[node]
+    nodes = list(_crew_served(rbd))
+    for node in nodes:
         if node in rbd._preventive:
             _no_crew_chain(
                 rbd,
@@ -493,20 +506,82 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
                 "it has no place for a delay before a repair asks for its "
                 f"crew, which component {node!r} has (its repair_delay)",
             )
-        life = _constant_rate(component.reliability)
-        if life is None:
-            wears.append(node)
-            life = _mean_rate(component.reliability)
-        repair = _repair_rate(component.time_to_replace)
+    return nodes
+
+
+def _own_rates(rbd, nodes: Collection[Hashable]) -> Dict[Any, tuple]:
+    """The failure and repair rates (``inf`` for an instant repair) of these
+    components, each None where the life or the repair is not exponential."""
+    return {
+        node: (
+            _constant_rate(rbd.components[node].reliability),
+            _repair_rate(rbd.components[node].time_to_replace),
+        )
+        for node in nodes
+    }
+
+
+def _wears(
+    rbd, held: Collection[Hashable] = (), over_time: bool = False
+) -> bool:
+    """Whether the crews' chain follows how far lives and repairs have gone
+    (``_worn_chain``): a life or a repair, of a component that is not
+    ``held``, is not exponential, or a delay of the crews that come to them
+    has no stages. (But not for the long run, unless it is ``over_time``,
+    where that turns on the means of the lives alone: ``_more_than_means``. A
+    standby group's units, which it does not follow, are none.)"""
+    if rbd._in_stages:
+        return True
+    rates = _own_rates(
+        rbd,
+        [
+            n
+            for n in _crew_served(rbd)
+            if n in rbd.components and n not in held
+        ],
+    )
+    lives, repairs = zip(*rates.values()) if rates else ((), ())
+    if (
+        None in repairs
+        or rates
+        and any(
+            delay is not None and _phase_type.exact(delay) is None
+            for delay in _delays(rbd)
+        )
+    ):
+        return True
+    return None in lives and (over_time or bool(_more_than_means(rbd, rates)))
+
+
+def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
+    """The failure and repair rates (``inf`` for an instant repair) of
+    the components of the crews' chain (``_crew_chain_nodes``), for what needs
+    them: of a life that is not exponential, one over its mean, where that is
+    all the long run turns on (see ``_more_than_means``). Raise if a life or a
+    repair time is not exponential otherwise, or the crews come in a time
+    that has no stages."""
+    rates = _own_rates(rbd, _crew_chain_nodes(rbd))
+    for node, (_, repair) in rates.items():
         if repair is None:
             _no_crew_chain(
                 rbd,
                 "it needs exponential repair times (or instant repair), "
                 f"and the repair times of component {node!r} are not",
             )
-        rates[node] = (life, repair)
-    if wears:
-        _by_their_means(rbd, wears[0], rates)
+    wears = [node for node, (life, _) in rates.items() if life is None]
+    why = _more_than_means(rbd, rates) if wears else ""
+    if why:
+        _no_crew_chain(
+            rbd,
+            "it needs exponential lives (a constant failure rate), and the "
+            f"life of component {wears[0]!r} is not one. (In the long run a "
+            "life that wears is taken by its mean alone where every repair is "
+            "exponential, all at one rate, first come, first served: "
+            f"{why}.)",
+        )
+    for node in wears:
+        life = rbd.components[node].reliability
+        rates[node] = _mean_rate(life), rates[node][1]
     # (Which raises where the chain has no place for a delay.)
     _with_delays(rbd, [repair for _, repair in rates.values()])
     return rates
@@ -521,60 +596,44 @@ def _mean_rate(life) -> float:
     mean = _safe_mean(life)
     if not 0.0 < mean < math.inf or is_scheduled(life) or never_fails(life):
         return 0.0
+    if not callable(getattr(life, "ff", None)):
+        return 0.0  # (None to tell a share dead on arrival by.)
     dead, by_then = np.ravel(life.ff(np.array([0.0, mean])))
     return 0.0 if dead > _NEGLIGIBLE * by_then else 1.0 / mean
 
 
-def _by_their_means(rbd, node, rates: Dict[Any, Tuple[float, float]]) -> None:
-    """Raise unless the crews' chain, of these ``rates``, has the long run of
-    its components though the life of ``node`` is not exponential: unless it
-    turns on the means of their lives alone.
+def _more_than_means(rbd, rates: Dict[Any, tuple]) -> str:
+    """What more than the means of their lives the long run of the crews'
+    components turns on, given their ``rates`` (``_own_rates``), some of the
+    lives not exponential: "" if nothing.
 
-    So it does where every repair is exponential, at one rate whatever it is
-    of, and the jobs are taken first come, first served (F. Baskett, K. M.
-    Chandy, R. R. Muntz and F. G. Palacios, "Open, closed, and mixed networks
-    of queues with different classes of customers", Journal of the ACM 22(2),
-    1975: the components go round between a place where each stays for its
-    life, and none waits, and the crews). The units at work are then as far
-    into their lives as they would each be by themselves, whatever the queue,
-    so that each fails at one over its mean life in every state."""
+    There is nothing more where every repair is exponential, at one rate
+    whatever it is of, and the jobs are taken first come, first served (F.
+    Baskett, K. M. Chandy, R. R. Muntz and F. G. Palacios, "Open, closed, and
+    mixed networks of queues with different classes of customers", Journal of
+    the ACM 22(2), 1975: the components go round between a place where each
+    stays for its life, and none waits, and the crews). The units at work are
+    then as far into their lives as they would each be by themselves, whatever
+    the queue, so that each fails at one over its mean life in every state."""
     repairs = [repair for _, repair in rates.values()]
-    if not all(failure for failure, _ in rates.values()):
-        why = (
+    if max(repairs) > min(repairs) * WITHIN or math.inf in repairs:
+        return "the repairs here are not all at one rate"
+    if len({rbd._priority.get(node, 0.0) for node in rates}) > 1:
+        return "some jobs here go first (a priority)"
+    if rbd._call_out is not None or rbd._crew_delay is not None:
+        return "the crews here take time to come, or call another out"
+    if rbd._joint_groups:
+        return "the components here fail together, or need each other"
+    if not all(
+        _mean_rate(rbd.components[node].reliability)
+        for node, (life, _) in rates.items()
+        if life is None
+    ):
+        return (
             "a life here has no finite mean (some units never fail, say), or "
             "units dead on arrival, or turns on the date"
         )
-    elif max(repairs) > min(repairs) * WITHIN or math.inf in repairs:
-        why = "the repairs here are not all at one rate"
-    elif len({rbd._priority.get(each, 0.0) for each in rates}) > 1:
-        why = "some jobs here go first (a priority)"
-    elif rbd._call_out is not None or rbd._crew_delay is not None:
-        why = "the crews here take time to come, or call another out"
-    elif rbd._joint_groups:
-        why = "the components here fail together, or need each other"
-    else:
-        return
-    _no_crew_chain(
-        rbd,
-        "it needs exponential lives (a constant failure rate), and the life "
-        f"of component {node!r} is not one. (In the long run a life that "
-        "wears is taken by its mean alone where every repair is exponential, "
-        "all at one rate, first come, first served: "
-        f"{why}.)",
-    )
-
-
-def _require_constant_rates(rbd) -> None:
-    """Raise if the life of a component that the crews work on is not
-    exponential, for what the chain is followed over time for."""
-    for node in _crew_served(rbd):
-        if _constant_rate(rbd.components[node].reliability) is None:
-            _no_crew_chain(
-                rbd,
-                "over time it needs exponential lives (a constant failure "
-                f"rate), and the life of component {node!r} is not one (only "
-                "the long run is worked out)",
-            )
+    return ""
 
 
 def _delays(rbd) -> Tuple[Any, Any, Any]:
@@ -592,6 +651,26 @@ def _delays(rbd) -> Tuple[Any, Any, Any]:
         called = model(rbd._crew_delay.time)
         onward = called if rbd._crew_delay.per == "job" else None
     return called, onward, called if own is None else model(own)
+
+
+def require_comes(rbd, refuse: Callable[[str], Any]) -> None:
+    """Have ``refuse`` raise, given why, if what follows how long the crews
+    take to come over time (``_any_lives``) has no place for it: a time with
+    no distribution function, or one that may have no end."""
+    for delay in _delays(rbd):
+        if delay is None:
+            continue
+        if not callable(getattr(delay, "ff", None)):
+            refuse(
+                "it follows how long the repair crews take to come over "
+                "time, which has no distribution function (ff) to take it "
+                "from"
+            )
+        if never_fails(delay) > 0.0:
+            refuse(
+                "it follows how long the repair crews take to come over "
+                "time, and has no place for one that may never come"
+            )
 
 
 def _with_delays(
@@ -640,14 +719,6 @@ def _chain_repairs(rbd, nodes, rates: Dict[Any, Tuple[float, float]]) -> list:
     return list(_with_delays(rbd, repairs) or repairs)
 
 
-def _crew_failure_rate(rbd, node) -> float:
-    """The rate at which a component of the crews' chain fails while it is
-    up: its life's, and that of the shocks of its ``Shocks`` group."""
-    return _crew_chain_rates(rbd)[node][0] + _requirements._shock_rate(
-        rbd, node
-    )
-
-
 def _crew_failures(rbd, node, working=(), broken=()) -> float:
     """How often a component of the crews' chain fails, in the long run
     (each of its failures a repair), with the nodes ``working`` and
@@ -657,22 +728,39 @@ def _crew_failures(rbd, node, working=(), broken=()) -> float:
     return float(chain.probabilities @ failing)
 
 
+def _crew_failure_rate(rbd, node) -> Optional[float]:
+    """The rate at which a component of the crews' chain fails while it is
+    up, where that is always the same: its life's, and that of the shocks of
+    its ``Shocks`` group. None where it wears, or its life depends on
+    others."""
+    rate = _constant_rate(rbd.components[node].reliability)
+    tied = any(node in group.members for group in rbd._tied_groups)
+    if rate is None or tied:
+        return None
+    return rate + _requirements._shock_rate(rbd, node)
+
+
 def _crew_causes(
-    rbd, nodes, rates: Optional[dict] = None
-) -> Tuple[Dict[Any, float], List[tuple]]:
+    rbd, nodes, rates: Optional[dict] = None, refuse: Any = None
+) -> Tuple[Dict[Any, Optional[float]], List[tuple]]:
     """The causes of failure of the crews' chain's ``nodes`` with
     common-cause groups (#251), as the simulation strikes them (see
     ``_ccf_groups._shared_causes``): each node's own cause's rate (its
-    failure rate, outside the groups), and the shared causes, each ``(the
+    failure rate, outside the groups; None where it wears, and its own cause
+    is its life), and the shared causes, each ``(the
     places in nodes of the members it strikes, in the diagram's order,
     which is the order the simulation's queue takes failures at one
     instant in (see ``_events._EventQueue``); its rate; its group's
     place)``. A member not among ``nodes`` (held working, it never fails,
     and held broken it is never repaired) is struck no more, and the
     causes it shares still strike the others. Raise if the chain does not
-    take a group in: a member repaired instantly. ``rates`` are the
-    members' failure and repair rates, by default from the crews' chain
-    (``_crew_chain_rates``); the first failure's chain gives its own."""
+    take a group in: a member repaired instantly, or one that wears and
+    whose failures the group splits. The shocks that fail a member that wears
+    alone are a shared cause too, of its own. ``rates`` are the members'
+    failure and repair rates (None: not constant), by default from the crews'
+    chain (``_crew_chain_rates``); the first failure's chain gives its
+    own; and ``refuse`` raises, given why, by default for the crews'."""
+    refuse = refuse or partial(_no_crew_chain, rbd)
     if rates is None:
         rates = _crew_chain_rates(rbd)
     own = {node: rates[node][0] for node in nodes if node in rates}
@@ -681,50 +769,74 @@ def _crew_causes(
     shared: List[tuple] = []
     for g, group in enumerate(rbd.ccf_groups):
         members = list(group.members)
+        if not {*members} & {*place}:
+            continue
         where = f"common-cause group {members}"
         for member in members:
-            if math.isinf(rates[member][1]):
-                _no_crew_chain(
-                    rbd,
+            if rates[member][1] == math.inf:
+                refuse(
                     f"it takes no member of a common-cause group repaired "
                     f"instantly, as member {member!r} of {where} is",
                 )
         # A Shocks group's shocks add to each member's own rate; the
         # other models split the members' one.
-        lives = (
-            tuple(rates[member][0] for member in members)
-            if isinstance(group.model, Shocks)
-            else rates[members[0]][0]
-        )
+        wear = {m for m in members if rates[m][0] is None}
+        lives: Any
+        if isinstance(group.model, Shocks):
+            lives = tuple(rates[member][0] or 0.0 for member in members)
+        elif wear:
+            refuse(
+                "it takes a common-cause group of members that wear only "
+                "where shocks fail them (Shocks), as the other models split "
+                "a constant failure rate, and the life of member "
+                f"{min(wear, key=members.index)!r} of {where} is not "
+                "exponential",
+            )
+        else:
+            lives = rates[members[0]][0]
+        alone = dict.fromkeys(wear & {*place}, 0.0)
         for struck, rate in _ccf_chain.causes(group.model, members, lives):
-            if len(struck) == 1:
-                if members[struck[0]] in place:
-                    own[members[struck[0]]] = rate
-                continue
             left = sorted(
                 (members[i] for i in struck if members[i] in place),
                 key=order.__getitem__,
             )
-            if len(left) == 1:
-                own[left[0]] += rate
-            elif left:
+            if len(left) > 1:
                 shared.append((tuple(place[m] for m in left), rate, g))
+            elif left and left[0] in alone:
+                alone[left[0]] += rate
+            elif left and len(struck) == 1:
+                own[left[0]] = rate
+            elif left:
+                own[left[0]] += rate
+        shared += [((place[m],), rate, g) for m, rate in alone.items() if rate]
     return own, shared
 
 
-def _require_covered(rbd) -> None:
+def _worn() -> Any:
+    """``_worn_chain``, which imports this module."""
+    from repyability.rbd import _worn_chain
+
+    return _worn_chain
+
+
+def _require_covered(rbd, over_time: bool = False) -> None:
     """Raise if the repair crews' Markov chain does not cover the components
     (see ``_crew_chain_rates``), their common-cause groups (#251, see
     ``_crew_causes``) or what dependencies tie together, or nested RBDs'
     calendars fall together (see ``_require_calendars``), or a component
-    draws on a shelf of spares (see ``_require_no_shelves``)."""
+    draws on a shelf of spares (see ``_require_no_shelves``): in the long run,
+    or ``over_time``."""
     _requirements._require_no_shelves(rbd)
-    rates = _crew_chain_rates(rbd)
-    if rbd.ccf_groups:
-        _crew_causes(rbd, list(rates))
+    nodes = _crew_chain_nodes(rbd)
+    if _wears(rbd, over_time=over_time):
+        _worn().require(rbd, nodes, partial(_no_crew_chain, rbd))
+    else:
+        _crew_chain_rates(rbd)
+        if rbd.ccf_groups:
+            _crew_causes(rbd, nodes)
     for group in rbd._tied_groups:
         for member in group.members:
-            if member not in rates:
+            if member not in nodes:
                 _no_crew_chain(
                     rbd,
                     "it takes components whose lives depend on others "
@@ -734,28 +846,32 @@ def _require_covered(rbd) -> None:
     _requirements._require_calendars(rbd)
 
 
-def _require_crew_chain(rbd) -> None:
-    """Raise if the long-run values with limited repair crews cannot be
-    worked out from their Markov chain: it does not cover the diagram (see
-    ``_require_covered``), or has too many states and cannot do with fewer
-    (see ``_cut_chain``)."""
-    _require_covered(rbd)
-    if not _whole(rbd):
+def _require_crew_chain(rbd, over_time: bool = False) -> None:
+    """Raise if the values with limited repair crews, in the long run or
+    ``over_time``, cannot be worked out from their Markov chain: it does not
+    cover the diagram (see ``_require_covered``), or has too many states and
+    cannot do with fewer (see ``_cut_chain``)."""
+    _require_covered(rbd, over_time)
+    if not _whole(rbd, over_time):
         _cut_chain(rbd, _queue(rbd), {})
 
 
-def _whole(rbd) -> bool:
+def _whole(rbd, over_time: bool = False) -> bool:
     """Whether the chain of the components that the crews work on, which it
-    covers, is followed in all its states."""
-    return _queue(rbd).states(rbd._cache) <= crew_chain.MOST_STATES
+    covers, is followed in all its states (as one that follows how far lives
+    and repairs have gone always is)."""
+    return (
+        _wears(rbd, over_time=over_time)
+        or _queue(rbd).states(rbd._cache) <= crew_chain.MOST_STATES
+    )
 
 
-def _require_whole_chain(rbd, what: str) -> None:
+def _require_whole_chain(rbd, what: str, over_time: bool = False) -> None:
     """Raise where the crews' chain raises, or is not followed in all its
     states: ``what`` may turn on rarer ones than those it is held to (see
     ``_cut_chain``)."""
-    _require_crew_chain(rbd)
-    if not _whole(rbd):
+    _require_crew_chain(rbd, over_time)
+    if not _whole(rbd, over_time):
         _no_crew_chain(
             rbd,
             f"here {_too_many(rbd, _queue(rbd))}, and with its longest queues "
@@ -874,7 +990,7 @@ def _queue(
     assert rbd.repair_crews is not None  # limited crews only
     forced = {*working, *broken}
     nodes = [node for node in rates if node not in forced]
-    own = {node: rates[node][0] for node in nodes}
+    own: Dict[Any, Any] = {node: rates[node][0] for node in nodes}
     shared: List[tuple] = []
     if rbd.ccf_groups:
         own, shared = _crew_causes(rbd, nodes)
@@ -895,13 +1011,20 @@ def _crew_chain(
     working: Collection[Hashable] = (),
     broken: Collection[Hashable] = (),
     states: Optional[dict] = None,
+    each: bool = False,
 ) -> "crew_chain.CrewChain":
     """The Markov chain of the components the repair crews work on, and
     its long-run distribution (see ``_crew_chain.py``), leaving out the
     nodes held ``working`` or ``broken`` (see ``_queue``). With the
     components' ``states`` at 0, it is to be followed over time from
-    there."""
-    _require_covered(rbd)
+    there. Where a life or a repair is not exponential, see
+    ``_worn_chain``: ``each`` of its states' chances is then as close as
+    those that the system turns on."""
+    over_time = states is not None
+    _require_covered(rbd, over_time)
+    if _wears(rbd, over_time=over_time):
+        nodes = [n for n in _crew_chain_nodes(rbd) if n not in working]
+        return _worn().of(rbd, nodes, _can_wait(rbd), broken, each)
     queue = _queue(rbd, working, broken)
     if queue.states(rbd._cache) <= crew_chain.MOST_STATES:
         return queue.solved(rbd._cache)
@@ -940,8 +1063,8 @@ def _cut_chain(rbd, queue: _Queue, states: dict) -> "crew_chain.CrewChain":
     }
     most = max(*fewest.values(), queue.crews + queue.call_when)
     # A frequency may be off by all the failure rates together times what a
-    # probability may, and the components of a set that is down come back at
-    # no more than the slowest repair's rate or so.
+    # probability may, and is itself the chance that a set is down times how
+    # fast it comes back, the slowest repair's rate at least.
     rates = [rate for rate in queue.repairs if rate < math.inf]
     load = max(1.0, math.fsum(queue.failures) / min(rates))
     off = ""
@@ -986,12 +1109,22 @@ class _Cut(NamedTuple):
     beside: float
 
 
-def _cuts(rbd, queue: _Queue) -> Optional[List[_Cut]]:
-    """The diagram's minimal cut sets (and of itself each component of the
-    ``queue`` that is in none); None where there are more than
-    ``_MOST_CUT_SETS``, or the diagram is too meshed to list them. One held
-    is no matter: what is asked is how the system does with it down."""
+def _cut_sets(rbd, nodes: Collection[Hashable]) -> Optional[List[frozenset]]:
+    """The diagram's minimal cut sets, and of itself each of the ``nodes``
+    that is in none; None where there are more than ``_MOST_CUT_SETS``, or the
+    diagram is too meshed to list them."""
     if rbd._too_meshed() or rbd.count_minimal_cut_sets() > _MOST_CUT_SETS:
+        return None
+    sets = list(map(frozenset, rbd.get_min_cut_sets()))
+    alone = {*nodes}.difference(*sets)
+    return sets + [frozenset([node]) for node in alone]
+
+
+def _cuts(rbd, queue: _Queue) -> Optional[List[_Cut]]:
+    """The ``_cut_sets`` beside the ``queue``. One held is no matter: what is
+    asked is how the system does with it down."""
+    sets = _cut_sets(rbd, _crew_served(rbd))
+    if sets is None:
         return None
     # (Repaired at once, a component is never found down.)
     place = {
@@ -1004,10 +1137,6 @@ def _cuts(rbd, queue: _Queue) -> Optional[List[_Cut]]:
         for node, component in rbd.components.items()
         if node not in _crew_served(rbd)
     }
-    sets = list(map(frozenset, rbd.get_min_cut_sets()))
-    sets += [
-        frozenset([node]) for node in set(place) - frozenset().union(*sets)
-    ]
     return [
         _Cut(
             members,
@@ -1018,10 +1147,10 @@ def _cuts(rbd, queue: _Queue) -> Optional[List[_Cut]]:
     ]
 
 
-def left_out(rbd) -> str:
+def left_out(rbd, over_time: bool = False) -> str:
     """What the crews' chain, which covers the diagram, leaves out, as a
     route's reason says it: nothing, or its longest queues."""
-    if _whole(rbd):
+    if _whole(rbd, over_time):
         return ""
     chain = _crew_chain(rbd)
     most = int((~chain.up).sum(axis=1).max())
@@ -1056,18 +1185,19 @@ def _rarest(chain, cuts: List[_Cut]) -> float:
 
 
 def _chain_probabilities(
-    rbd, working_nodes, broken_nodes
+    rbd, working_nodes, broken_nodes, each: bool = False
 ) -> Tuple[dict, np.ndarray]:
     """With limited repair crews, every node's availability in each
     state of their Markov chain (1 or 0 for the components the crews
     work on and those held working or broken, and a nested RBD's own
     long-run availability, as it has crews of its own), and the states'
-    long-run probabilities: the long-run values are then averages over
-    the states, as over the times of ``_long_run_grid``."""
+    long-run probabilities (``each`` of them as close: see ``_crew_chain``):
+    the long-run values are then averages over the states, as over the times
+    of ``_long_run_grid``."""
     working_nodes = set(working_nodes or ())
     broken_nodes = set(broken_nodes or ())
     rbd._validate_node_overrides(working_nodes, broken_nodes)
-    chain = _crew_chain(rbd, working_nodes, broken_nodes)
+    chain = _crew_chain(rbd, working_nodes, broken_nodes, each=each)
     size = len(chain.probabilities)
     out: dict = {
         node: chain.up[:, k].astype(float)
@@ -1127,8 +1257,10 @@ def crew_states(
     """See ``RepairableRBD.crew_states``."""
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     _require_each_state(rbd)
-    availability, probabilities = _chain_probabilities(rbd, working, broken)
-    chain = _crew_chain(rbd, working, broken)
+    availability, probabilities = _chain_probabilities(
+        rbd, working, broken, each=True
+    )
+    chain = _crew_chain(rbd, working, broken, each=True)
     return CrewStates(
         availability,
         probabilities,
@@ -1173,7 +1305,9 @@ def _chain_outage_terms(
         # where it is up, and down with the members struck down.
         from repyability.rbd import _curves
 
-        struck = _curves._crew_strikes(rbd, chain, availability)
+        struck = chain.per_state(
+            _curves._crew_strikes(rbd, chain, availability)
+        )
         for g, group in enumerate(rbd.ccf_groups):
             terms.append((tuple(group.members), float(weights @ struck[:, g])))
     return terms, planned

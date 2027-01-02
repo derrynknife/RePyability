@@ -37,6 +37,7 @@ from repyability import (
     run_shard,
     value_plan,
 )
+from repyability.rbd import _curves
 from repyability.tests.catalogue import nonrepairable_kinds, repairable_kinds
 
 E = surv.Exponential.from_params
@@ -1310,8 +1311,11 @@ def assert_taken_as_one_down_is(call, rtol):
 
 @pytest.mark.parametrize("kind", REPAIRED)
 def test_each_component_of_every_repairable_diagram(kind):
-    """(To 1e-6: one of two rates is on a grid where it starts down.)"""
+    """(To 1e-6: one of two rates is on a grid where it starts down. And to
+    1e-4 where how far lives and repairs have gone is followed together, as
+    closely as each start takes for itself.)"""
     rbd = REPAIRED[kind]
+    rtol = 1e-4 if _curves.worn_together(rbd) else 1e-6
     for node, component in rbd.components.items():
 
         def down(one):
@@ -1319,7 +1323,7 @@ def test_each_component_of_every_repairable_diagram(kind):
                 [0.0, 2.0, 47.0], state={node: placed(component, one)}
             )
 
-        assert_taken_as_one_down_is(down, 1e-6)
+        assert_taken_as_one_down_is(down, rtol)
 
 
 @pytest.mark.parametrize(

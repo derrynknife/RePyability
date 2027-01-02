@@ -16,7 +16,7 @@ import surpyval as surv
 from scipy.special import digamma
 
 from repyability import BetaFactor, CCFGroup, RepairableRBD
-from repyability.rbd import _sensitivity
+from repyability.rbd import _any_lives, _crews, _sensitivity
 from repyability.tests.catalogue import repairable_kinds
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
@@ -554,16 +554,26 @@ def test_a_lever_of_one_component_against_the_diagram_rebuilt(kind, of):
     "kind",
     [kind for kind, rbd in repairable_kinds().items() if rbd._crews_couple()],
 )
-def test_a_lever_with_crews_to_wait_for_against_the_diagram_rebuilt(kind):
+def test_a_lever_with_crews_to_wait_for_against_the_diagram_rebuilt(
+    kind, monkeypatch
+):
     # In the long run, a lever of components that wait for the repair crews
     # moves the system through the rates of the crews' chain: one solution
     # more of the chain gives the slope in every one of them, which is the
     # difference of the whole diagram rebuilt, a group's, a cascade's and a
-    # crew's delay among them.
+    # crew's delay among them. Where how far a life or a repair has gone is
+    # followed, the slope is as close as it is said to be, and the values that
+    # are differenced are followed closely: those that two levels agree on are
+    # off by enough to show in a difference.
     rbd = repairable_kinds()[kind]
     if rbd.analysis_routes()["mean_availability"].route == "refused":
         pytest.skip("refused, as its route says")
     found = rbd.parameter_sensitivity(rel_step=STEP)
+    monkeypatch.setattr(
+        _any_lives,
+        "settled",
+        lambda value, rtol, size: value(_any_lives.LEVELS[-1])[0],
+    )
     checked = 0
     for lever in rbd.levers():
         if lever.discrete:
@@ -574,6 +584,10 @@ def test_a_lever_with_crews_to_wait_for_against_the_diagram_rebuilt(kind):
             # At the end of its range, or a delay's number of stages.
             continue
         rounding = 1e-12 / (STEP * abs(lever.value))
+        moved = rbd.with_levers({lever: (1 + STEP) * lever.value})
+        if _crews._wears(rbd) or _crews._wears(moved):
+            close = _sensitivity._STAGED * rbd.mean_unavailability()
+            rounding += close / abs(lever.value)
         assert value == pytest.approx(rebuilt, rel=1e-6, abs=rounding), lever
         checked += 1
     assert checked

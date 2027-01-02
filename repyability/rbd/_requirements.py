@@ -352,6 +352,8 @@ def _own_failures(rbd, node, simulate: str, states: Optional[dict] = None):
             if isinstance(component, NonRepairable)
             else None
         )
+        if own is None and _tied_chain.built_here(rbd, group):
+            return _tied_chain.seen_alone(rbd, group, node, states)
         if own is None:
             raise NotImplementedError(
                 f"Component {node!r} is in common-cause group "

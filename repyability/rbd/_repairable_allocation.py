@@ -140,6 +140,14 @@ def _require_groups_allocated(rbd, chosen, drawn) -> dict:
     group_of = {m: g for g in rbd.ccf_groups for m in g.members}
     for node in chosen:
         group = group_of.get(node)
+        if group is not None and _tied_chain.built_here(rbd, group):
+            raise NotImplementedError(
+                f"Node {node!r} is in a common-cause group of members whose "
+                "lives or repairs are not exponential: its copies would join "
+                "the group, whose chain then does not take them in. Leave it "
+                "out of nodes, or draw the copies and compare the designs "
+                "by simulation, with cost()."
+            )
         if (
             group is not None
             and _ccf_groups._ccf_timings(rbd, group) is not None

@@ -143,7 +143,9 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
     tied = _tied_chain.group_of(rbd, node) is not None
     if tied and rbd._crews_couple():
         # (Refused, if it is, with the whole chain: _crew_chain_route.)
-        return r.EXACT, "the long run of the repair crews' Markov chain"
+        return (
+            r.NUMERICAL if _crews._wears(rbd) else r.EXACT
+        ), "the long run of the repair crews' Markov chain"
     for check in (
         partial(_requirements._require_perfect_repair, rbd),
         partial(_requirements._require_a_long_run, rbd),
@@ -152,8 +154,11 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         message = r.refusal(partial(check, node))
         if message:
             return r.REFUSED, message
-    if tied:
-        return r.EXACT, f"the long run of {_tied_chain.HOW}"
+    for group in rbd._joint_groups:
+        if node in group.members and _tied_chain.built_here(rbd, group):
+            return (
+                r.NUMERICAL if _tied_chain.wears(rbd, group) else r.EXACT
+            ), f"the long run of {_tied_chain.how(rbd, group)}"
     if node in rbd._upgrades:
         # Another life from a time: no long run of its own (the
         # long-run methods ask the diagram after its upgrades).
@@ -370,11 +375,24 @@ def _long_run_route(rbd, groups: bool = True) -> "AnalysisRoute":
                 if _ccf_groups._timings_vary(rbd)
                 else ""
             )
+            + (
+                "; how far each life and each repair has gone with them, "
+                "where these are not exponential and no test finds a failure"
+                if any(
+                    _tied_chain.built_here(rbd, group)
+                    for group in rbd.ccf_groups
+                )
+                else ""
+            )
             + ")."
             if rbd.ccf_groups and groups
             else "."
         )
-        + (_tied_chain.JOINTLY if rbd._tied_groups and groups else "")
+        + (
+            _tied_chain.jointly(rbd) + "."
+            if rbd._tied_groups and groups
+            else ""
+        )
         + (_shutdowns.HELD if _shutdowns.timed(rbd) else ""),
         nodes,
         "long-run values",
@@ -400,14 +418,20 @@ def _crew_chain_route(rbd) -> "AnalysisRoute":
     }
     if refusals:
         return r.refused(next(iter(refusals.values())), tuple(refusals))
-    left_out = _crews.left_out(rbd)
+    wears, left_out = _crews._wears(rbd), _crews.left_out(rbd)
     return r.with_nodes(
-        r.NUMERICAL if left_out else r.EXACT,
-        "The long-run distribution of the Markov chain of the "
-        "components' states and the repair queue"
-        + ("" if left_out else ", solved exactly")
-        + ", and the system's values averaged over its states."
-        + left_out
+        r.NUMERICAL if wears or left_out else r.EXACT,
+        (
+            "The long-run distribution of the components' states and the "
+            f"repair queue, {_crews.WEARING}, and the system's values "
+            "averaged over them."
+            if wears
+            else "The long-run distribution of the Markov chain of the "
+            "components' states and the repair queue"
+            + ("" if left_out else ", solved exactly")
+            + ", and the system's values averaged over its states."
+            + left_out
+        )
         + (
             " A common-cause group's shared causes strike in the chain: "
             "the members up fail at once and join the queue in the "
@@ -1278,20 +1302,21 @@ def _node_at(rbd, node, times: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def _long_run_unavailabilities(
-    rbd, working_nodes, broken_nodes
+    rbd, working_nodes, broken_nodes, each: bool = False
 ) -> Tuple[dict, dict, np.ndarray]:
     """``_long_run_probabilities``, with every node's unavailability
     too (at each time of ``_long_run_grid``, or in each state of the
     repair crews' Markov chain), each worked out in its own right, so
-    that the system's unavailability keeps a small one's precision."""
+    that the system's unavailability keeps a small one's precision.
+    (``each`` of the chain's states is asked for: ``_crews._crew_chain``.)"""
     probabilities, failures, weights, _ = _long_run_points(
-        rbd, working_nodes, broken_nodes
+        rbd, working_nodes, broken_nodes, each
     )
     return probabilities, failures, weights
 
 
 def _long_run_points(
-    rbd, working_nodes, broken_nodes
+    rbd, working_nodes, broken_nodes, each: bool = False
 ) -> Tuple[dict, dict, np.ndarray, Optional[np.ndarray]]:
     """``_long_run_unavailabilities``, and each point's time's position
     in ``_long_run_grid``, or None in the states of the repair crews'
@@ -1299,11 +1324,11 @@ def _long_run_points(
     time and a combination of their states.)"""
     if rbd._crews_couple():
         probabilities, weights = _crews._chain_probabilities(
-            rbd, working_nodes, broken_nodes
+            rbd, working_nodes, broken_nodes, each
         )
         forced = set(working_nodes or ()) | set(broken_nodes or ())
         chain = _crews._crew_chain(
-            rbd, working_nodes or (), broken_nodes or ()
+            rbd, working_nodes or (), broken_nodes or (), each=each
         )
         # In each state a node in the chain, or held working or broken,
         # is up or down for certain: one less it is exact.

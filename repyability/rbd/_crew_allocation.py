@@ -66,6 +66,7 @@ def require_design(rbd) -> None:
     """Raise unless ``rbd`` can be worked out as a design of a search: the
     crews' chain covers it, in no more states than each design is solved
     for."""
+    _crews._crew_chain_rates(rbd)
     _crews._require_covered(rbd)
     states = _crews._queue(rbd).states(rbd._cache)
     if states > _crew_chain.MAX_STATES:
