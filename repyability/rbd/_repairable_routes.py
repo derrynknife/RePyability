@@ -57,6 +57,15 @@ from repyability.rbd.routes import AnalysisRoute
 _OVER_TIME = ("point_availability", "mission_availability", "expected_npv")
 
 
+#: When what comes of components that wear and are followed together refuses.
+_UNSETTLED = (
+    "where how far their lives and repairs have gone cannot be followed "
+    "closely enough, with the states there is room for, for two levels in a "
+    "row to agree: many components, or unlike ones (NotSettled). Simulate "
+    "with availability() or cost()."
+)
+
+
 def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     """See ``RepairableRBD.analysis_routes``."""
     from repyability.rbd import routes as r
@@ -883,8 +892,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         exact_means = (
             " mission_availability, expected_events and expected_cost work "
             "out its expected values over the window, which may take a minute "
-            "(a group's units are followed in stages): a run's means are not "
-            "these."
+            "(how far lives and repairs have gone is followed): a run's means "
+            "are not these."
         )
     elif all(
         out[name].route in (r.EXACT, r.NUMERICAL)
@@ -1075,8 +1084,9 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 f"and each draw's diagram's {method} worked out as its "
                 f"own ({own.route})." + ranged,
                 may_refuse=(
-                    "a group of units that is followed in stages is refused, "
-                    "if its own models are drawn: "
+                    "a component of a life or repair that is followed as it "
+                    "goes, with others' or its group's units', is refused if "
+                    "its own models are drawn: "
                     + _repairable_uncertainty._AFRESH
                     if slow and method in _OVER_TIME
                     else ""
@@ -1172,4 +1182,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                     f"upgrade ignored): {route.reason}",
                 )
             out[name] = route
+    if _curves.worn_together(rbd):
+        for name, route in out.items():
+            if (
+                route.route == r.NUMERICAL
+                and not route.may_refuse
+                and route is not allocation_by_probability
+            ):
+                out[name] = dataclasses.replace(route, may_refuse=_UNSETTLED)
     return with_importances(out)

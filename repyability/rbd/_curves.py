@@ -322,7 +322,7 @@ def _settling(curves) -> Tuple[float, Optional[float]]:
 
 #: What a route that simulates such a system by default says of it.
 ASKED_FOR = (
-    ", as following a group's units in stages may take a minute "
+    ", as following how far lives and repairs have gone may take a minute "
     "(method='exact' does)"
 )
 
@@ -343,18 +343,28 @@ def followed_in_stages(rbd, node) -> bool:
         return False
 
 
+def worn_together(rbd, held: Collection = ()) -> set:
+    """The components followed together over time (``_worn_chain``), as they
+    share repair crews (but those ``held``), or are tied together, and some of
+    them wear."""
+    if rbd._crews_couple():
+        wear = _crews._wears(rbd, held, over_time=True)
+        return {*_crews._crew_served(rbd)}.difference(held) if wear else set()
+    if not _ccf_groups._own_chains(rbd):
+        return set()
+    return {
+        member
+        for group in rbd._joint_groups
+        if _tied_chain.built_here(rbd, group) and _tied_chain.wears(rbd, group)
+        for member in group.members
+    }
+
+
 def slow_over_time(rbd, held: Collection = ()) -> bool:
     """Whether the values over time take long to work out: a component but
-    those ``held`` is ``followed_in_stages``, or wears and shares repair crews
-    with others, or is tied to them (``_worn_chain``)."""
-    if rbd._crews_couple() and _crews._wears(rbd, held, over_time=True):
-        return True
-    if _ccf_groups._own_chains(rbd) and any(
-        _tied_chain.built_here(rbd, group) and _tied_chain.wears(rbd, group)
-        for group in rbd._joint_groups
-    ):
-        return True
-    return any(
+    those ``held`` is ``followed_in_stages``, or is followed with others
+    (``worn_together``)."""
+    return bool(worn_together(rbd, held)) or any(
         followed_in_stages(rbd, node)
         for node in rbd.components
         if node not in held
@@ -2270,7 +2280,7 @@ def _crew_start(rbd, chain, states: dict) -> Any:
                 "(state='stationary'), or give each its state."
             )
         if chain.worn is not None:
-            return chain.worn.for_ever()
+            return chain.worn.late
         return np.array(chain.probabilities, dtype=float)
     assert rbd.repair_crews is not None  # limited crews only
     _starts.require_crews(named.values(), rbd.repair_crews)

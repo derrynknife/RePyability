@@ -548,8 +548,11 @@ class Followed:
         found: Places,
         level: Level,
         last: float = math.inf,
+        most: int = MOST_STATES,
     ):
         self.units, self.places, self.level = units, found, level
+        #: The most states it takes.
+        self.most = most
         self.now, self.over = 0.0, not found.runs
         self.gone = np.zeros(self.counts)
         self.steps: List[_Step] = []
@@ -622,10 +625,10 @@ class Followed:
             math.prod(self._size(kind, m) for kind, m in each) for each in runs
         ]
         self.size = sum(sizes)
-        if self.size > MOST_STATES:
+        if self.size > self.most:
             raise Unaffordable(
                 "Its components' lives and repairs are followed over "
-                f"{self.size:,} states, more than the {MOST_STATES:,} it "
+                f"{self.size:,} states, more than the {self.most:,} it "
                 "takes"
             )
         known = np.array(

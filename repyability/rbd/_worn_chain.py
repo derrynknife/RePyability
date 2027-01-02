@@ -33,6 +33,7 @@ comes about (``WornChain.chain``).
 
 import math
 from collections import Counter
+from functools import cached_property
 from itertools import product
 from typing import (
     Any,
@@ -88,6 +89,10 @@ _SPAN, _SPANS = 8.0, 6
 #: At how many times of a span two levels have to agree, and how long before
 #: the shortest typical run the first of them is with no spans.
 _TRIED, _EARLY = 5, 16.0
+#: The most states that the long run is worked out for, in some fifteen
+#: seconds and half a GB: over time there are many steps, and fewer states
+#: (``_any_lives.MOST_STATES``).
+_MOST_FOR_EVER = 200_000
 #: The most steps of the last length.
 _REPEATS = 20
 
@@ -102,9 +107,10 @@ class Carried(Followed):
         found: Places,
         level: Level,
         last: float = math.inf,
+        most: int = _any_lives.MOST_STATES,
     ):
         self.counts = len(found.moves)
-        super().__init__(units, found, level, last)
+        super().__init__(units, found, level, last, most)
         #: Which place each row that is kept is of.
         self.order = np.argsort(self.offset)
         self._spent: List[np.ndarray] = [np.zeros(len(found.runs))]
@@ -360,9 +366,8 @@ class WornChain:
             self.index.setdefault(_served(told, state), len(self.index))
         for key in self._keys(told):
             self.moves.setdefault(key, len(self.moves))
-        self.late = OverTime(self.followed(units, told, alike))
-        #: Why the components have one (see ``of``).
-        self.why = ""
+        #: The chain in its long run, in which it stays.
+        self.late = Settled(self.followed(units, told, alike))
         #: The last start it was followed from.
         self.start: Optional[Tuple[list, OverTime]] = None
         self._chains: Dict[bool, CrewChain] = {}
@@ -453,10 +458,6 @@ class WornChain:
             up[s, list(serving + queue)] = False
         return up
 
-    def for_ever(self) -> "OverTime":
-        """The chain over time from its long run, in which it stays."""
-        return Settled(self.late.runs, self.why)
-
     def _together(self, each: bool) -> List[List[int]]:
         """The components (places) that may be down together in all that is
         asked of the long run: those of a ``vital`` set and of its parts, or
@@ -519,7 +520,7 @@ class WornChain:
         )
         return source, target, whose, calls
 
-    def chain(self, each: bool = True) -> CrewChain:
+    def chain(self, each: bool = False) -> CrewChain:
         """The chain in the long run: its states' chances, and its moves at
         the rates they have then, of a level which the one before agrees with
         on all that the system turns on, or on ``each`` of the chances."""
@@ -536,9 +537,9 @@ class WornChain:
         def value(level: Level) -> Tuple[np.ndarray, np.ndarray]:
             nonlocal probabilities, often, sizes
             carried = self.late.at(level)
-            chances, made = carried.for_ever()
             states, moves = self.late.runs.shares
-            probabilities, often = chances @ states, made @ moves
+            probabilities = carried.chances @ states
+            often = carried.often @ moves
             sums = probabilities @ of_states, often @ of_moves
             sizes = np.concatenate(
                 [
@@ -644,11 +645,24 @@ class OverTime:
 
 
 class _Constant:
-    """What ``Carried`` gives, of chances that stay as they are."""
+    """What ``Carried`` gives, of chances that stay as they are in its long
+    run (worked out when they are asked for)."""
 
     def __init__(self, carried: Carried):
         self.short = carried.short
-        self.chances, self.often = carried.for_ever()
+        self._carried = carried
+
+    @cached_property
+    def _for_ever(self) -> Tuple[np.ndarray, np.ndarray]:
+        return self._carried.for_ever()
+
+    @property
+    def chances(self) -> np.ndarray:
+        return self._for_ever[0]
+
+    @property
+    def often(self) -> np.ndarray:
+        return self._for_ever[1]
 
     def at(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         ones = np.ones(len(x))
@@ -673,7 +687,8 @@ class Settled(OverTime):
         return np.empty(0)
 
     def _followed(self, level: Level, last: float) -> Any:
-        return _Constant(super()._followed(level, last))
+        units, found = self.runs.units, self.runs.found
+        return _Constant(Carried(units, found, level, last, _MOST_FOR_EVER))
 
 
 class Columns:
@@ -857,7 +872,7 @@ def _built(rbd, nodes: list, broken: frozenset) -> WornChain:
         rbd, nodes, {}, broken, for_ever=True
     )
     _, shared = _first_failure.causes(rbd, nodes)
-    cuts = _crews._cut_sets(rbd) if rbd._crews_couple() else None
+    cuts = _crews._cut_sets(rbd, nodes)
     place = {node: k for k, node in enumerate(nodes)}
     return WornChain(
         tuple(nodes),
@@ -923,7 +938,7 @@ def of(
     nodes: list,
     why: str,
     broken: Collection[Any] = (),
-    each: bool = True,
+    each: bool = False,
 ) -> CrewChain:
     """The chain of the ``nodes``, whose lives or repairs are not all
     exponential (``require``), in the long run, with those ``broken`` held
@@ -933,7 +948,7 @@ def of(
     left = [node for node in nodes if node not in broken]
     try:
         worn = _kept(rbd, left, frozenset(broken))
-        worn.why = why
+        worn.late.why = why
         return worn.chain(each)
     except (Unaffordable, NotSettled) as error:
         raise _unsettled(why, "long run", error) from None
@@ -954,6 +969,7 @@ def started(rbd, chain: CrewChain, states: dict) -> OverTime:
     ``KeyError`` if it never comes to them, and ``NotSettled`` if it cannot be
     followed."""
     worn, nodes = chain.worn, list(chain.nodes)
+    why = worn.late.why
     starts = [states.get(node) for node in nodes]
     if worn.start is None or worn.start[0] != starts:
         try:
@@ -961,8 +977,8 @@ def started(rbd, chain: CrewChain, states: dict) -> OverTime:
                 rbd, nodes, states, worn.broken
             )
         except Unaffordable as error:
-            raise _unsettled(worn.why, "states over time", error) from None
+            raise _unsettled(why, "states over time", error) from None
         alike = _first_failure.alike_to(rbd, nodes, states, anywhere=True)
         runs = worn.followed(units, told, alike)
-        worn.start = starts, OverTime(runs, worn.why)
+        worn.start = starts, OverTime(runs, why)
     return worn.start[1]

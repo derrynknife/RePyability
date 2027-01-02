@@ -109,15 +109,17 @@ def test_undiscounted_each_run_is_its_value_less_its_simulated_cost(make):
     assert runs.undiscounted_npv == pytest.approx(runs.mean, rel=1e-12)
 
 
-def test_crews_with_other_lives_are_simulated():
+def test_crews_with_other_lives_agree_with_their_mean():
     rbd = crews(W([100.0, 2.0]))
-    assert rbd.analysis_routes()["expected_npv"].route == routes.REFUSED
-    route = rbd.analysis_routes()["npv_distribution"]
-    assert route.route == routes.SIMULATED
-    runs = rbd.npv_distribution(
-        200.0, discount_rate=1e-3, mc_samples=50, seed=1
-    )
-    assert runs.samples.shape == (50,)
+    report = rbd.analysis_routes()
+    assert report["expected_npv"].route == routes.NUMERICAL
+    assert report["npv_distribution"].route == routes.SIMULATED
+    asked = dict(discount_rate=1e-3)
+    runs = rbd.npv_distribution(200.0, mc_samples=2_000, seed=1, **asked)
+    assert runs.samples.shape == (2_000,)
+    error = runs.samples.std() / math.sqrt(len(runs.samples))
+    mean = rbd.expected_npv(200.0, **asked).npv
+    assert abs(runs.samples.mean() - mean) < 4.0 * error
 
 
 def test_the_engines_agree_run_for_run():

@@ -370,7 +370,8 @@ def test_crews_enough_for_the_diagram_alone(crews):
 def test_lives_the_chain_refuses_with_a_crew_for_every_copy():
     worn = {
         "reliability": W([100.0, 2.0]),
-        "repairability": E([0.1]),
+        # (Were it exponential, the lives would count by their means.)
+        "repairability": W([10.0, 2.0]),
         "acquisition_cost": 10.0,
     }
 
@@ -490,7 +491,7 @@ def test_what_the_chain_of_copies_does_not_take_refuses():
         {
             "a": {
                 "reliability": W([100.0, 2.0]),
-                "repairability": E([0.1]),
+                "repairability": E([0.2]),
                 "acquisition_cost": 10.0,
             },
             "b": unit(0.01, 0.1, 10.0),

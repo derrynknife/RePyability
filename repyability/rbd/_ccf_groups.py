@@ -486,16 +486,19 @@ def _all_alike(rbd, group) -> bool:
     return len(_kinds(group, life, of_each)) == 1
 
 
-def _group_states(rbd, group, times: np.ndarray, counts=None):
+def _group_states(
+    rbd, group, times: np.ndarray, counts=None, each: bool = False
+):
     """A common-cause group's members' joint states, at each of
     ``times`` (of ``_long_run_grid``), in the long run (see
     ``_ccf_chain``). With ``counts``, each member's number of copies,
     which join the group (#158, a ``BetaFactor`` model's beta holding
     at any size), tested with it: the states of the members' nodes, each
-    down while all its copies are."""
+    down while all its copies are. (``each`` of the states is asked for:
+    ``_tied_chain.chain``.)"""
     if _tied_chain.built_here(rbd, group):
         assert counts is None  # refused (see _repairable_allocation)
-        found = _tied_chain.states(rbd, group)
+        found = _tied_chain.states(rbd, group, each)
         return found._replace(
             probabilities=np.repeat(found.probabilities, len(times), axis=0)
         )

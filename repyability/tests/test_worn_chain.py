@@ -441,7 +441,7 @@ def test_exponential_parts_as_by_their_own_chain(kind, monkeypatch):
         over_time(built(), x),
         over_time(built(), x, state=state),
     ]
-    monkeypatch.setattr(_crews, "_wears", lambda rbd, held=(): True)
+    monkeypatch.setattr(_crews, "_wears", lambda rbd, over_time=False: True)
     monkeypatch.setattr(_tied_chain, "wears", lambda rbd, group: True)
     got = [
         long_run(built()),
@@ -575,7 +575,7 @@ def test_too_many_states_are_refused_at_once():
         spec(W([300.0 + 40 * i, 2.0]), LN([2.0, 0.5 + 0.01 * i]))
         for i in range(5)
     ]
-    refused(beside(units, 3, repair_crews=1), "60,000")
+    refused(beside(units, 3, repair_crews=1), "200,000")
 
 
 # -- lives followed up to an age ---------------------------------------------

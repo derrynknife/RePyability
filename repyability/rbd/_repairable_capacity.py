@@ -349,7 +349,7 @@ def _long_run_nodes(
     down = rbd._failures_with_overrides(down, working_nodes, broken_nodes)
     _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
     tables = [
-        _ccf_groups._group_states(rbd, group, times)
+        _ccf_groups._group_states(rbd, group, times, each=True)
         for group in rbd._joint_groups
     ]
     return _split(rbd, up, down, weights, tables, "distribution")[:4]

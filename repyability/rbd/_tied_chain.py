@@ -215,21 +215,22 @@ def _chain(rbd, group) -> Optional[_crew_chain.CrewChain]:
     return kept[key]
 
 
-def chain(rbd, group) -> _crew_chain.CrewChain:
+def chain(rbd, group, each: bool = False) -> _crew_chain.CrewChain:
     """The members' chain and its long run; raise if there is none
-    (see ``require``)."""
+    (see ``require``). (``each``: see ``_worn_chain.of``.)"""
     require(rbd, group)
     if wears(rbd, group):
-        return _worn_chain.of(rbd, list(group.members), _why(rbd, group))
+        nodes = list(group.members)
+        return _worn_chain.of(rbd, nodes, _why(rbd, group), each=each)
     found = _chain(rbd, group)
     assert found is not None  # refused (see ``require``)
     return found
 
 
-def states(rbd, group) -> _ccf_states.GroupStates:
+def states(rbd, group, each: bool = False) -> _ccf_states.GroupStates:
     """The members' joint states in the long run: those they can come
     to."""
-    solved = chain(rbd, group)
+    solved = chain(rbd, group, each)
     return _ccf_states.GroupStates(
         group.members, ~solved.up, solved.probabilities[None, :]
     )
@@ -264,7 +265,7 @@ def at_start(rbd, group, states: dict) -> Any:
                 "none."
             )
         if solved.worn is not None:
-            return solved.worn.for_ever()
+            return solved.worn.late
         return solved.probabilities
     if solved.worn is not None:
         try:

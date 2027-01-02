@@ -1104,21 +1104,21 @@ class _Cut(NamedTuple):
     beside: float
 
 
-def _cut_sets(rbd) -> Optional[List[frozenset]]:
-    """The diagram's minimal cut sets, and of itself each component that the
-    crews work on that is in none; None where there are more than
-    ``_MOST_CUT_SETS``, or the diagram is too meshed to list them."""
+def _cut_sets(rbd, nodes: Collection[Hashable]) -> Optional[List[frozenset]]:
+    """The diagram's minimal cut sets, and of itself each of the ``nodes``
+    that is in none; None where there are more than ``_MOST_CUT_SETS``, or the
+    diagram is too meshed to list them."""
     if rbd._too_meshed() or rbd.count_minimal_cut_sets() > _MOST_CUT_SETS:
         return None
     sets = list(map(frozenset, rbd.get_min_cut_sets()))
-    alone = {*_crew_served(rbd)}.difference(*sets)
+    alone = {*nodes}.difference(*sets)
     return sets + [frozenset([node]) for node in alone]
 
 
 def _cuts(rbd, queue: _Queue) -> Optional[List[_Cut]]:
     """The ``_cut_sets`` beside the ``queue``. One held is no matter: what is
     asked is how the system does with it down."""
-    sets = _cut_sets(rbd)
+    sets = _cut_sets(rbd, _crew_served(rbd))
     if sets is None:
         return None
     # (Repaired at once, a component is never found down.)

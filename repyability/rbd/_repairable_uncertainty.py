@@ -940,10 +940,10 @@ def sobol(
     return first, total, variance
 
 
-#: Why a range over time is refused of a group followed in stages.
+#: Why a range over time is refused of what takes long to follow.
 _AFRESH = (
-    "its units would be followed in stages afresh for each draw of its life "
-    "or repair, which may take up to a minute each time. Draw other "
+    "how far its lives and repairs have gone would be followed afresh for "
+    "each draw of them, which may take up to a minute each time. Draw other "
     "components' models alone, or ask for the long run "
     "(mean_availability_uncertainty)."
 )
@@ -951,14 +951,15 @@ _AFRESH = (
 
 def _require_quick(rbd, uncertainty) -> None:
     """Raise if a draw changes a component whose values over time take long
-    to follow (``_curves.followed_in_stages``)."""
+    to follow (``_curves.slow_over_time``)."""
     from . import _curves
 
     if not _curves.slow_over_time(rbd):
         return
+    together = _curves.worn_together(rbd)
     for item in sources(rbd, uncertainty)[0]:
         for node in item.members:
-            if _curves.followed_in_stages(rbd, node):
+            if node in together or _curves.followed_in_stages(rbd, node):
                 raise NotImplementedError(f"Component {node!r}: {_AFRESH}")
 
 

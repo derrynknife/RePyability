@@ -443,7 +443,8 @@ def two_that_wear(changes=None, **options):
 def test_lives_whose_means_are_not_enough_are_followed(changes, options, why):
     # (test_worn_chain.py holds the values to chains written out.)
     rbd = two_that_wear(changes, **options)
-    assert why in _crews._more_than_means(rbd, [None, None])
+    rates = _crews._own_rates(rbd, rbd.components)
+    assert why in _crews._more_than_means(rbd, rates)
     route = rbd.analysis_routes()["mean_availability"]
     assert route.route == r.NUMERICAL and _crews.WEARING in route.reason
     assert 0.95 < rbd.mean_availability() <= 1.0
