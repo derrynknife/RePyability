@@ -111,6 +111,14 @@ release between minors that only adds (0.19.1).
   are changed by hand. RePyability's own values of a model are as they were.
 
 ### Fixed
+- **A band no longer takes a parameter as known where its fit could not say how
+  well it is known.** In a regression with weights (`w`), a coefficient that one
+  unit alone tells of has no standard error (surpyval 0.37 says so, where 0.36
+  gave one that was far too small). Such a fit is now left out of a band drawn
+  by default, or refused by `"fit"`, with the reason, as is one of which too few
+  weighted units tell, and one with a covariate that the others determine. A
+  regression fitted by `how="MPS"` or `"MOM"`, which 0.37 adds, is named as left
+  out too.
 - **From today's state, what a test found of one member of a common-cause
   group says how likely the others are to have failed**, in the exact values
   and the simulation alike. A member found failed may have been struck by a
