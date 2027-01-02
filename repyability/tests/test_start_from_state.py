@@ -502,6 +502,32 @@ def test_a_tested_unit_was_last_known_up_at_its_last_test():
     assert interval.lower <= mission <= interval.upper
 
 
+@pytest.mark.parametrize("since", [30.0, 45.0])
+def test_a_faulty_unit_put_in_at_its_last_test_waits_for_the_next(since):
+    """Dead on arrival three times in ten, and put in as the last test was
+    made, or after it: that test did not find it, and the next, 100 after the
+    last, does."""
+    lam, age = 0.002, 30.0
+    tested = {
+        "reliability": E([lam], f0=0.3),
+        "repairability": "instant",
+        "inspection": {"interval": 100.0},
+    }
+    rbd = RepairableRBD(ONE, {"a": tested})
+    state = {"a": NodeState(age=age, since_scheduled=since)}
+    test = 100.0 - since
+    x = np.array([0.0, 20.0, test + 1.0, test + 99.0])
+    up = 0.7 * np.exp(-lam * (age + np.minimum(x, test)))
+    after = (up + (1 - up) * 0.7) * np.exp(-lam * (x - test))
+    np.testing.assert_allclose(
+        rbd.point_availability(x, state=state),
+        np.where(x < test, up, after),
+        rtol=1e-12,
+    )
+    run = check_against_simulation(rbd, state, 250.0)
+    assert np.all((run.availability >= 0.0) & (run.availability <= 1.0))
+
+
 def check_against_simulation(rbd, state, T, mc_samples=4000, seed=7):
     """The exact methods from ``state`` within the simulation's
     intervals (and its point availabilities within five standard

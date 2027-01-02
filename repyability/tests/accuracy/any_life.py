@@ -483,6 +483,8 @@ class _Tested:
         by = _failed(self.life, t - self.times[:j])
         if j and self.age:
             before, now = _failed(self.life, self.age + np.r_[-self.known, t])
+            if self.known == self.age:
+                before = 0.0  # (Put in since its last test, perhaps dead.)
             by[0] = (now - before) / (1 - before)
         return by
 

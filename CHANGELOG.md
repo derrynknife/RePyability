@@ -123,6 +123,11 @@ release between minors that only adds (0.19.1).
     a unit was put in just now, between two dates.
   - **`plan_vs_actual(start_state={"a": "stationary"})`** took the component as
     new at the plan's start. It is refused, as with `NodeState(stationary=True)`.
+- **A tested unit that may be dead on arrival, put in at its very last test**
+  (`NodeState(age=a, since_scheduled=a)`), gave impossible simulated results: a
+  dead one was found by the test before the start of the run, so that the
+  availability could come out above 1. It now waits for the next test, as in
+  the exact values, which were right.
 - **`availability_rate` of a system with a hidden common-cause group was wrong
   after a test that takes time or whose repairs do**, where the repairs follow a
   Weibull, a Gamma or any other uneven time, or take a fixed time after a test

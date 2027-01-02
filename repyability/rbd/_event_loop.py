@@ -2441,10 +2441,11 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
         source.life_from, source._x0 = 0.0, start.age
     if inspection is not None:
         if life < 0.0:
-            # Failed, unseen, since it was last known up: replaced at an
-            # upgrade if that comes before the test that finds it.
+            # Failed, unseen, since it was last known up, or put in at its
+            # last test and dead on arrival, which that test did not find:
+            # replaced at an upgrade if that comes before the next test.
             rbd._run_state._pending_failure[node] = None
-            found = _finds(rbd, node, inspection, life)
+            found = _due(rbd, node, inspection, before or 0.0)
             swap = _swapped_at(inspection, source, 0.0)
             if swap <= found:
                 return False, Event(swap, node, True, True)
