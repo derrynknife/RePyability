@@ -836,7 +836,7 @@ def pair(**work):
 
 
 year = 8760.0
-pair().mean_time_to_first_failure() / year   # -> 595.7   years, never replaced before they fail
+pair().mean_time_to_first_failure() / year   # -> 595.8   years, never replaced before they fail
 at_an_age = pair(preventive={"interval": 4000.0})
 at_an_age.mean_time_to_first_failure() / year / 1000   # -> 467.3   thousand years, at 4,000 h, in no time
 off_line = pair(preventive={"interval": 4000.0, "duration": eight_hours})
