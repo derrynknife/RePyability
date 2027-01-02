@@ -289,7 +289,11 @@ def moves(solved: _crew_chain.CrewChain, often: Callable) -> _ccf_chain.Moves:
     source, target, _, whose = solved.transitions
     own = whose < len(solved.nodes)
     return _ccf_chain.Moves(
-        np.where(own, whose, _ccf_chain.SHARED), source, target, often
+        np.where(own, whose, _ccf_chain.SHARED),
+        source,
+        target,
+        solved.struck() > 0.0,
+        often,
     )
 
 

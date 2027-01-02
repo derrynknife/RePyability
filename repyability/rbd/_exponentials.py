@@ -89,6 +89,10 @@ MAX_POINTS = 1500
 _SHARP, _BLUNT = 16, 4
 #: The chance that what ends begins again, as a share of the tolerance.
 _AGAIN = 0.1
+#: In how many parts the ages up to a ``last`` one are looked at, and the most
+#: exponentials that a time is followed by up to there.
+_CELLS, _TERMS = 256, 16
+_RISES = 10.0 / _CELLS
 #: How many times as much may end soon past a ``last`` age as by it.
 _PAST = 10.0
 
@@ -395,6 +399,44 @@ def _reduced(start, matrix, ends, tol: float) -> Exponentials:
     return Exponentials(-values, shares / shares.sum())
 
 
+def _up_to(
+    over: Callable, whole: float, last: float, tol: float
+) -> Optional[Exponentials]:
+    """The fewest exponentials that give the chance ``over`` of having ended
+    up to the age ``last``, by which ``whole`` have, to a share ``tol`` of
+    those; or None, if so many do not. What ends in each of many equal parts
+    of the ages is a sum of powers, whose matrix of sums by two ages is of as
+    many directions as it has terms (R. Roy and T. Kailath, *ESPRIT*, IEEE
+    Transactions on Acoustics, Speech and Signal Processing 37(7), 1989,
+    984-995). What the terms give past the ``last`` age means nothing."""
+    at = np.linspace(0.0, last, 2 * _CELLS + 1)
+    ended = over(at) / whole
+    ends = np.diff(ended[::2])
+    half = _CELLS // 2
+    into, sizes, back = np.linalg.svd(
+        ends[np.add.outer(np.arange(half + 1), np.arange(half))]
+    )
+    for terms in range(1, _TERMS + 1):
+        on = into[:, :terms]
+        passing = np.linalg.lstsq(on[:-1], on[1:], rcond=None)[0]
+        # What ends begins again with a small chance (see the module's notes).
+        begun = sizes[:terms] * back[:terms, 0]
+        passing += _AGAIN * tol * np.outer(begun, on[0])
+        rates = -np.log(np.linalg.eigvals(passing).astype(complex))
+        if np.any(np.abs(rates.imag) >= 3.14) or rates.real.min() < -_RISES:
+            continue
+        got = -np.expm1(np.multiply.outer(-0.5 * np.arange(len(at)), rates))
+        most = np.abs(got).max(axis=0)
+        shares = np.linalg.lstsq(got / most, ended + 0j, rcond=None)[0] / most
+        off = np.abs(np.real(got @ shares) - ended)[2:]
+        if off.max() <= tol:
+            rates, shares = rates * (_CELLS / last), shares * whole
+            return Exponentials(
+                np.append(rates, 0.0), np.append(shares, 1.0 - shares.sum())
+            )
+    return None
+
+
 def _slowed(time: Time, last: float) -> Tuple[Callable, List[float], float]:
     """``time``, its own up to the age ``last`` and slower and slower
     after, so that no more than so many times as much ends as by then: the
@@ -446,6 +488,11 @@ def exponentials(
     whole, over, breaks = 1.0 - time.never, time.over, list(time.breaks)
     typical = time.typical
     if last < typical:
+        by = float(over(np.array([last]))[0])
+        if by > 1e-300 and not any(b <= last for b in breaks):
+            few = _up_to(over, by, last, tol)
+            if few is not None:
+                return few
         over, breaks, whole = _slowed(time, last)
         typical = last
     elif whole < 1.0:

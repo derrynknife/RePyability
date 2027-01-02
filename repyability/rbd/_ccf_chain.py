@@ -138,13 +138,16 @@ def causes(model, members: Sequence[Hashable], rate: Rates) -> List[tuple]:
 class Moves(NamedTuple):
     """The moves of a group's chain: ``whose`` each is (a member's position,
     for its own cause and its repairs, or ``SHARED`` for a cause that strikes
-    more than one), the states that it goes from and to, and how ``often``
-    each (columns) is made in a unit of time at given times (rows), whether
-    they are for a sum over time (as close as that needs) or for themselves."""
+    more than one), the states that it goes from and to, which members
+    (columns) fail in it, one whose repair takes no time being up again in the
+    state after, and how ``often`` each (columns) is made in a unit of time at
+    given times (rows), whether they are for a sum over time (as close as that
+    needs) or for themselves."""
 
     whose: np.ndarray
     source: np.ndarray
     target: np.ndarray
+    struck: np.ndarray
     often: Callable[[np.ndarray, bool], np.ndarray]
 
     def key(self, whose: int, members: tuple) -> Hashable:

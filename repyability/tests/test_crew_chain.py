@@ -300,8 +300,6 @@ def test_the_exact_values_agree_with_the_simulation(crews, instant):
 @pytest.mark.parametrize(
     "change, reason",
     [
-        ({"reliability": W([50, 1.5])}, "exponential lives"),
-        ({"repairability": L([0, 0.5])}, "exponential repair times"),
         ({"preventive": {"interval": 5.0}}, "scheduled maintenance"),
         (
             {"inspection": {"interval": 5.0}, "repairability": "instant"},

@@ -1568,26 +1568,30 @@ class Tabled(Evaluation):
         """How fast the system's probability of having failed rises at each
         point, the times ``x``, by the ``moves`` of group ``g``'s chain
         (``_ccf_chain.Moves``), whose states have the members ``down`` (rows):
-        by each member's own and by the shared causes', those that take
-        members down, and those that put them up (a fall). ``summed`` over
-        time or not, see there."""
+        by each member's own and by the shared causes', as members fail in
+        them, and as others are back (a fall), at once where a repair takes no
+        time. ``summed`` over time or not, see there."""
         members = tuple(self.groups[g].members)
-        works, fails = self.combinations(g, down)
         often = np.broadcast_to(
             moves.often(x, summed), (self.shape, len(moves.whose))
         )
-        falls = np.any(down[moves.target] & ~down[moves.source], axis=1)
+        # The members down before each move, as some fail in it, and after.
+        before = down[moves.source]
+        ways = [before, before | moves.struck, down[moves.target]]
+        every, at = np.unique(
+            np.concatenate(ways), axis=0, return_inverse=True
+        )
+        works, fails = self.combinations(g, every)
+        at = at.reshape(3, -1)
         out = {}
         for whose in np.unique(moves.whose):
-            by = []
-            for which in (falls, ~falls):
-                on = np.flatnonzero((moves.whose == whose) & which)
-                a, b = moves.source[on], moves.target[on]
-                rise = gained(
-                    (works[:, a], fails[:, a]), (works[:, b], fails[:, b])
-                )
-                by.append(np.sum(often[:, on] * rise, axis=1))
-            out[moves.key(whose, members)] = by[0], by[1]
+            on = np.flatnonzero(moves.whose == whose)
+            a, b, c = ((works[:, i], fails[:, i]) for i in at[:, on])
+            failing, back = (
+                np.sum(often[:, on] * gained(*ends), axis=1)
+                for ends in ((a, b), (b, c))
+            )
+            out[moves.key(whose, members)] = failing, back
         return out
 
 

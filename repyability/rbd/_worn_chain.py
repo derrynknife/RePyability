@@ -66,17 +66,19 @@ from repyability.rbd._phase_type import NotSettled, Unaffordable
 #: or more (``test_each_level_is_closer``), so that it is then right to some
 #: 6e-4 of itself at worst, and mostly to 2e-4.
 RTOL = 3e-3
-#: The least chance (and count) that the levels have to agree on.
+#: The least chance (and count) that the levels have to agree on a share of.
 _LEAST = 1e-12
 #: The step that what begins is taken to the long run by, as a multiple of
 #: the shortest typical run, at first and at last, and how much longer each
-#: is than the one before; and how close the chances are to have settled.
-_SOON, _LATE, _LONGER, _SAME = 1.0, 1e14, 100.0, 1e-9
-#: Lives that others change are followed by exponentials from the start, a
-#: small share of them ended only as closely as all: so up to the longest
-#: typical one (``OverTime.longest``), a span of time is followed by itself,
-#: each so many times as long as the one before, from the first.
-_SPAN, _SPANS = 2.0, 16
+#: is than the one before. At the last, nothing that changes at all is still
+#: on its way, and what one step more changes is how closely a step's
+#: equations can be solved: at most so much of each chance (``_SAME``).
+_SOON, _LATE, _LONGER, _SAME = 1.0, 1e18, 100.0, 1e-4
+#: Of a life that is followed for ever, a small share is ended only as closely
+#: as all are. So up to the longest typical one (``OverTime.longest``) a span
+#: of time is followed by itself, by the lives' ages up to its end, each so
+#: many times as long as the one before, from the first.
+_SPAN, _SPANS = 8.0, 6
 #: At how many times of a span two levels have to agree, and how long before
 #: the shortest typical run the first of them is with no spans.
 _TRIED, _EARLY = 5, 16.0
@@ -115,7 +117,11 @@ class Carried(Followed):
         """In the long run, the chance of each place and how often each move
         is made in a unit of time: of units none of whose runs is known from
         the start. The chances are taken on by steps longer and longer, each
-        of the first order, which hardly says where they come from."""
+        of the first order, which hardly says where they come from; from
+        states that it does not leave for good."""
+        kept = self._kept_for_good()
+        if not kept.all():
+            self.chance = np.where(kept, 1.0 / self.mass, 0.0) / kept.sum()
         long, last, repeats = _SOON * self.short, _LATE * self.short, 0
         while True:
             before = self._kept(self.chance)
@@ -126,7 +132,8 @@ class Carried(Followed):
                 long *= _LONGER
                 continue
             repeats += 1
-            if np.all(np.abs(after - before) <= _SAME * np.abs(after)):
+            size = np.maximum(np.abs(after), _LEAST)
+            if np.all(np.abs(after - before) <= _SAME * size):
                 break
             if repeats == _REPEATS:
                 raise Unaffordable(
@@ -137,6 +144,29 @@ class Carried(Followed):
         often = np.zeros(self.counts)
         np.add.at(often, self.comes[:, 0], np.real(self.coming @ self.chance))
         return out, often
+
+    def _kept_for_good(self) -> np.ndarray:
+        """Which states are of the one set that it never leaves once there
+        (or all, if there are more such sets): where a part may never fail,
+        say, those with such a one in."""
+        from scipy import sparse
+        from scipy.sparse.csgraph import connected_components
+
+        if self.within[0] is None:
+            return np.ones(self.size, dtype=bool)
+        # Each move is from a state to what is left of it, and on to another.
+        taken, put = (sparse.csr_matrix(each != 0) for each in self.within[0])
+        ways = sparse.block_array([[None, taken.T], [put.T, None]]).tocoo()
+        count, among = connected_components(
+            sparse.csr_matrix(ways, dtype=float), connection="strong"
+        )
+        kept = np.ones(count, dtype=bool)
+        leaves = among[ways.row] != among[ways.col]
+        kept[among[ways.row[leaves]]] = False
+        states = among[: self.size]
+        if len(np.unique(states[kept[states]])) != 1:
+            return np.ones(self.size, dtype=bool)
+        return kept[states]
 
     # -- over time
 
@@ -416,19 +446,21 @@ class WornChain:
 
         count = len(self.index)
 
-        def size(got: np.ndarray) -> np.ndarray:
-            least = np.full(len(got), _LEAST / RTOL)
-            least[count:] /= short
-            return np.maximum(np.abs(got), least)
+        def least() -> np.ndarray:
+            made = np.full(len(self.moves), _LEAST / short)
+            return np.concatenate([np.full(count, _LEAST), made])
 
-        got = _any_lives.settled(value, RTOL, size)
+        got = _any_lives.settled(
+            value, RTOL, lambda got: np.maximum(np.abs(got), least())
+        )
         probabilities, often = got[:count], got[count:]
         probabilities = np.maximum(probabilities, 0.0)
         probabilities /= probabilities.sum()
-        source, target, whose, causes, called = zip(*self.moves)
-        source, target, whose, calls = map(
-            np.array, (source, target, whose, called)
+        source, target, whose, calls = (
+            np.array([move[k] for move in self.moves], dtype=kind)
+            for k, kind in ((0, int), (1, int), (2, int), (4, float))
         )
+        causes = [move[3] for move in self.moves]
         # (Those that fail on their own come first among the causes.)
         place = {cause: k for k, cause in reversed([*enumerate(self.causes)])}
         strikes = np.array([place.get(cause, -1) for cause in causes])
@@ -467,13 +499,12 @@ class OverTime:
 
     def __init__(self, runs: Runs):
         self.runs = runs
-        #: How long a life that others change takes, typically, if they do not
-        #: (0 with none).
+        #: How long the longest of the lives that wear takes, typically (0
+        #: with none).
         self.longest = max(
             (
                 time.typical
                 for unit in runs.units
-                if unit.fastest
                 for time in unit.times[: unit.lives]
                 if not time.rate and time.typical < math.inf
             ),
@@ -594,7 +625,7 @@ class Columns:
                 chances, often = getattr(carried, read)(x)
                 sizes = np.maximum(
                     self._sizes(chances, often),
-                    self._least(read, x, carried.short) / RTOL,
+                    self._least(read, x, carried.short),
                 )
                 reached = level
                 sums = chances @ self.states + often @ self.moves

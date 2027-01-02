@@ -589,9 +589,11 @@ class Followed:
                 continue
             unit, time = self.units[kind[0]], times[kind]
             life, by, tol = kind[1] < unit.lives, math.inf, self.level.tol
-            if unit.fastest and life and last < math.inf:
-                by = last * unit.fastest
-                tol *= _unhurried(time, last, by)
+            if last < math.inf:
+                by = last
+                if unit.fastest and life:
+                    by = last * max(unit.fastest, 1.0)
+                    tol *= _unhurried(time, last, by)
             if (id(time), by, life) not in told:
                 told[id(time), by, life] = _in_terms(
                     exponentials(
