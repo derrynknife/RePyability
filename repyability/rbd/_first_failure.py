@@ -127,7 +127,13 @@ from repyability.rbd._mean_lifetime import (
     mean_lifetime,
     model_knots,
 )
-from repyability.rbd._model_utils import dead_apart, never_fails
+from repyability.rbd._model_utils import (
+    before_nudge,
+    dead_apart,
+    is_nudged,
+    never_fails,
+    nudged,
+)
 from repyability.rbd._repair_delay import DelayedRepair
 from repyability.rbd.dependencies import (
     Cascade,
@@ -764,17 +770,19 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
 
 def _kept(work: Callable) -> Callable:
     """``work`` of a model, or of what is left of it at an age: one answer
-    for all the models that are the same."""
+    for all the models that are the same (but another for one that a slope
+    moves, which is followed as what it was)."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
     same = NonRepairableRBD._same_model
     known: List[Tuple[Any, tuple, Any]] = []
 
     def of(model, *age: float) -> Any:
+        how = is_nudged(model), *age
         for other, at, found in known:
-            if at == age and same(other, model):
+            if at == how and same(other, model):
                 return found
-        known.append((model, age, work(model, *age)))
+        known.append((model, how, work(model, *age)))
         return known[-1][2]
 
     return of
@@ -839,7 +847,11 @@ def _unit(
         """How long a repair takes after a crew's ``delay`` (None: none)."""
         if instant or delay is None:
             return delay if instant else repair
-        return DelayedRepair(delay, repair)
+        both = DelayedRepair(delay, repair)
+        if is_nudged(delay) or is_nudged(repair):
+            was = before_nudge(delay), before_nudge(repair)
+            return nudged(both, DelayedRepair(*was))
+        return both
 
     repairs: List[Time] = []
 
@@ -923,10 +935,15 @@ def alike_to(
         if terms[child][0] == NODE
     }
 
+    def moves(component) -> bool:
+        models = component.reliability, component.time_to_replace
+        return any(map(is_nudged, models))
+
     def alike(a, b) -> bool:
         one, other = rbd.components[a], rbd.components[b]
         return (
             not apart & {a, b}
+            and not (moves(one) or moves(other))
             and (
                 not _in_turn(rbd, a, b)
                 if anywhere

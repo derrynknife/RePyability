@@ -1,4 +1,5 @@
-"""Systems of 8 to 12 parts that share a few repair crews.
+"""Systems of 8 to 12 parts that share a few repair crews, and pairs that
+share one.
 
 A failed part takes a free crew, or waits its turn for one, first come first
 served. The orders that ten parts may wait in run into the millions, so the
@@ -23,11 +24,13 @@ import math
 
 import numpy as np
 import surpyval as surv
+from scipy.special import digamma
 
 from repyability import PerfectReliability, RepairableRBD
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.shared import a_component
 from repyability.tests.accuracy.standard import Answer, drawn
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 SAID = "RepairableRBD."
 
@@ -168,6 +171,82 @@ def repairs_of_one_rate(rng):
         (both - down * own) / scales,
         size=(both + down * own) / scales,
     )
+
+
+@drawn("closed form: a closed network of queues (Baskett and others, 1975)")
+def pairs_that_share_a_crew_moved(rng):
+    """Two parts that wear or fail early, one crew between them that repairs
+    each at one rate: how what they cost and their availability move with the
+    scale and the shape of each life, and with the rate of both repairs."""
+    shapes = np.exp(rng.uniform(math.log(0.6), math.log(5.0), 2))
+    scales = 1000 * np.exp(rng.uniform(-1, 1, 2))
+    repair = 1000 * 10 ** rng.uniform(-3, -0.5)
+    prices, stopped = rng.uniform(1, 10, 2), float(rng.uniform(0, 0.1))
+    means = scales * [math.gamma(1 + 1 / shape) for shape in shapes]
+    needed = int(rng.integers(1, 3))
+    components = {
+        i: {
+            "reliability": surv.Weibull.from_params([scales[i], shapes[i]]),
+            "repairability": surv.Exponential.from_params([1 / repair]),
+            "repair_cost": float(prices[i]),
+        }
+        for i in range(2)
+    }
+    groups = [(needed, [0, 1])]
+    rbd = RepairableRBD(
+        [("in", 0), ("in", 1), (0, "vote"), (1, "vote"), ("vote", "out")],
+        {**components, "vote": PerfectReliability},
+        k={"vote": needed},
+        repair_crews=1,
+        downtime_cost_rate=stopped,
+    )
+    right = AtOneRate(means, repair, 1, groups)
+    chance, down = right.chance, right.down
+    paid = ~down * (prices / means)
+    each_costs = paid.sum(axis=1) + stopped * right.failed
+    # A set's chance goes as one over the mean life of each part in it, and
+    # what a part costs while it works as one over its own.
+    turns = chance @ down - down
+    by_mean = {
+        "availability": -(chance * right.failed) @ turns,
+        "cost_rate": (chance * each_costs) @ turns - chance @ paid,
+    }
+    by_shape = [-digamma(1 + 1 / s) / s**2 for s in shapes]
+    asked = functools.cache(
+        lambda: rbd.parameter_sensitivity(of=("availability", "cost_rate"))
+    )
+    for quantity, value in (
+        ("availability", chance @ right.failed),
+        ("cost_rate", chance @ each_costs),
+    ):
+        for name, to, size in (
+            ("alpha", 1 / scales, scales),
+            ("beta", by_shape, shapes),
+        ):
+            slopes = by_mean[quantity] * to
+            yield Answer(
+                SAID + f"parameter_sensitivity {quantity}",
+                lambda quantity=quantity, name=name: [
+                    asked()[quantity][i][f"reliability.{name}"] for i in (0, 1)
+                ],
+                slopes,
+                size=slopes_beside(slopes * size, value) / size,
+            )
+        # With one of the rates moved it is not the mean lives alone that
+        # count; what both move it by is known.
+        rates = by_mean[quantity].sum()
+        if quantity == "cost_rate":
+            rates += value - stopped * (chance @ right.failed)
+        yield Answer(
+            SAID + f"parameter_sensitivity {quantity}",
+            lambda quantity=quantity: sum(
+                asked()[quantity][i]["repairability.failure_rate"]
+                for i in (0, 1)
+            )
+            / repair,
+            rates,
+            size=slopes_beside(rates, value),
+        )
 
 
 class OfKinds:

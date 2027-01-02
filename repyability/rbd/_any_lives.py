@@ -532,6 +532,25 @@ def _unhurried(time: Time, last: float, by: float) -> float:
     return max(alone / hurried, _HURRIED) if hurried else 1.0
 
 
+class Paces(NamedTuple):
+    """When the steps that a chain is followed by end, and the times at which
+    one does whatever their lengths. With a lever moved a little for a slope,
+    it is followed by the same ones, as with its own what each value is off
+    by would change from one move to the next."""
+
+    stops: List[float]
+    ends: List[float]
+
+    def moved(self, stops: List[float]) -> List[float]:
+        """When they end with the ``stops`` at other times."""
+        if stops == self.stops or len(stops) != len(self.stops):
+            return self.ends if stops == self.stops else []
+        far = 1.0 + max(self.ends + self.stops)
+        old, new = [*self.stops, far], [*stops, far]
+        new[-1] += stops[-1] - self.stops[-1]
+        return np.interp(self.ends, old, new).tolist()
+
+
 class Followed:
     """The chances of the ``found`` places of ``units``, whose runs are
     followed at a ``level``; those by a ``last`` time alone, if given, for
@@ -549,6 +568,7 @@ class Followed:
         level: Level,
         last: float = math.inf,
         most: int = MOST_STATES,
+        paced: Optional[Paces] = None,
     ):
         self.units, self.places, self.level = units, found, level
         #: The most states it takes.
@@ -562,6 +582,9 @@ class Followed:
             self._lay_out()
             self._matrices()
             self._begin()
+            #: When its steps end, and have to (those that are given).
+            self.paces = Paces([*self.stops], [])
+            self.paced = paced.moved(self.stops) if paced else []
 
     def _counted_as(self, number: int) -> Optional[int]:
         """What the move of this ``number`` is counted as (None: it is
@@ -879,6 +902,8 @@ class Followed:
                 self._take(*self._stepped(0.0, ending))
                 known[:, i] = after[:, i]
         least = max(self.least, _NEXT * self.now)
+        taken = len(self.steps)
+        given = self.paced[taken] if taken < len(self.paced) else None
         while True:
             if self.work > _WORK:
                 raise Unaffordable(
@@ -887,7 +912,9 @@ class Followed:
                 )
             long, end = self.long, self.now + self.long
             stop = self.stops[0] if self.stops else math.inf
-            if end >= stop or end + least >= stop:
+            if given is not None:
+                long, end = given - self.now, given
+            elif end >= stop or end + least >= stop:
                 long, end = stop - self.now, stop
             at = np.concatenate(
                 [[self.now], self.now + long * points, [np.nextafter(end, 0)]]
@@ -899,7 +926,7 @@ class Followed:
                 self._off_counted(chances, gone, long, known),
             )
             room = self.level.step / max(off, 1e-300)
-            if off <= self.level.step or long <= 2.0 * least:
+            if off <= self.level.step or long <= 2.0 * least or given:
                 break
             # At most half as long, so that a step to a stop is one no more.
             less = min(0.5, max(0.1, 0.8 * room ** (1.0 / _POINTS)))
@@ -917,6 +944,7 @@ class Followed:
                 np.real(rates).T,
             )
         )
+        self.paces.ends.append(end)
         self._take(chances, gone)
         self.now = end
         # (Before what happens at the very end of the step.)

@@ -114,6 +114,12 @@ def before_nudge(model):
         return model
 
 
+def is_nudged(model) -> bool:
+    """Whether a slope moved a lever of the ``model`` a little, or has just
+    put it back."""
+    return before_nudge(model) is not model
+
+
 def is_mixture(model) -> bool:
     """Whether ``model`` is a surpyval ``MixtureModel``: its ``dist`` is
     only its components' distribution, and its parameters one row per

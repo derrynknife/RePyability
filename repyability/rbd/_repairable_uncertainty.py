@@ -1254,11 +1254,11 @@ class LeverDerivatives:
 
     def derivative(self, lever) -> np.ndarray:
         from . import _sensitivity, _slopes
+        from ._model_utils import nudging
 
-        start = _sensitivity._followed_alike(
+        start, staged = _sensitivity._followed_alike(
             self._rbd, lever, self._first, False, True
         )
-        base = self._base if start is self._rbd else self._quantity(start)
 
         def at(value):
             changed = _sensitivity._rebuilt(start, lever, value)
@@ -1269,6 +1269,13 @@ class LeverDerivatives:
             except (ValueError, NotImplementedError):
                 return None
 
+        base = self._base
+        if staged:
+            # (Followed as those with the lever moved are.)
+            with nudging():
+                base = at(lever.value)
+            if base is None:
+                base = np.full_like(self._base, np.nan)
         slope = _sensitivity._change(at, lever, base, self._first)
         _slopes.warn_undefined({lever.key: {lever.name: slope}})
         return slope

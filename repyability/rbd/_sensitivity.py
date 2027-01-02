@@ -50,6 +50,7 @@ groups', are listed and set here too.
 """
 
 import math
+import warnings
 from collections.abc import Mapping
 from typing import (
     Any,
@@ -67,6 +68,7 @@ import numpy as np
 
 from repyability.rbd import _curves, _long_run
 from repyability.utils.checks import is_number, is_whole, number_or_nan
+from repyability.utils.wrappers import outside_level
 
 from . import _crews, _importance_time, _tied_chain
 from ._model_utils import (
@@ -74,9 +76,11 @@ from ._model_utils import (
     CovariateSpec,
     UsageSpec,
     is_fixed_probability,
+    is_nudging,
     is_repaired,
     lever_spec,
     nudged,
+    nudging,
     parametric_spec,
 )
 from ._slopes import (
@@ -1344,33 +1348,85 @@ def _in_stages(rbd, over_time: bool) -> bool:
     return any(_tied_chain.wears(rbd, group) for group in rbd._joint_groups)
 
 
-def _followed_alike(rbd, lever: _Lever, first: float, *over_time: bool):
-    """The diagram that a slope in ``lever`` starts from: ``rbd``, or, where
-    the least change of the lever has it followed how far lives and repairs
-    have gone, which ``rbd`` as it is does without (a repair's rate that was
-    the others' too, the whole number of a time's stages), ``rbd`` followed so
-    as well. Each of the two ways is right to an error of its own, and the
-    step from the one to the other would pass for a jump. (Values in the long
-    run, ``over_time`` or both.)"""
+#: How close the slopes are of values that follow how far lives and repairs
+#: have gone (``_followed_alike``), as a share of the value (an availability's
+#: of the chance of being down); and how close one is that nothing is said of,
+#: as a share of itself.
+_STAGED, _UNSAID = 1e-4, 1e-3
+
+
+def _off_by(lever: _Lever, slope, value) -> float:
+    """How far off the ``slope`` of a ``value`` in a ``lever`` may be, as a
+    share of what the value moves by it, or of a hundredth of the value."""
+    moves = abs(slope) * size_of(lever.value, lever.scale, lever.bounds)
+    with np.errstate(all="ignore"):
+        off = _STAGED / np.maximum(moves / abs(value), 0.01)
+    return float(np.max(off[np.isfinite(off)], initial=0.0))
+
+
+def _warn_small(found: Dict[str, List[Tuple[_Lever, float]]]) -> None:
+    """One warning for each quantity of the slopes ``found`` (its levers, and
+    how far off each may be as a share of itself) that are what is left of
+    larger parts."""
+    for quantity, levers in found.items():
+        named = [
+            f"{lever.name!r}"
+            + ("" if lever.key is None else f" of {lever.key!r}")
+            for lever, _ in levers
+        ]
+        what, of = {
+            "availability": ("availability", "chance of being down"),
+            "cost_rate": ("cost rate", "cost rate"),
+        }[quantity]
+        warnings.warn(
+            f"The {what} hardly moves with {', '.join(named)}: what it gains "
+            "and what it loses by a change all but cancel. What is left, the "
+            f"slope, may be {max(off for _, off in levers):.1g} of itself, "
+            f"or of a hundredth of the {of}, off. tornado() says what a "
+            "change of a size you choose does.",
+            stacklevel=outside_level(),
+        )
+
+
+def _followed_alike(
+    rbd, lever: _Lever, first: float, *over_time: bool
+) -> Tuple[Any, bool]:
+    """The diagram that a slope in ``lever`` starts from, and whether how far
+    its lives and repairs have gone is followed, in the long run or
+    ``over_time``, as it is or with the lever moved.
+
+    It is then another than ``rbd``, which keeps the way that the first of the
+    slope's values is followed in for the others (``_worn_chain.Ways``). And
+    it is followed so even where ``rbd`` does without, as it is (a repair's
+    rate that is the others' too, a time of a whole number of stages): each of
+    the two ways is right to an error of its own, and the step from the one to
+    the other would pass for a jump."""
     from .rbd import _Cache
     from .repairable_rbd import RepairableRBD
 
     if lever.discrete or not isinstance(rbd, RepairableRBD):
-        return rbd
+        return rbd, False
     if not (rbd._crews_couple() or rbd._joint_groups):
-        return rbd
+        return rbd, False
     low, high = lever.bounds
     step = first * size_of(lever.value, lever.scale, lever.bounds)
-    for v in (lever.value + step, lever.value - step):
-        changed = _rebuilt(rbd, lever, v) if low <= v <= high else None
-        if changed is not None and any(
-            _in_stages(changed, when) and not _in_stages(rbd, when)
-            for when in over_time
-        ):
-            out = rbd._shallow_copy(*_Cache.__slots__)
-            out._in_stages = True
-            return out
-    return rbd
+    tried = [
+        _rebuilt(rbd, lever, v)
+        for v in (lever.value + step, lever.value - step)
+        if low <= v <= high
+    ]
+    staged = [
+        any(_in_stages(each, when) for each in tried if each is not None)
+        for when in over_time
+    ]
+    if not any(staged):
+        return rbd, False
+    out = rbd._shallow_copy(*_Cache.__slots__)
+    out._in_stages = any(
+        moved and not _in_stages(rbd, when)
+        for moved, when in zip(staged, over_time)
+    )
+    return out, True
 
 
 def _hand_curves(rbd, lever: _Lever, changed) -> None:
@@ -1382,12 +1438,18 @@ def _hand_curves(rbd, lever: _Lever, changed) -> None:
         changed._curve_keep = _curves._kept_for(rbd, changed)
 
 
-def _system_at(rbd, lever: _Lever, quantities, asked: _Asked):
+def _system_at(
+    rbd, lever: _Lever, quantities, asked: _Asked, moved: bool = False
+):
     """``at(value)`` for each quantity: the rebuilt system's value; and
-    ``at(value, which)``, with the times ``which`` alone asked for."""
+    ``at(value, which)``, with the times ``which`` alone asked for. ``moved``,
+    the lever counts as moved at its own value too."""
     cache: Dict[float, Optional[dict]] = {}
 
     def values(v):
+        if moved and not is_nudging():
+            with nudging():
+                return values(v)
         if v not in cache:
             changed = _rebuilt(rbd, lever, v)
             if changed is None:
@@ -1405,7 +1467,8 @@ def _system_at(rbd, lever: _Lever, quantities, asked: _Asked):
         def one(v, which=...):
             if which is not ... and asked.x is not None:
                 some = asked._replace(x=asked.x[which])
-                return _system_at(rbd, lever, (quantity,), some)(quantity)(v)
+                here = _system_at(rbd, lever, (quantity,), some, moved)
+                return here(quantity)(v)
             found = values(v)
             return None if found is None else found[quantity]
 
@@ -1673,6 +1736,7 @@ def sensitivity(
     junctions = rbd._junctions()
     parts: Optional[_Apart] = None
     own: Dict[Tuple[Hashable, str], Any] = {}
+    small: Dict[str, List[Tuple[_Lever, float]]] = {}
     waiting = None
     if (
         "availability" in quantities
@@ -1720,7 +1784,7 @@ def sensitivity(
             # values over time take: there is none beside it to take the
             # slope in q from, so the lever is left out of the report.
             continue
-        system, start = None, rbd
+        system, staged = None, False
         for quantity in quantities:
             if pinned:
                 change = np.zeros_like(base[quantity])
@@ -1758,11 +1822,17 @@ def sensitivity(
                     slope = waiting.slope(lever, first)
                 if slope is None:
                     if system is None:
-                        start = _followed_alike(rbd, lever, first, timed)
-                        system = _system_at(start, lever, quantities, asked)
+                        start, staged = _followed_alike(
+                            rbd, lever, first, timed
+                        )
+                        system = _system_at(
+                            start, lever, quantities, asked, staged
+                        )
                     at_base = base[quantity]
-                    if start is not rbd:
+                    if staged:
                         at_base = system(quantity)(lever.value)
+                    if at_base is None:
+                        at_base = np.full_like(base[quantity], np.nan)
                     slope = _change(
                         system(quantity),
                         lever,
@@ -1770,6 +1840,10 @@ def sensitivity(
                         first,
                         settled=slopes_at,
                     )
+                    if staged:
+                        off = _off_by(lever, slope, at_base)
+                        if off > _UNSAID:
+                            small.setdefault(quantity, []).append((lever, off))
                 change = slope
             if quantity == "availability":
                 change = -change
@@ -1782,6 +1856,7 @@ def sensitivity(
             )
     for report in out.values():
         warn_undefined(report, x)
+    _warn_small(small)
     if isinstance(of, str):
         return out[of]
     return out
@@ -2020,6 +2095,9 @@ def _built(rbd, lever: _Lever, value: float):
         apart = lever.node is not None and lever.node not in tied
         reused = (*_REUSED, "ccf_tables") if apart else _REUSED
         changed.__dict__["_kept"] = rbd._cache.copied(*reused)
+        if is_nudging():
+            # (Not with those far from it, as of a tornado.)
+            changed._cache.worn_ways = rbd._cache.kept("worn_ways")
         _hand_curves(rbd, lever, changed)
     return changed
 

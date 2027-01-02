@@ -54,6 +54,7 @@ from repyability.rbd._any_lives import (
     Followed,
     Level,
     Move,
+    Paces,
     Places,
     Told,
     Unit,
@@ -63,7 +64,7 @@ from repyability.rbd._any_lives import (
 )
 from repyability.rbd._crew_chain import CrewChain, Moved, State
 from repyability.rbd._exponentials import gauss, lagrange, radau
-from repyability.rbd._model_utils import never_fails
+from repyability.rbd._model_utils import is_nudging, never_fails
 from repyability.rbd._phase_type import NotSettled, Unaffordable
 
 #: How close two levels have to come, as a share of each value. The value is
@@ -71,6 +72,10 @@ from repyability.rbd._phase_type import NotSettled, Unaffordable
 #: or more (``test_each_level_is_closer``), so that it is then right to some
 #: 6e-4 of itself at worst, and mostly to 1e-4.
 RTOL = 3e-3
+#: The level that the values of a slope are worked out at. A slope may be what
+#: is left of much larger parts of it, which the steps above all have to keep;
+#: and the exponentials of a closer one have some that rounding makes.
+_SLOPED = Level(1e-5, 1e-4, 8, 3)
 #: The least chance (and count) that the levels have to agree on a share of.
 _LEAST = 1e-12
 #: The step that what begins is taken to the long run by, as a multiple of
@@ -108,9 +113,10 @@ class Carried(Followed):
         level: Level,
         last: float = math.inf,
         most: int = _any_lives.MOST_STATES,
+        paced: Optional[Paces] = None,
     ):
         self.counts = len(found.moves)
-        super().__init__(units, found, level, last, most)
+        super().__init__(units, found, level, last, most, paced)
         #: Which place each row that is kept is of.
         self.order = np.argsort(self.offset)
         self._spent: List[np.ndarray] = [np.zeros(len(found.runs))]
@@ -333,6 +339,42 @@ class Runs(NamedTuple):
     down: np.ndarray
 
 
+class Ways:
+    """How the chains of some components, from one start, are followed while
+    a slope is taken: the level that each question is answered at, and the
+    steps. The first of its values says, and the others, with a lever moved a
+    little, are followed in the same way (their diagrams share what is
+    ``kept``): each in one of its own, what it is off by would change from one
+    to the next, and pass for a slope."""
+
+    def __init__(self, rbd, nodes, broken: frozenset, starts=()):
+        self.kept = rbd._cache.kept("worn_ways")
+        self.key = (
+            rbd.repair_crews,
+            tuple(nodes),
+            broken,
+            tuple(map(repr, starts)),
+        )
+
+    def given(self, *what) -> Any:
+        """That of ``what`` (None: it has none yet, or no slope is taken)."""
+        return self.kept.get((self.key, what)) if is_nudging() else None
+
+    def take(self, way, *what) -> Any:
+        """``way``, which is that of ``what`` from now on."""
+        if is_nudging():
+            self.kept.setdefault((self.key, what), way)
+        return way
+
+    def level(self, reached: Level, *what) -> Level:
+        """The level that ``what`` is answered at, where its values settled
+        at the one ``reached``: that, or while a slope is taken a level of its
+        own."""
+        if not is_nudging():
+            return reached
+        return self.take(_SLOPED, "level", *what)
+
+
 class WornChain:
     """The chain of the ``units`` with every component told apart
     (``_first_failure.told_apart``, ``for_ever``), for the ``nodes`` they
@@ -351,6 +393,7 @@ class WornChain:
         group_of: Sequence[int],
         crews: int,
         broken: frozenset,
+        ways: Ways,
         vital: Optional[Sequence[Collection[int]]] = None,
     ):
         self.nodes, self.crews, self.broken = nodes, crews, broken
@@ -367,7 +410,8 @@ class WornChain:
         for key in self._keys(told):
             self.moves.setdefault(key, len(self.moves))
         #: The chain in its long run, in which it stays.
-        self.late = Settled(self.followed(units, told, alike))
+        self.ways = ways
+        self.late = Settled(self.followed(units, told, alike), ways)
         #: The last start it was followed from.
         self.start: Optional[Tuple[list, OverTime]] = None
         self._chains: Dict[bool, CrewChain] = {}
@@ -536,10 +580,11 @@ class WornChain:
         """See ``chain``."""
         of_states, of_moves = self._asked(each)
         probabilities = often = sizes = np.empty(0)
+        reached = _any_lives.LEVELS[0]
 
         def value(level: Level) -> Tuple[np.ndarray, np.ndarray]:
-            nonlocal probabilities, often, sizes
-            carried = self.late.at(level)
+            nonlocal probabilities, often, sizes, reached
+            carried, reached = self.late.at(level), level
             states, moves = self.late.runs.shares
             probabilities = carried.chances @ states
             often = carried.often @ moves
@@ -553,7 +598,12 @@ class WornChain:
             out = np.concatenate(sums)
             return out, np.zeros(out.shape)
 
-        _any_lives.settled(value, RTOL, lambda got: sizes)
+        given = self.ways.given("level", each)
+        if given is None:
+            _any_lives.settled(value, RTOL, lambda got: sizes)
+            given = self.ways.level(reached, each)
+        if given != reached or not sizes.size:
+            value(given)
         count = len(self.index)
         probabilities = np.maximum(probabilities, 0.0)
         probabilities /= probabilities.sum()
@@ -594,17 +644,23 @@ class OverTime:
     #: When its chances are as they will be: never, as far as is told.
     settle = math.inf
 
-    def __init__(self, runs: Runs, why: str = ""):
-        self.runs = runs
+    def __init__(self, runs: Runs, ways: Ways, why: str = ""):
+        self.runs, self.ways = runs, ways
         #: Why the components have a chain, for what cannot be worked out.
         self.why = why
         #: How long the longest of the lives that wear takes, typically (0
         #: with none).
-        lives = [
-            time.typical
+        # (As it was, of one that a slope moves: the spans are the same.)
+        times = [
+            time
             for unit in runs.units
             for time in unit.times[: unit.lives]
-            if not time.rate and time.typical < math.inf
+            if not time.rate
+        ]
+        lives = [
+            long
+            for long in ((time.was or time).typical for time in times)
+            if long < math.inf
         ]
         self.longest = max(lives, default=0.0)
         #: How many spans there are before it.
@@ -646,7 +702,13 @@ class OverTime:
         return self._kept[level, last]
 
     def _followed(self, level: Level, last: float) -> Any:
-        return Carried(self.runs.units, self.runs.found, level, last)
+        paced = self.ways.given("steps", level, last)
+        out = Carried(
+            self.runs.units, self.runs.found, level, last, paced=paced
+        )
+        if self.runs.found.runs:
+            self.ways.take(out.paces, "steps", level, last)
+        return out
 
 
 class _Constant:
@@ -725,6 +787,10 @@ class Columns:
         self.made = np.any(self.moves, axis=0)
         self._levels: Dict[Tuple[str, float], Level] = {}
 
+    def _told(self) -> tuple:
+        """What tells these sums from others."""
+        return self.states.tobytes(), self.moves.tobytes()
+
     def _sizes(self, chances: np.ndarray, often: np.ndarray) -> np.ndarray:
         """What the sums are worked out as a share of: what they add up."""
         out = np.abs(chances) @ np.abs(self.states)
@@ -752,13 +818,18 @@ class Columns:
                 sums = self._sums(chances, often)
                 return sums, np.zeros(sums.shape)
 
+            asked = read, last, *self._told()
+            given = self.over.ways.given("level", *asked)
             try:
-                _any_lives.settled(value, RTOL, lambda got: sizes)
-            except NotSettled as error:
+                if given is None:
+                    _any_lives.settled(value, RTOL, lambda got: sizes)
+                    given = self.over.ways.level(reached, *asked)
+                self.over.at(given, last)
+            except (Unaffordable, NotSettled) as error:
                 raise _unsettled(
                     self.over.why, "states over time", error
                 ) from None
-            self._levels[read, last] = reached
+            self._levels[read, last] = given
         return self._levels[read, last]
 
     def _least(self, read: str, x: np.ndarray, short: float) -> np.ndarray:
@@ -857,6 +928,9 @@ class Every(Columns):
         repairs = np.array([key[3] is None for key in keys], dtype=bool)
         self._beside = ((by[:, None] == by) & repairs).astype(float)
 
+    def _told(self) -> tuple:
+        return "every", bool(self.made.any())
+
     def _sizes(self, chances: np.ndarray, often: np.ndarray) -> np.ndarray:
         within = np.abs(chances) @ np.abs(self.over.runs.shares.states)
         worse = within @ self._worse
@@ -888,6 +962,7 @@ def _built(rbd, nodes: list, broken: frozenset) -> WornChain:
         [group for _, _, group in shared],
         rbd.repair_crews if rbd._crews_couple() else len(nodes),
         broken,
+        Ways(rbd, nodes, broken),
         (
             None
             if cuts is None
@@ -995,5 +1070,6 @@ def started(rbd, chain: CrewChain, states: dict) -> OverTime:
             raise _unsettled(why, "states over time", error) from None
         alike = _first_failure.alike_to(rbd, nodes, states, anywhere=True)
         runs = worn.followed(units, told, alike)
-        worn.start = starts, OverTime(runs, why)
+        ways = Ways(rbd, nodes, worn.broken, starts)
+        worn.start = starts, OverTime(runs, ways, why)
     return worn.start[1]

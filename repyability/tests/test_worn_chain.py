@@ -601,6 +601,85 @@ def test_a_supply_held_down_keeps_what_needs_it_down():
 # -- lives followed up to an age ---------------------------------------------
 
 
+def test_with_every_part_held_nothing_happens():
+    rbd, _ = in_stages("one crew")
+    for up, down in (["ab", ""], ["a", "b"], ["", "ab"]):
+        held, right = ([*up], [*down]), 0.0 if up else 1.0
+        assert rbd.mean_unavailability(*held) == right
+        assert rbd.point_unavailability(50.0, *held) == right
+        for_all = rbd.mission_unavailability(50.0, *held)
+        assert for_all == pytest.approx(right, rel=1e-12, abs=0)
+        assert rbd.expected_events(50.0, *held).system_failures == 0.0
+
+
+@pytest.mark.parametrize("coupled", ["one crew", "a shared load", "shocks"])
+@pytest.mark.parametrize("when", [{}, {"x": 50.0}, {"window": 50.0}])
+def test_the_joint_importance_of_two_that_back_each_other_up(coupled, when):
+    """It holds them both."""
+    rbd, _ = in_stages(coupled)
+    joint = rbd.joint_importance(**when)
+    assert joint["a", "b"] == pytest.approx(-1.0, rel=1e-9)
+
+
+def test_slopes_in_what_has_the_wear_followed_by_any_change():
+    """Where every repair is at one rate the long run turns on the mean lives
+    alone, but with one of the rates moved. In another unit of time the
+    availability is the same, and what is paid for failures by that much more
+    or less: so what the slopes in the lives' scales come to, each times its
+    scale, is what those in the rates do, less the cost."""
+    rbd = beside(
+        [
+            spec(W([scale, 2.0]), E([0.2]), repair_cost=cost)
+            for scale, cost in ((100.0, 3.0), (200.0, 5.0), (300.0, 7.0))
+        ],
+        2,
+        repair_crews=1,
+    )
+    of = ("availability", "cost_rate")
+    for quantity, slopes in rbd.parameter_sensitivity(of=of).items():
+        scales, rates = (
+            math.fsum(
+                slopes[lever.key][name] * lever.value
+                for lever in rbd.levers()
+                if lever.name == name
+            )
+            for name in ("reliability.alpha", "repairability.failure_rate")
+        )
+        less = rbd.expected_cost_rate() if quantity == "cost_rate" else 0.0
+        assert rates != 0.0
+        assert scales == pytest.approx(rates - less, rel=1e-3)
+
+
+def test_a_slope_that_is_next_to_nothing_says_how_close_it_is():
+    """A longer life that is a little longer for its shape and a little
+    shorter: the mean of a Weibull's is the least at a shape of 2.17."""
+    unit = spec(W([100.0, 2.17]), E([0.2]), repair_cost=3.0)
+    rbd = beside([unit, spec(W([100.0, 2.0]), E([0.25]))], repair_crews=1)
+    with pytest.warns(UserWarning, match="hardly moves with") as said:
+        slopes = rbd.parameter_sensitivity(of=("availability", "cost_rate"))
+    assert len(said) == 2
+    for warned in said:
+        assert "'reliability.beta' of 'a'" in str(warned.message)
+        assert "alpha" not in str(warned.message)
+    down, cost = rbd.mean_unavailability(), rbd.expected_cost_rate()
+    for quantity, value in (("availability", down), ("cost_rate", cost)):
+        assert abs(slopes[quantity]["a"]["reliability.beta"]) < 1e-2 * value
+
+
+def test_the_slope_in_the_shape_of_a_life_that_does_not_wear_yet():
+    """Over time: by the differences of lives that wear a little."""
+    x = np.array([5.0, 40.0])
+
+    def two(shape):
+        return beside([spec(W([100.0, shape]), E([0.2]))] * 2, repair_crews=1)
+
+    slopes = two(1.0).parameter_sensitivity(x=x)
+    more, less = (two(s).point_availability(x) for s in (1.005, 0.995))
+    # (Each of two, which the differences move together.)
+    found = sum(slopes[node]["reliability.beta"] for node in "ab")
+    np.testing.assert_allclose(found, (more - less) / 0.01, rtol=2e-3)
+
+
 @pytest.mark.parametrize(
     "law",
     [W([1.0, 0.6]), W([1.0, 2.0]), W([1.0, 4.5]), LN([0.0, 0.8]), G([7.0, 9])],
