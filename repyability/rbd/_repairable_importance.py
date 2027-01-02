@@ -1052,13 +1052,12 @@ def _require_pfd_groups(rbd) -> None:
         for member in group.members:
             if _constant_rate(rbd.components[member].reliability) is None:
                 raise NotImplementedError(
-                    f"Common-cause group {list(group.members)}: without its "
-                    "shared causes, whose share of the whole pfd_breakdown "
-                    "finds so, a member is left its own life and the shocks "
-                    "that fail it alone, which it takes together for an "
-                    f"exponential life, and that of member {member!r} is "
-                    "not. For the group's share, take mean_unavailability() "
-                    "of the diagram without it off that with it."
+                    f"Common-cause group {list(group.members)}: "
+                    "pfd_breakdown finds its share by leaving its shared "
+                    "causes out, which it does for members of exponential "
+                    f"lives, and that of member {member!r} is not. Ask for "
+                    "mean_unavailability() with the group and without, and "
+                    "take the one off the other."
                 )
 
 
