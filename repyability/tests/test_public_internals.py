@@ -225,7 +225,7 @@ def test_the_crew_states_are_the_private_call_s(name):
     if isinstance(public, Exception):
         return  # refused: the routes test checks it says so
     availability, probabilities = _crews._chain_probabilities(
-        rbd, set(), set()
+        rbd, set(), set(), each=True
     )
     assert isinstance(public, CrewStates)
     assert np.array_equal(public.probabilities, probabilities)
