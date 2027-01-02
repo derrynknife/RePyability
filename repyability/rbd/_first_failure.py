@@ -989,8 +989,8 @@ def _exchanged(rbd, a, b) -> bool:
     return all(
         (model, frozenset(other.get(m, m) for m in members)) in groups
         for model, members in groups
-    ) and Counter(d.exchanged(other) for d in rbd.dependencies) == Counter(
-        d.exchanged({}) for d in rbd.dependencies
+    ) and Counter(d._exchanged(other) for d in rbd.dependencies) == Counter(
+        d._exchanged({}) for d in rbd.dependencies
     )
 
 

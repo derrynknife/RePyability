@@ -126,7 +126,7 @@ class _Dependency:
         """It for components each called ``name`` of what it is here."""
         raise NotImplementedError
 
-    def exchanged(self, other: dict) -> tuple:
+    def _exchanged(self, other: dict) -> tuple:
         """What it says, with each of the names ``other`` has as another."""
         triggers, dependents = (
             frozenset(other.get(name, name) for name in names)
